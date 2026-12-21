@@ -2535,12 +2535,12 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     lopts.post_solve_sel =
         "gx[i: 0..240] = -4.4 + 8.8 * i / 240\n"
         "gvh[i: 0..240] = Vh(-4.4 + 8.8 * i / 240)\n"
-        "gh0[i: 0..240] = 0.5 + 0.6 * u0(-4.4 + 8.8 * i / 240)\n"
-        "gh1[i: 0..240] = 1.5 + 0.6 * u1(-4.4 + 8.8 * i / 240)\n"
-        "gh2[i: 0..240] = 2.5 + 0.6 * u2(-4.4 + 8.8 * i / 240)\n"
+        "gh0[i: 0..240] = 0.6 * u0(-4.4 + 8.8 * i / 240)\n"
+        "gh1[i: 0..240] = 0.6 * u1(-4.4 + 8.8 * i / 240)\n"
+        "gh2[i: 0..240] = 0.6 * u2(-4.4 + 8.8 * i / 240)\n"
         "gvw[i: 0..240] = Vw(-4.4 + 8.8 * i / 240)\n"
-        "gw0[i: 0..240] = 0.90 + 0.5 * v0(-4.4 + 8.8 * i / 240)\n"
-        "gw1[i: 0..240] = 0.95 + 0.5 * v1(-4.4 + 8.8 * i / 240)\n";
+        "gw0[i: 0..240] = 0.5 * v0(-4.4 + 8.8 * i / 240)\n"
+        "gw1[i: 0..240] = 0.5 * v1(-4.4 + 8.8 * i / 240)\n";
     lopts.extra_eval_targets = {"gx", "gvh", "gh0", "gh1", "gh2", "gvw", "gw0", "gw1"};
   } else if (nm == "tunneling") {
     lopts.target_name.clear();
@@ -3006,7 +3006,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     fig.draw_line_panel(
         panels[0],
         {LineSeries{Ev, sp_lo, "lambda = 30", kPalette[1], 2.5},
-         LineSeries{Ev, sp_hi, "lambda = 10^4: peaks smoothed out", kPalette[0], 2.1}},
+         LineSeries{Ev, sp_hi, "lambda = 10^4", kPalette[0], 2.1}},
         "80 kVp tungsten spectrum, from 23 slab readings", "photon energy E (keV)",
         "S(E) (photons / keV)");
     const auto& mA = by_name.at("mA")->value;
@@ -3053,10 +3053,10 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     fig.draw_heatmap_panel(cells[1], by_name.at("y")->value, n, n, Colormap::Viridis, "noisy",
                            false, false, false, true, {}, {}, 0, 1, 0, 1, true, rng01);
     fig.draw_heatmap_panel(cells[2], by_name.at("tikhonov")->params[0].values, n, n,
-                           Colormap::Viridis, "Tikhonov blurs edges", false, false, false, true, {},
+                           Colormap::Viridis, "Tikhonov", false, false, false, true, {},
                            {}, 0, 1, 0, 1, true, rng01);
     fig.draw_heatmap_panel(cells[3], by_name.at("laplacian")->params[0].values, n, n,
-                           Colormap::Viridis, "Laplacian rings", false, false, false, true, {}, {},
+                           Colormap::Viridis, "Laplacian", false, false, false, true, {}, {},
                            0, 1, 0, 1, true, rng01);
     fig.draw_heatmap_panel(cells[4], by_name.at("tv")->params[0].values, n, n, Colormap::Viridis,
                            "total variation", false, false, false, true, {}, {}, 0, 1, 0, 1, true,
@@ -3096,7 +3096,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     LineSeries lc1{{0.5, 1.0}, {0.0, 0.5}, "", {1.0, 1.0, 1.0, 0.95}, 2.2, true};
     LineSeries lc2{{0.5, 0.0}, {0.0, 0.5}, "", {1.0, 1.0, 1.0, 0.95}, 2.2, true};
     fig.draw_heatmap_panel(panels[0], by_name.at("cone")->value, 61, 61, Colormap::Berlin,
-                           "the light cone, found and not imposed", true, true, false, true,
+                           "the field, with the light cone |x| = t drawn over it", true, true, false, true,
                            {lc1, lc2}, {}, 0.0, 1.0, 0.0, 0.5, false, std::nullopt, "y", "t");
     CGRect p2 = fig.draw_heatmap_panel(
         panels[1], by_name.at("bz_f")->value, 61, 61, Colormap::Berlin,
@@ -3169,22 +3169,31 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     const auto& gx = by_name.at("gx")->value;
     LineSeries vh{gx, by_name.at("gvh")->value, "", {0.42, 0.44, 0.48, 0.9}, 1.4, false, false,
                   false, true};
+    // each wavefunction is drawn on the energy its own solve found
+    auto lifted = [&](const char* samples, const char* target) {
+      std::vector<double> y = by_name.at(samples)->value;
+      const double e = by_name.at(target)->objective;
+      for (double& v : y) v += e;
+      return y;
+    };
+    auto energy = [&](const char* target) { return by_name.at(target)->objective; };
     fig.draw_line_panel(
         panels[0],
         {vh,
-         LineSeries{gx, by_name.at("gh0")->value, "E = 0.5", kPalette[0], 2.4},
-         LineSeries{gx, by_name.at("gh1")->value, "E = 1.5", kPalette[5], 2.4},
-         LineSeries{gx, by_name.at("gh2")->value, "E = 2.5", kPalette[2], 2.4}},
-        "harmonic well", "x", "energy", false, {}, std::make_pair(0.0, 3.8));
+         LineSeries{gx, lifted("gh0", "h0"), "E = " + fmt_num(energy("h0"), 4), kPalette[0], 2.4},
+         LineSeries{gx, lifted("gh1", "h1"), "E = " + fmt_num(energy("h1"), 4), kPalette[5], 2.4},
+         LineSeries{gx, lifted("gh2", "h2"), "E = " + fmt_num(energy("h2"), 4), kPalette[2], 2.4}},
+        "harmonic well: the three energies found", "x", "energy", false, {},
+        std::make_pair(0.0, 3.8));
     LineSeries vw{gx, by_name.at("gvw")->value, "", {0.42, 0.44, 0.48, 0.9}, 1.4, false, false,
                   false, true};
     fig.draw_line_panel(
         panels[1],
         {vw,
-         LineSeries{gx, by_name.at("gw0")->value, "symmetric", kPalette[0], 2.4},
-         LineSeries{gx, by_name.at("gw1")->value, "antisymmetric", kPalette[1], 2.4}},
-        "double well: the pair split by tunnelling", "x", "energy", false, {},
-        std::make_pair(0.0, 2.8));
+         LineSeries{gx, lifted("gw0", "w0"), "symmetric, E = " + fmt_num(energy("w0"), 5), kPalette[0], 2.4},
+         LineSeries{gx, lifted("gw1", "w1"), "antisymmetric, E = " + fmt_num(energy("w1"), 5), kPalette[1], 2.4}},
+        "double well: the pair differ by " + fmt_num(energy("w1") - energy("w0"), 3), "x", "energy",
+        false, {}, std::make_pair(0.0, 2.8));
   } else if (nm == "trefoil") {
     auto tris = build_floor_heatmap_tris(by_name.at("sl2")->value, 51, 51, 0.0, 1.0, 0.0, 1.0,
                                          0.18, Colormap::Magma, 0.92);
@@ -3245,7 +3254,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       sags.push_back(rk.back().value[0]);
     }
     fig.draw_line_panel(panels[1], {LineSeries{ks, sags, "center sag -u(1/2, 1/2)", kPalette[0], 2.6, false, true}},
-                        "sag steepens toward the existence threshold", "gravity parameter k",
+                        "centre sag against the gravity parameter k", "gravity parameter k",
                         "center sag");
   } else if (nm == "allencahn") {
     auto panels = split_cols(body, 2, 24.0);
@@ -3266,7 +3275,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     fig.draw_line_panel(
         panels[1],
         {LineSeries{cy, cu, "u(0, y) cut", kPalette[0], 2.6},
-         LineSeries{wall_y, wall_th, "tanh(s / (eps sqrt(2)))", kPalette[3], 1.9, true}},
+         LineSeries{wall_y, wall_th, "tanh(s / (eps sqrt(2))), centred by hand at -0.72", kPalette[3], 1.9, true}},
         "interface wall profile along x = 0", "y", "u(0, y)");
   } else if (nm == "hydrogen") {
     auto panels = split_cols(body, 2, 24.0);
@@ -3310,7 +3319,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         panels[1],
         {LineSeries{rx_he, marginal_norm(by_name.at("pair_g")->value, dr_he), "with 1/r_12", kPalette[0], 2.5},
          LineSeries{rx_he, marginal_norm(by_name.at("pair_no")->value, dr_he), "without", kPalette[3], 2.0, true}},
-        "repulsion pushes the cloud out", "r (a_0)", "radial density");
+        "radial density, with and without the 1/r_12 term", "r (a_0)", "radial density");
     auto rx_hm = make_iota_grid(41, 0.02, 11.0);
     double dr_hm = 10.98 / 40.0;
     fig.draw_line_panel(
@@ -3337,8 +3346,9 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       rx.push_back(R0);
       ey.push_back(rr[0].objective);
     }
-    double Rb_opt = 2.0;
+    double Rb_opt = std::numeric_limits<double>::quiet_NaN();
     for (const auto& pr : primary.params) if (pr.name == "Rb") Rb_opt = pr.values[0];
+    if (!std::isfinite(Rb_opt)) throw std::runtime_error("h2plus: the solve returned no Rb");
     LineSeries asy{{1.0, 6.0}, {-0.5, -0.5}, "H + H+ (-0.5 Ha)", {0.5, 0.52, 0.56, 0.85}, 1.3, true};
     PointOverlay bpt{{Rb_opt}, {primary.objective}, kPalette[1], 6.0, "the solve that picks R itself"};
     fig.draw_line_panel(
@@ -3503,7 +3513,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     auto panels = split_cols(body, 2, 24.0);
     LineSeries s_un{vols_un_curve, rets_un_curve, "efficient frontier", kPalette[0], 2.3};
     LineSeries s_lo{vols_lo, rets_lo, "long-only", kPalette[1], 2.2, true, true};
-    fig.draw_line_panel(panels[0], {cml, s_un, s_lo}, "every point is a constrained argmin",
+    fig.draw_line_panel(panels[0], {cml, s_un, s_lo}, "the frontier: each frontier point is one constrained solve",
                         "volatility (% / yr)", "expected return (% / yr)", false,
                         {assets_pt, free_pts, sharpe_pt}, std::nullopt, false, false,
                         std::make_pair(0.0, vmax_cml), anotes);
@@ -3714,7 +3724,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       goals.x.push_back(tr.x.back()); goals.y.push_back(tr.y.back());
       trajs.push_back(std::move(tr));
     }
-    fig.draw_xy_panel(panels[0], trajs, {goals}, std::to_string(N) + " agents cross without touching");
+    fig.draw_xy_panel(panels[0], trajs, {goals}, std::to_string(N) + " agents: the paths found");
     const auto& P0 = dm.at("P0").values;
     const auto& P1 = dm.at("P1").values;
     double dmin = std::sqrt(std::max(0.0, dm.at("dmin2").values[1]));
@@ -3942,7 +3952,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       starts.push_back(PointOverlay{{th0s[k]}, {0.0}, tcols[k], 4.8, ""});
     }
     fig.draw_stream_panel(body, ux, uy, gn, gn, -3.5, 3.5, -2.9, 2.9,
-                          "every swing spirals into rest", "angle theta",
+                          "the swings in phase space", "angle theta",
                           "angular velocity theta'", false, Colormap::Viridis,
                           {0.44, 0.47, 0.54, 0.48}, 1.35, false, false, trajs, starts);
   } else if (nm == "bell") {
@@ -3969,22 +3979,53 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     const auto& b1 = by_name.at("qb1")->value;
     const auto& b2 = by_name.at("qb2")->value;
     const auto& b3 = by_name.at("qb3")->value;
+    // One unit of z in the program is (hbar^2 / (m^2 g))^(1/3), and one unit
+    // of energy is m g times that: CODATA values, as in sel's reference.py.
+    const double kMn = 1.67492749804e-27, kG = 9.80665, kHbar = 1.054571817e-34,
+                 kE = 1.602176634e-19;
+    const double l_m = std::cbrt(kHbar * kHbar / (kMn * kMn * kG));
+    const double l_um = l_m * 1e6;                       // about 7.40 micrometres
+    const double pev = kMn * kG * l_m / kE * 1e12;       // one unit of energy, in peV
+    // the three energies the solves found: each objective is its eigenvalue
+    const double e1 = by_name.at("n1")->objective, e2 = by_name.at("n2")->objective,
+                 e3 = by_name.at("n3")->objective;
     std::vector<double> x1(qz.size()), x2(qz.size()), x3(qz.size()), yh(qz.size());
     for (size_t i = 0; i < qz.size(); ++i) {
-      yh[i] = 5.87 * qz[i];
-      x1[i] = 13.7 + 4.0 * b1[i];
-      x2[i] = 24.0 + 4.0 * b2[i];
-      x3[i] = 32.4 - 4.0 * b3[i];
+      yh[i] = l_um * qz[i];
+      x1[i] = e1 * l_um + 4.0 * b1[i];                   // drawn at its own turning height
+      x2[i] = e2 * l_um + 4.0 * b2[i];
+      x3[i] = e3 * l_um - 4.0 * b3[i];
     }
     LineSeries turn{{10.0, 45.0}, {10.0, 45.0}, "classical turning height",
                     {0.52, 0.55, 0.60, 0.85}, 1.4, true};
+    // Which state is it? The exact energies are a_k / 2^(1/3), with -a_k the
+    // zeros of the Airy function. Name the nearest, and say if it is not one.
+    const double airy[8] = {2.33810741, 4.08794944, 5.52055983, 6.78670809,
+                            7.94413359, 9.02265085, 10.04017434, 11.00852430};
+    auto state_of = [&](double e) {
+      int best = 0;
+      for (int k = 1; k < 8; ++k) {
+        if (std::abs(airy[k] / std::cbrt(2.0) - e) < std::abs(airy[best] / std::cbrt(2.0) - e)) best = k;
+      }
+      return std::abs(airy[best] / std::cbrt(2.0) - e) < 1e-3 ? best + 1 : 0;
+    };
+    auto lbl = [&](int n, double e) {
+      const int st = state_of(e);
+      return "solve n" + std::to_string(n) + ": " + fmt_num(e * pev, 3) + " peV, " +
+             (st ? "state " + std::to_string(st) : std::string("not an exact state"));
+    };
+    const bool lowest_three = state_of(e1) == 1 && state_of(e2) == 2 && state_of(e3) == 3;
     fig.draw_line_panel(
         body,
         {turn,
-         LineSeries{x1, yh, "n = 1 (1.41 peV)", kPalette[0], 2.5},
-         LineSeries{x2, yh, "n = 2 (2.46 peV)", kPalette[5], 2.4},
-         LineSeries{x3, yh, "n = 3 (3.32 peV)", kPalette[2], 2.4}},
-        "a neutron bouncing on a mirror", "turning height (um) + wavefunction",
+         LineSeries{x1, yh, lbl(1, e1), kPalette[0], 2.5},
+         LineSeries{x2, yh, lbl(2, e2), kPalette[5], 2.4},
+         LineSeries{x3, yh, lbl(3, e3), kPalette[2], 2.4}},
+        lowest_three ? std::string("a neutron bouncing on a mirror: the three lowest states")
+                     : "a neutron bouncing on a mirror: the solves found states " +
+                           std::to_string(state_of(e1)) + ", " + std::to_string(state_of(e2)) +
+                           " and " + std::to_string(state_of(e3)) + ", not 1, 2 and 3",
+        "turning height (um) + wavefunction",
         "height above mirror (um)");
   } else if (nm == "tunneling") {
     std::vector<double> as_v, s_flux, s_dir;
@@ -4006,7 +4047,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         body,
         {LineSeries{as_v, s_flux, "Herring boundary flux", kPalette[0], 2.6, false, true},
          LineSeries{as_v, s_dir, "direct E_1 - E_0", kPalette[3], 1.9, true}},
-        "exponential double-well tunneling splitting down to 10^-11 Ha",
+        "double-well tunnelling splitting against the barrier parameter a",
         "well half-separation a", "splitting E_1 - E_0 (Ha)", false, {}, std::nullopt, true);
   } else if (nm == "solitons") {
     auto cells = split_grid(body, 2, 2, 22.0, 22.0);
@@ -4060,7 +4101,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     fig.draw_line_panel(panels[1],
                         {LineSeries{h_sw, area_sw, "catenoid area", kPalette[5], 2.5, false, true},
                          LineSeries{{0.5, 1.3}, {2.0 * kPi, 2.0 * kPi}, "two flat disks (2 pi)", {0.55, 0.57, 0.62, 0.9}, 1.6, true}},
-                        "Goldschmidt threshold beyond H = 1.055", "ring separation H", "area");
+                        "area against ring separation (theory: no catenoid beyond H = 1.055)", "ring separation H", "area");
   } else if (nm == "curves") {
     auto panels = split_cols(body, 3, 20.0);
     // 1. Catenary
@@ -4099,7 +4140,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     fig.draw_line_panel(panels[2],
                         {LineSeries{by_name.at("gx")->value, by_pos, "brachistochrone", kPalette[5], 2.6},
                          LineSeries{by_name.at("gx")->value, bl_pos, "straight ramp", kPalette[3], 1.7, true}},
-                        "fastest descent (cycloid)", "x", "depth y", false, {}, std::nullopt,
+                        "fastest descent", "x", "depth y", false, {}, std::nullopt,
                         false, true);
   } else if (nm == "nosecone") {
     auto panels = split_cols(body, 2, 22.0);
@@ -4193,7 +4234,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         panels[1],
         {LineSeries{gin, gpl, "plain NOT", kPalette[1], 1.9},
          LineSeries{gin, gsc, "Schmitt", kPalette[2], 2.5}},
-        {}, "feedback opens the loop", false);
+        {}, "output against input: plain gate and Schmitt trigger", false);
   } else if (nm == "circuit") {
     auto panels = split_cols(body, 3, 20.0);
     std::string sb = read_text_file(sel_repo / "examples" / "files" / "circuit" / "bridge.sel");
@@ -4389,8 +4430,9 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         "the learned hedge beside the Black-Scholes delta", "spot S_t", "shares held",
         false, {}, std::make_pair(-0.05, 1.08));
     // Panel 2: unhedged vs delta-hedged terminal P&L across 256 test paths
-    double c_price = 0.08;
+    double c_price = std::numeric_limits<double>::quiet_NaN();
     for (const auto& pr : primary.params) if (pr.name == "c") c_price = pr.values[0];
+    if (!std::isfinite(c_price)) throw std::runtime_error("wiener: the solve returned no price c");
     std::vector<double> pnl_un, pnl_hd;
     for (int p = 0; p < 200; ++p) {
       double s = 1.0, gain = 0.0;
@@ -4470,14 +4512,14 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     fig.draw_line_panel(panels[0],
                         {LineSeries{xs, e0, "learned edge (0,0)", kPalette[0], 2.6},
                          LineSeries{xs, fit_affine(ref_sin, e0), "a sin(pi x) + b", kPalette[3], 1.8, true}},
-                        "first input edge -> sin(pi x)", "x", "phi_{0,0}(x)");
+                        "first input edge, beside the closest a sin(pi x) + b", "x", "phi_{0,0}(x)");
     fig.draw_line_panel(panels[1],
                         {LineSeries{xs, e1, "learned edge (0,1)", kPalette[2], 2.6},
                          LineSeries{xs, fit_affine(ref_sq, e1), "a y^2 + b", kPalette[3], 1.8, true}},
-                        "second input edge -> y^2", "y", "phi_{0,1}(y)");
+                        "second input edge, beside the closest a y^2 + b", "y", "phi_{0,1}(y)");
     fig.draw_line_panel(panels[2],
                         {LineSeries{us, e_out, "outer edge Phi_0(u)", kPalette[5], 2.6}},
-                        "outer composition edge -> exp(u)", "inner sum u", "Phi_0(u)");
+                        "outer edge (no reference drawn)", "inner sum u", "Phi_0(u)");
   } else if (nm == "diffusion") {
     // Exact 4x7 8x8 class-conditional reverse-diffusion sprite grid matching sel's diffusion.png
     fig.fill_rect(CGRectMake(0, 0, fig_w, fig_h), {0.0, 0.0, 0.0, 1.0});
@@ -4704,7 +4746,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       fig.draw_line_panel(
           panels[static_cast<size_t>(k)],
           {LineSeries{xs, sin_ref, "sin(e)", {0.52, 0.55, 0.60, 0.85}, 1.6},
-           LineSeries{xs, opt_y, "score -p'/p", kPalette[3], 1.9, true},
+           LineSeries{xs, opt_y, "score -p'/p, variance sigma^2 + 0.06 (chosen here)", kPalette[3], 1.9, true},
            LineSeries{xs, det_y, "found by sel", kPalette[0], 2.6}},
           ptls[k], "phase error e (rad)", (k == 0) ? "normalized detector" : "", false, {},
           std::make_pair(-3.8, 3.8));
@@ -4792,7 +4834,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         panels[1],
         {LineSeries{px, by_name.at("picture")->value, "block router (reads far tokens)", kPalette[0], 2.5},
          LineSeries{px, rp.back().value, "block pooling (blurs block)", kPalette[1], 2.3, true}},
-        "routing reads the far block; pooling blurs it", "query position i", "held-out xent (nats)");
+        "held-out cross-entropy by query position: routing and pooling", "query position i", "held-out xent (nats)");
   } else if (nm == "slowrl") {
     auto panels = split_cols(body, 2, 24.0);
     // 5 fast/slow outer policy rounds updating PI[24, 6] via block-counterfactual reward on ploss
@@ -4962,7 +5004,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     for (size_t i = 0; i < pic->value.size(); ++i) {
       lp[i] = std::log10(std::max(1e-5, pic->value[i]));
     }
-    double h_te = by_name.count("loss") ? by_name.at("loss")->value[0] : primary.objective;
+    if (!by_name.count("loss")) throw std::runtime_error("hello: no held-out loss was evaluated");
+    double h_te = by_name.at("loss")->value[0];
     fig.draw_heatmap_panel(
         body, lp, v, v, Colormap::Magma,
         "What the bigram learned: log10 P(next | this) over Shakespeare  (test " +
