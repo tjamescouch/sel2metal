@@ -30,9 +30,9 @@ Check: the waveform matches scipy's integration of the same ODE to its periodic 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **0.51 s** | 10.0 s | 0.29 s |
-| warm | **0.48 s** (best of 3) | 7.93 s | 68.1 ms |
-| sel's time over sel2metal's | cold 19.8x, warm 16.5x | | |
+| cold | **0.50 s** | 10.0 s | 0.29 s |
+| warm | **0.49 s** (best of 3) | 7.93 s | 68.1 ms |
+| sel's time over sel2metal's | cold 20.0x, warm 16.1x | | |
 
 - **Agreement:** `PASS: largest difference 1.6e-15, tolerance 1e-03`, against sel's published answer for the same inputs.
 - **What the solver said:** overdrive: stationary, 1406 iterations, max gradient 4.9e-16, constraint violation 4.4e-16.
@@ -42,7 +42,7 @@ Check: the waveform matches scipy's integration of the same ODE to its periodic 
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
 
-*sel2metal `817e9d0`, sel `e7667ba`, benchmark run 2026-12-21T13:35Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
