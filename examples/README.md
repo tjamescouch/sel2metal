@@ -3,7 +3,7 @@
 sel's [example gallery](https://github.com/tjamescouch/sel/blob/main/examples/README.md), imported **live and read-only** from `$SEL_REPO` and compiled in `sel2metal` with **zero Python, zero JAX, zero XLA, and zero external graph runtimes**: each `.sel` program is lowered to Ranked Tensor SSA, differentiated analytically (`build_vjp` / `build_jvp` + `ScanBwd`), solved on Apple Silicon (`metal-df64` / `metal-f32` / `Accelerate`), and drawn natively via `CoreGraphics` + `CoreText`. Next to each figure is the reference figure from `sel`. The six sections and order mirror `sel`'s own examples page.
 
 * **Zero stale `.sel` copies**: `examples/` tracks only `sel2metal`'s 5 standalone smoke tests (`attn.sel`, `kmeans.sel`, `mlp_xor.sel`, `ols.sel`, `recurrence.sel`). All 70 gallery programs are read directly from `$SEL_REPO` at run time (`make bench && make gallery`).
-* **Active gallery backend**: `metal-df64 (Apple M3 Ultra) + cpu-accelerate-f64` (`145.8 s` total solve + render across 70 figures)
+* **Active gallery backend**: `metal-df64 (Apple M3 Ultra) + cpu-accelerate-f64` (`155.5 s` total solve + render across 70 figures)
 
 ## How they ran
 
@@ -20,16 +20,16 @@ Each example's own page has a **How it ran** block with the full detail. This se
 
 | | machine | software |
 |---|---|---|
-| sel2metal | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 | commit `817e9d0`; backends used: `metal-df64 (Apple M3 Ultra) + cpu-accelerate-f64` |
+| sel2metal | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 | commit `ad0de55`; backends used: `metal-df64 (Apple M3 Ultra) + cpu-accelerate-f64` |
 | sel, as published | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | commit `e7667ba` of sel, its `examples/files/benchmark/results.json` |
 
-sel2metal's numbers were measured on 2026-12-21T13:35Z. sel's were **not measured in this run**: they are the numbers sel publishes. Both were taken on the same model of machine, at different times.
+sel2metal's numbers were measured on 2026-12-21T14:06Z. sel's were **not measured in this run**: they are the numbers sel publishes. Both were taken on the same model of machine, at different times.
 
 **Read these numbers with this in mind**
 
 - **The cold clocks do not start at the same place.** sel's starts at its process's first import, so it includes loading Python and JAX and compiling with XLA. sel2metal's starts at the first solve in a fresh process: reading the `.sel` file, parsing, lowering, differentiating, compiling Metal pipelines where it uses them, and solving. It leaves out starting the process and loading the input data. sel leaves out preparing its inputs too.
 - **Warm** is the best of three further solves in the same process (one, when the cold solve took over 4 s here or over 10 s in sel).
-- **sel checks more.** Each sel solve also runs a curvature verdict and saddle and bound checks before it says *certified*. sel2metal runs a gradient test. Part of sel's time buys a stronger statement: see [what a status means](files/benchmark/README.md#what-a-status-means).
+- **sel checks more.** Each sel solve also runs a curvature verdict and saddle and bound checks before it says *certified*. sel2metal runs a gradient test and looks for a lower point nearby. Part of sel's time buys a stronger statement: see [what a status means](files/benchmark/README.md#what-a-status-means).
 - **4 of 29 cases used the GPU** for some or all of the solve; sel ran all of them on the CPU. Those rows compare two processors as well as two compilers. They are marked `gpu`.
 - **7 cases do not run sel's inputs** (`frontier`, `transport`, `turing`, `video`, `ct`, `paths-lp`, `paths-bellman`). sel2metal makes its own data of the same size, and checks its answer against a C++ reference in `tools/make_gallery.mm`, not against sel. Their times compare the same problem on different numbers. They are marked `own inputs` and kept out of the headline.
 - **Agreement is held to sel's own tolerance** for each case, against one thing: sel's published answer, or for `own inputs` cases the C++ reference.
@@ -40,10 +40,10 @@ sel2metal's numbers were measured on 2026-12-21T13:35Z. sel's were **not measure
 
 | which cases | cases | cold | warm |
 |---|---:|---:|---:|
-| sel's inputs, answers agree | 21 | **47.2x** | **43.1x** |
-| &nbsp;&nbsp;of those, sel calls its own row like for like | 10 | 51.6x | 46.8x |
-| &nbsp;&nbsp;of those, sel's reference uses a different method | 11 | 43.5x | 39.9x |
-| own inputs, agree with the C++ reference | 7 | 5.0x | 3.8x |
+| sel's inputs, answers agree | 21 | **44.1x** | **34.7x** |
+| &nbsp;&nbsp;of those, sel calls its own row like for like | 10 | 49.7x | 33.6x |
+| &nbsp;&nbsp;of those, sel's reference uses a different method | 11 | 39.7x | 35.8x |
+| own inputs, agree with the C++ reference | 7 | 3.8x | 2.8x |
 | answers differ | 1 | not averaged | not averaged |
 
 An average over cases this different hides more than it shows: the range is the point. Read the rows.
@@ -52,35 +52,35 @@ An average over cases this different hides more than it shows: the range is the 
 
 | case | inputs | ran on | sel2metal cold | sel cold | sel / sel2metal | sel2metal warm | sel warm | sel / sel2metal | sel's reference, warm | agreement | solver said |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
-| [`ring`](files/ring/README.md) | sel's | cpu | 29.4 ms | 1.95 s | 66.4x | 0.63 ms | 38.8 ms | 61.3x | 0.06 ms | PASS 2.2e-15 (tol 1e-12) | eigen |
-| [`lqr`](files/lqr/README.md) | sel's | cpu | 31.5 ms | 1.65 s | 52.2x | 9.5 ms | 0.40 s | 42.4x | 0.41 ms | PASS 8.2e-14 (tol 1e-09) | stationary |
-| [`chirp`](files/chirp/README.md) | sel's | cpu | 24.1 ms | 1.43 s | 59.4x | 2.0 ms | 0.49 s | 239.8x | 2.2 ms | PASS 5.7e-12 (tol 1e-06) | stationary |
-| [`arbitrage`](files/arbitrage/README.md) | sel's | cpu | 25.9 ms | 2.72 s | 105.0x | 1.2 ms | 0.30 s | 254.3x | 0.62 ms | PASS 2.0e-13 (tol 2e-07) | stationary |
-| [`blowup`](files/blowup/README.md) | sel's | cpu | 35.5 ms | 5.65 s | 159.1x | 15.5 ms | 3.50 s | 226.3x | 24.8 ms | PASS 0.0e+00 (tol 1e-08) | stationary |
-| [`frontier`](files/frontier/README.md) | own inputs | cpu | 42.2 ms | 4.43 s | 104.9x | 18.7 ms | 2.06 s | 110.5x | 24.6 ms | PASS 8.2e-09 (tol 1e-05) | stationary |
-| [`reforming`](files/reforming/README.md) | sel's | cpu | 90.6 ms | 13.1 s | 144.1x | 66.4 ms | 11.4 s | 171.9x | 6.8 ms | PASS 1.1e-05 (tol 5e-05) | stationary |
-| [`skyrmion`](files/solitons/README.md) | sel's | cpu | 0.22 s | 4.61 s | 20.6x | 0.20 s | 2.80 s | 13.9x | 12.7 ms | PASS 1.2e-14 (tol 1e-07) | stationary |
-| [`swarm`](files/swarm/README.md) | sel's | cpu | 0.21 s | 9.97 s | 48.3x | 0.18 s | 1.86 s | 10.1x | 0.74 s | PASS 6.6e-12 (tol 2e-06) | stationary |
-| [`transport`](files/transport/README.md) | own inputs | gpu | 2.08 s | 2.82 s | 1.4x | 1.95 s | 0.99 s | 0.5x | 34.8 s | PASS 4.3e-10 (tol 1e-07) | stationary, evaluated |
-| [`turing`](files/turing/README.md) | own inputs | cpu | 0.36 s | 2.54 s | 7.1x | 0.33 s | 1.53 s | 4.7x | 52.7 ms | PASS 2.4e-15 (tol 1e-11) | evaluated |
-| [`video`](files/video/README.md) | own inputs | cpu | 30.1 s | 3.83 s | 0.1x | 29.3 s | 2.96 s | 0.1x | 0.22 s | PASS 1.1e-04 (tol 1e-03) | stationary |
-| [`denoise`](files/denoise/README.md) | sel's | cpu | 0.24 s | 1.92 s | 7.9x | 0.22 s | 0.18 s | 0.8x | 15.8 ms | PASS 6.6e-08 (tol 5e-03) | stationary |
-| [`ct`](files/ct/README.md) | own inputs | gpu | 0.59 s | 5.74 s | 9.7x | 0.50 s | 4.13 s | 8.3x | 0.63 s | PASS 8.0e-15 (tol 1e-05) | stationary |
-| [`paths-lp`](files/paths/README.md) | own inputs | cpu | 3.55 s | 5.69 s | 1.6x | 3.48 s | 4.62 s | 1.3x | 21.8 ms | PASS 2.1e-07 (tol 1e-04) | stationary |
-| [`momentum`](files/optimizers/README.md) | sel's | cpu | 27.9 ms | 0.97 s | 34.8x | 1.1 ms | 80.2 ms | 72.1x | 0.90 ms | PASS 2.7e-15 (tol 1e-12) | converged |
-| [`bell`](files/bell/README.md) | sel's | cpu | 27.8 ms | 7.63 s | 274.5x | 8.5 ms | 4.48 s | 524.0x | 4.1 ms | PASS 6.3e-10 (tol 1e-03) | stationary |
-| [`overdrive`](files/overdrive/README.md) | sel's | cpu | 0.51 s | 10.0 s | 19.8x | 0.48 s | 7.93 s | 16.5x | 68.1 ms | PASS 1.6e-15 (tol 1e-03) | stationary, evaluated |
-| [`schmitt`](files/schmitt/README.md) | sel's | cpu | 0.78 s | 11.3 s | 14.5x | 0.64 s | 9.72 s | 15.2x | 79.3 ms | PASS 4.7e-13 (tol 5e-02) | stationary, evaluated |
-| [`soapfilm`](files/soapfilm/README.md) | sel's | cpu | 0.16 s | 4.36 s | 27.0x | 0.14 s | 1.29 s | 9.3x | 44.1 ms | PASS 7.1e-15 (tol 2e-03) | stationary |
-| [`paths-bellman`](files/paths/README.md) | own inputs | cpu | 25.6 ms | 1.06 s | 41.4x | 1.3 ms | 51.9 ms | 39.5x | 1.3 ms | PASS 0.0e+00 (tol 1e-09) | evaluated |
-| [`rectifier`](files/circuit/README.md) | sel's | cpu | 0.14 s | 3.35 s | 23.6x | 0.12 s | 1.71 s | 14.5x | 0.17 s | PASS 7.7e-14 (tol 5e-03) | stationary, evaluated |
-| [`fano`](files/tline/README.md) | sel's | cpu | 30.8 ms | 1.38 s | 44.8x | 5.6 ms | 0.28 s | 50.2x | 0.89 s | PASS 2.0e-09 (tol 1e-05) | stationary |
-| [`aufbau`](files/aufbau/README.md) | sel's | cpu | 46.5 ms | 6.90 s | 148.5x | 21.1 ms | 2.99 s | 141.9x | 28.0 ms | PASS 8.6e-13 (tol 2e-04) | eigen |
-| [`maxwell`](files/maxwell/README.md) | sel's | gpu | 3.24 s | 77.1 s | 23.8x | 3.00 s | 73.7 s | 24.6x | 70.3 ms | **DIFF** 2.3e-02 (tol 2e-02) | converged, evaluated |
-| [`tsp`](files/tsp/README.md) | sel's | cpu | 0.41 s | 9.98 s | 24.1x | 0.39 s | 8.79 s | 22.7x | 0.26 s | PASS 0.0e+00 (tol 1e-02) | annealed |
-| [`pendulum`](files/pendulum/README.md) | sel's | cpu | 39.1 ms | 6.16 s | 157.5x | 19.4 ms | 3.83 s | 197.9x | 7.5 ms | PASS 2.2e-15 (tol 1e-03) | stationary, evaluated |
-| [`double-well`](files/schrodinger/README.md) | sel's | cpu | 44.3 ms | 5.95 s | 134.3x | 13.1 ms | 3.07 s | 234.5x | 2.9 ms | PASS 9.6e-13 (tol 1e-04) | stationary |
-| [`trefoil`](files/trefoil/README.md) | sel's | gpu | 1.76 s | 11.0 s | 6.2x | 1.62 s | 5.03 s | 3.1x | 0.12 s | PASS 1.1e-08 (tol 2e-02) | stationary |
+| [`ring`](files/ring/README.md) | sel's | cpu | 19.8 ms | 1.95 s | 98.4x | 0.62 ms | 38.8 ms | 62.5x | 0.06 ms | PASS 2.2e-15 (tol 1e-12) | eigen |
+| [`lqr`](files/lqr/README.md) | sel's | cpu | 55.7 ms | 1.65 s | 29.6x | 33.9 ms | 0.40 s | 11.9x | 0.41 ms | PASS 8.2e-14 (tol 1e-09) | stationary |
+| [`chirp`](files/chirp/README.md) | sel's | cpu | 26.0 ms | 1.43 s | 55.0x | 5.0 ms | 0.49 s | 97.1x | 2.2 ms | PASS 5.7e-12 (tol 1e-06) | stationary |
+| [`arbitrage`](files/arbitrage/README.md) | sel's | cpu | 18.4 ms | 2.72 s | 147.7x | 1.4 ms | 0.30 s | 215.5x | 0.62 ms | PASS 2.0e-13 (tol 2e-07) | stationary |
+| [`blowup`](files/blowup/README.md) | sel's | cpu | 39.5 ms | 5.65 s | 143.0x | 21.5 ms | 3.50 s | 162.5x | 24.8 ms | PASS 0.0e+00 (tol 1e-08) | stationary |
+| [`frontier`](files/frontier/README.md) | own inputs | cpu | 37.4 ms | 4.43 s | 118.5x | 18.2 ms | 2.06 s | 113.6x | 24.6 ms | PASS 8.2e-09 (tol 1e-05) | stationary |
+| [`reforming`](files/reforming/README.md) | sel's | cpu | 84.1 ms | 13.1 s | 155.3x | 64.2 ms | 11.4 s | 177.8x | 6.8 ms | PASS 1.1e-05 (tol 5e-05) | stationary |
+| [`skyrmion`](files/solitons/README.md) | sel's | cpu | 0.25 s | 4.61 s | 18.3x | 0.23 s | 2.80 s | 12.0x | 12.7 ms | PASS 1.2e-14 (tol 1e-07) | stationary |
+| [`swarm`](files/swarm/README.md) | sel's | cpu | 0.21 s | 9.97 s | 47.5x | 0.19 s | 1.86 s | 10.0x | 0.74 s | PASS 6.6e-12 (tol 2e-06) | stationary |
+| [`transport`](files/transport/README.md) | own inputs | gpu | 5.14 s | 2.82 s | 0.5x | 5.11 s | 0.99 s | 0.2x | 34.8 s | PASS 4.3e-10 (tol 1e-07) | stationary, evaluated |
+| [`turing`](files/turing/README.md) | own inputs | cpu | 0.36 s | 2.54 s | 7.0x | 0.33 s | 1.53 s | 4.6x | 52.7 ms | PASS 2.4e-15 (tol 1e-11) | evaluated |
+| [`video`](files/video/README.md) | own inputs | cpu | 30.9 s | 3.83 s | 0.1x | 30.9 s | 2.96 s | 0.1x | 0.22 s | PASS 1.1e-04 (tol 1e-03) | converged |
+| [`denoise`](files/denoise/README.md) | sel's | cpu | 0.40 s | 1.92 s | 4.8x | 0.37 s | 0.18 s | 0.5x | 15.8 ms | PASS 6.6e-08 (tol 5e-03) | stationary |
+| [`ct`](files/ct/README.md) | own inputs | gpu | 1.83 s | 5.74 s | 3.1x | 1.67 s | 4.13 s | 2.5x | 0.63 s | PASS 8.0e-15 (tol 1e-05) | stationary |
+| [`paths-lp`](files/paths/README.md) | own inputs | cpu | 3.55 s | 5.69 s | 1.6x | 3.53 s | 4.62 s | 1.3x | 21.8 ms | PASS 2.1e-07 (tol 1e-04) | stationary |
+| [`momentum`](files/optimizers/README.md) | sel's | cpu | 23.3 ms | 0.97 s | 41.8x | 1.2 ms | 80.2 ms | 69.0x | 0.90 ms | PASS 2.7e-15 (tol 1e-12) | converged |
+| [`bell`](files/bell/README.md) | sel's | cpu | 28.0 ms | 7.63 s | 272.6x | 8.4 ms | 4.48 s | 529.7x | 4.1 ms | PASS 6.3e-10 (tol 1e-03) | stationary |
+| [`overdrive`](files/overdrive/README.md) | sel's | cpu | 0.50 s | 10.0 s | 20.0x | 0.49 s | 7.93 s | 16.1x | 68.1 ms | PASS 1.6e-15 (tol 1e-03) | stationary, evaluated |
+| [`schmitt`](files/schmitt/README.md) | sel's | cpu | 0.86 s | 11.3 s | 13.1x | 0.75 s | 9.72 s | 13.0x | 79.3 ms | PASS 4.7e-13 (tol 5e-02) | stationary, evaluated |
+| [`soapfilm`](files/soapfilm/README.md) | sel's | cpu | 0.21 s | 4.36 s | 20.9x | 0.19 s | 1.29 s | 6.9x | 44.1 ms | PASS 7.1e-15 (tol 2e-03) | stationary |
+| [`paths-bellman`](files/paths/README.md) | own inputs | cpu | 26.8 ms | 1.06 s | 39.6x | 1.3 ms | 51.9 ms | 38.8x | 1.3 ms | PASS 0.0e+00 (tol 1e-09) | evaluated |
+| [`rectifier`](files/circuit/README.md) | sel's | cpu | 0.17 s | 3.35 s | 19.9x | 0.14 s | 1.71 s | 12.1x | 0.17 s | PASS 7.7e-14 (tol 5e-03) | stationary, evaluated |
+| [`fano`](files/tline/README.md) | sel's | cpu | 27.7 ms | 1.38 s | 49.6x | 6.3 ms | 0.28 s | 44.9x | 0.89 s | PASS 2.0e-09 (tol 1e-05) | stationary |
+| [`aufbau`](files/aufbau/README.md) | sel's | cpu | 57.5 ms | 6.90 s | 120.1x | 20.9 ms | 2.99 s | 142.7x | 28.0 ms | PASS 8.6e-13 (tol 2e-04) | eigen |
+| [`maxwell`](files/maxwell/README.md) | sel's | gpu | 3.04 s | 77.1 s | 25.4x | 2.86 s | 73.7 s | 25.7x | 70.3 ms | **DIFF** 2.3e-02 (tol 2e-02) | converged, evaluated |
+| [`tsp`](files/tsp/README.md) | sel's | cpu | 0.50 s | 9.98 s | 20.0x | 0.47 s | 8.79 s | 18.8x | 0.26 s | PASS 0.0e+00 (tol 1e-02) | annealed |
+| [`pendulum`](files/pendulum/README.md) | sel's | cpu | 45.1 ms | 6.16 s | 136.6x | 19.6 ms | 3.83 s | 195.3x | 7.5 ms | PASS 2.2e-15 (tol 1e-03) | stationary, evaluated |
+| [`double-well`](files/schrodinger/README.md) | sel's | cpu | 36.0 ms | 5.95 s | 165.4x | 12.6 ms | 3.07 s | 243.8x | 2.9 ms | PASS 9.6e-13 (tol 1e-04) | stationary |
+| [`trefoil`](files/trefoil/README.md) | sel's | gpu | 2.31 s | 11.0 s | 4.8x | 2.16 s | 5.03 s | 2.3x | 0.12 s | PASS 1.1e-08 (tol 2e-02) | stationary |
 
 ### Every example
 
@@ -88,76 +88,76 @@ The time is for the figure's solve and drawing, on the machine above. The last c
 
 | example | backend | solver | solver said | max gradient | time | against sel, warm |
 |---|---|---|---|---:|---:|---|
-| [allencahn](files/allencahn/README.md) | `cpu-accelerate-f64` | `lbfgs(200) >> newton(30)` | `stationary` | 1.7e-16 | 61.7 ms | not timed by sel |
-| [arbitrage](files/arbitrage/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(2500)]` | `stationary` | 3.9e-16 | 1.1 ms | `arbitrage` 254.3x |
-| [aufbau](files/aufbau/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 8.8e-13 | 0.67 s | `aufbau` 141.9x |
-| [bec](files/bec/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(360)]` | `converged` | 3.6e-01 | 28.8 s | not timed by sel |
-| [bell](files/bell/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 5.3e-15 | 10.2 ms | `bell` 524.0x |
-| [bilevel](files/bilevel/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 7.3e-15 | 8.7 ms | not timed by sel |
-| [blowup](files/blowup/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 3.2e-13 | 18.7 ms | `blowup` 226.3x |
-| [catenoid](files/catenoid/README.md) | `cpu-accelerate-f64` | `lbfgs(600) >> newton(30)` | `stationary` | 2.1e-15 | 93.3 ms | not timed by sel |
-| [chirp](files/chirp/README.md) | `cpu-accelerate-f64` | `lbfgs(2500) >> newton(30)` | `stationary` | 3.4e-13 | 2.8 ms | `chirp` 239.8x |
-| [choreo](files/choreo/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 2.0e-13 | 2.6 ms | not timed by sel |
-| [circuit](files/circuit/README.md) | `cpu-accelerate-f64` | `lbfgs(300) >> newton(30)` | `stationary` | 4.8e-13 | 94.3 ms | `rectifier` 14.5x |
-| [codec](files/codec/README.md) | `metal-df64 (Apple M3 Ultra)` | `adam(lr=0.003, steps=1200)` | `converged` | 6.2e+01 | 2.93 s | not timed by sel |
-| [color](files/color/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 2.6e-15 | 9.5 ms | not timed by sel |
-| [ct](files/ct/README.md) | `metal-df64 (Apple M3 Ultra)` | `lbfgs(55)` | `converged` | 5.1e-04 | 0.47 s | `ct` 8.3x, own inputs |
-| [curves](files/curves/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 1.5e-16 | 2.2 ms | not timed by sel |
-| [denoise](files/denoise/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 2.1e-08 | 0.43 s | `denoise` 0.8x |
-| [dicom](files/dicom/README.md) | `metal-df64 (Apple M3 Ultra)` | `lbfgs(55)` | `converged` | 4.8e-05 | 1.06 s | not timed by sel |
-| [diffusion](files/diffusion/README.md) | `metal-df64 (Apple M3 Ultra)` | `adam(lr=0.003, steps=1800)` | `converged` | 7.8e-03 | 2.01 s | not timed by sel |
-| [dualcontour](files/dualcontour/README.md) | `metal-df64 (Apple M3 Ultra)` | `lbfgs(300)` | `converged` | 2.0e-06 | 1.67 s | not timed by sel |
-| [elastica](files/elastica/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 2.7e-15 | 2.1 ms | not timed by sel |
-| [frontier](files/frontier/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(2500)]` | `stationary` | 1.1e-13 | 0.96 ms | `frontier` 110.5x, own inputs |
-| [geodesic](files/geodesic/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(220)]` | `stationary` | 1.9e-08 | 0.62 s | not timed by sel |
-| [grpo](files/grpo/README.md) | `cpu-accelerate-f64` | `adam(lr=0.05, steps=4)` | `converged` | 7.8e-03 | 98.9 ms | not timed by sel |
-| [h2plus](files/h2plus/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 2.5e-11 | 2.87 s | not timed by sel |
-| [heavyfilm](files/heavyfilm/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 2.1e-17 | 0.16 s | not timed by sel |
-| [helium](files/helium/README.md) | `cpu-accelerate-f64` | `eigen` | `eigen` | 5.5e-13 | 2.26 s | not timed by sel |
-| [hello](files/hello/README.md) | `metal-df64 (Apple M3 Ultra)` | `adam(lr=0.06, steps=1500)` | `converged` | 1.8e-03 | 1.02 s | not timed by sel |
-| [hydrogen](files/hydrogen/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 7.1e-13 | 37.1 ms | not timed by sel |
+| [allencahn](files/allencahn/README.md) | `cpu-accelerate-f64` | `lbfgs(200) >> newton(30)` | `stationary` | 1.7e-16 | 95.7 ms | not timed by sel |
+| [arbitrage](files/arbitrage/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(2500)]` | `stationary` | 3.9e-16 | 1.4 ms | `arbitrage` 215.5x |
+| [aufbau](files/aufbau/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 8.8e-13 | 0.78 s | `aufbau` 142.7x |
+| [bec](files/bec/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(360)]` | `converged` | 3.6e-01 | 29.1 s | not timed by sel |
+| [bell](files/bell/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 5.3e-15 | 10.1 ms | `bell` 529.7x |
+| [bilevel](files/bilevel/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 7.3e-15 | 8.4 ms | not timed by sel |
+| [blowup](files/blowup/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 3.2e-13 | 25.7 ms | `blowup` 162.5x |
+| [catenoid](files/catenoid/README.md) | `cpu-accelerate-f64` | `lbfgs(600) >> newton(30)` | `stationary` | 2.1e-15 | 94.1 ms | not timed by sel |
+| [chirp](files/chirp/README.md) | `cpu-accelerate-f64` | `lbfgs(2500) >> newton(30)` | `stationary` | 3.4e-13 | 5.5 ms | `chirp` 97.1x |
+| [choreo](files/choreo/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 2.0e-13 | 9.1 ms | not timed by sel |
+| [circuit](files/circuit/README.md) | `cpu-accelerate-f64` | `lbfgs(300) >> newton(30)` | `stationary` | 4.8e-13 | 0.12 s | `rectifier` 12.1x |
+| [codec](files/codec/README.md) | `metal-df64 (Apple M3 Ultra)` | `adam(lr=0.003, steps=1200)` | `converged` | 6.2e+01 | 2.80 s | not timed by sel |
+| [color](files/color/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 2.6e-15 | 11.2 ms | not timed by sel |
+| [ct](files/ct/README.md) | `metal-df64 (Apple M3 Ultra)` | `lbfgs(55)` | `converged` | 5.1e-04 | 1.15 s | `ct` 2.5x, own inputs |
+| [curves](files/curves/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 1.5e-16 | 3.2 ms | not timed by sel |
+| [denoise](files/denoise/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 2.1e-08 | 0.73 s | `denoise` 0.5x |
+| [dicom](files/dicom/README.md) | `metal-df64 (Apple M3 Ultra)` | `lbfgs(55)` | `converged` | 4.8e-05 | 2.38 s | not timed by sel |
+| [diffusion](files/diffusion/README.md) | `metal-df64 (Apple M3 Ultra)` | `adam(lr=0.003, steps=1800)` | `converged` | 7.8e-03 | 1.94 s | not timed by sel |
+| [dualcontour](files/dualcontour/README.md) | `metal-df64 (Apple M3 Ultra)` | `lbfgs(300)` | `converged` | 2.0e-06 | 1.64 s | not timed by sel |
+| [elastica](files/elastica/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 2.7e-15 | 2.2 ms | not timed by sel |
+| [frontier](files/frontier/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(2500)]` | `stationary` | 1.1e-13 | 1.1 ms | `frontier` 113.6x, own inputs |
+| [geodesic](files/geodesic/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(220)]` | `stationary` | 1.9e-08 | 0.63 s | not timed by sel |
+| [grpo](files/grpo/README.md) | `cpu-accelerate-f64` | `adam(lr=0.05, steps=4)` | `converged` | 7.8e-03 | 98.0 ms | not timed by sel |
+| [h2plus](files/h2plus/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 2.1e-11 | 3.27 s | not timed by sel |
+| [heavyfilm](files/heavyfilm/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 2.1e-17 | 0.22 s | not timed by sel |
+| [helium](files/helium/README.md) | `cpu-accelerate-f64` | `eigen` | `eigen` | 5.5e-13 | 2.31 s | not timed by sel |
+| [hello](files/hello/README.md) | `metal-df64 (Apple M3 Ultra)` | `adam(lr=0.06, steps=1500)` | `converged` | 1.8e-03 | 0.97 s | not timed by sel |
+| [hydrogen](files/hydrogen/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 7.1e-13 | 47.9 ms | not timed by sel |
 | [kan](files/kan/README.md) | `cpu-accelerate-f64` | `lbfgs(700)` | `converged` | 1.4e-03 | 0.14 s | not timed by sel |
-| [lqr](files/lqr/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 2.4e-14 | 9.9 ms | `lqr` 42.4x |
-| [maxwell](files/maxwell/README.md) | `cpu-accelerate-f64` | `newton(30)` | `converged` | 6.8e-05 | 3.84 s | `maxwell` 24.6x, **answers differ** |
-| [merton](files/merton/README.md) | `cpu-accelerate-f64` | `adam(lr=0.008, steps=2500) >> lbfgs(200) >> newton(30)` | `converged` | 1.2e-02 | 1.09 s | not timed by sel |
-| [modern](files/modern/README.md) | `metal-df64 (Apple M3 Ultra)` | `adam(lr=0.013, steps=420)` | `converged` | 3.8e-02 | 2.15 s | not timed by sel |
-| [nls3d](files/nls3d/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 3.2e-10 | 0.13 s | not timed by sel |
-| [nosecone](files/nosecone/README.md) | `cpu-accelerate-f64` | `lbfgs(800) >> newton(30)` | `stationary` | 2.5e-16 | 27.3 ms | not timed by sel |
-| [optimizers](files/optimizers/README.md) | `cpu-accelerate-f64` | `rule(500)` | `converged` | 1.1e-03 | 4.5 ms | `momentum` 72.1x |
-| [orbitals](files/orbitals/README.md) | `cpu-accelerate-f64` | `eigen` | `eigen` | 3.9e-13 | 1.98 s | not timed by sel |
-| [overdrive](files/overdrive/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(250) >> newton(30)]` | `stationary` | 3.6e-15 | 0.13 s | `overdrive` 16.5x |
-| [paths](files/paths/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(2500)]` | `stationary` | 7.1e-08 | 3.52 s | `paths-lp` 1.3x, own inputs<br>`paths-bellman` 39.5x, own inputs |
-| [pendulum](files/pendulum/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 6.7e-13 | 23.4 ms | `pendulum` 197.9x |
-| [pll](files/pll/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 9.6e-15 | 31.6 ms | not timed by sel |
-| [qbounce](files/qbounce/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 6.0e-15 | 31.9 ms | not timed by sel |
-| [raytrace](files/raytrace/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 7.6e-13 | 33.6 ms | not timed by sel |
-| [reforming](files/reforming/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(2500)]` | `stationary` | 1.5e-13 | 2.9 ms | `reforming` 171.9x |
-| [ring](files/ring/README.md) | `cpu-accelerate-f64` | `eigen` | `eigen` | 2.2e-15 | 0.68 ms | `ring` 61.3x |
-| [router](files/router/README.md) | `metal-df64 (Apple M3 Ultra)` | `adam(lr=0.014, steps=420)` | `converged` | 4.4e-02 | 1.43 s | not timed by sel |
-| [routes](files/routes/README.md) | `cpu-accelerate-f64` | `lbfgs(160) >> newton(30)` | `stationary` | 4.4e-16 | 31.0 ms | not timed by sel |
-| [schmitt](files/schmitt/README.md) | `cpu-accelerate-f64` | `lbfgs(220)` | `converged` | 3.2e-04 | 29.3 ms | `schmitt` 15.2x |
-| [schrodinger](files/schrodinger/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 4.6e-14 | 35.5 ms | `double-well` 234.5x |
-| [schwarz](files/schwarz/README.md) | `cpu-accelerate-f64` | `lbfgs(200)` | `stationary` | 6.9e-13 | 1.81 s | not timed by sel |
-| [slowrl](files/slowrl/README.md) | `metal-df64 (Apple M3 Ultra)` | `adam(lr=0.01, steps=250)` | `converged` | 6.3e-02 | 0.78 s | not timed by sel |
-| [soapfilm](files/soapfilm/README.md) | `cpu-accelerate-f64` | `lbfgs(100) >> newton(30)` | `stationary` | 5.9e-17 | 0.14 s | `soapfilm` 9.3x |
-| [solitons](files/solitons/README.md) | `cpu-accelerate-f64` | `lbfgs(400) >> newton(30)` | `stationary` | 8.8e-11 | 0.55 s | `skyrmion` 13.9x |
-| [stokes](files/stokes/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 2.9e-12 | 1.33 s | not timed by sel |
-| [stories](files/stories/README.md) | `cpu-accelerate-f64` | `adam(lr=0.004, steps=130)` | `converged` | 1.8e-02 | 28.4 s | not timed by sel |
-| [swarm](files/swarm/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(420)]` | `stationary` | 3.4e-07 | 23.1 s | `swarm` 10.1x |
-| [teapot](files/teapot/README.md) | `cpu-accelerate-f64` | `none` | `evaluated` |  | 7.75 s | not timed by sel |
-| [tline](files/tline/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(2500) >> newton(30)]` | `stationary` | 5.6e-15 | 76.7 ms | `fano` 50.2x |
-| [transformer](files/transformer/README.md) | `cpu-accelerate-f64` | `adam(lr=0.013, steps=420)` | `converged` | 1.1e-02 | 0.33 s | not timed by sel |
-| [transport](files/transport/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 1.2e-10 | 0.45 s | `transport` 0.5x, own inputs |
-| [trefoil](files/trefoil/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 6.3e-11 | 1.63 s | `trefoil` 3.1x |
-| [tsp](files/tsp/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 3.7e-12 | 39.1 ms | `tsp` 22.7x |
-| [tunneling](files/tunneling/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 3.6e-15 | 95.8 ms | not timed by sel |
-| [turing](files/turing/README.md) | `cpu-accelerate-f64` | `none` | `evaluated` |  | 11.6 s | `turing` 4.7x, own inputs |
-| [video](files/video/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 6.5e-11 | 6.04 s | `video` 0.1x, own inputs |
-| [vortex](files/vortex/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 5.1e-16 | 10.4 ms | not timed by sel |
-| [wells](files/wells/README.md) | `cpu-accelerate-f64` | `lbfgs(2500) >> newton(30)` | `stationary` | 4.4e-14 | 2.1 ms | not timed by sel |
-| [wiener](files/wiener/README.md) | `cpu-accelerate-f64` | `lbfgs(180)` | `converged` | 3.0e-05 | 1.22 s | not timed by sel |
-| [xray](files/xray/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(2500) >> lbfgs(2500) >> newton(30) >> newton(30)]` | `stationary` | 7.1e-13 | 0.24 s | not timed by sel |
-| [zoo](files/zoo/README.md) | `cpu-accelerate-f64` | `adam(lr=0.1, steps=120)` | `converged` | 1.6e-04 | 99.4 ms | not timed by sel |
+| [lqr](files/lqr/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 2.4e-14 | 34.4 ms | `lqr` 11.9x |
+| [maxwell](files/maxwell/README.md) | `cpu-accelerate-f64` | `newton(30)` | `converged` | 6.8e-05 | 3.96 s | `maxwell` 25.7x, **answers differ** |
+| [merton](files/merton/README.md) | `cpu-accelerate-f64` | `adam(lr=0.008, steps=2500) >> lbfgs(200) >> newton(30)` | `converged` | 1.2e-02 | 1.04 s | not timed by sel |
+| [modern](files/modern/README.md) | `metal-df64 (Apple M3 Ultra)` | `adam(lr=0.013, steps=420)` | `converged` | 3.8e-02 | 2.18 s | not timed by sel |
+| [nls3d](files/nls3d/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 3.2e-10 | 0.15 s | not timed by sel |
+| [nosecone](files/nosecone/README.md) | `cpu-accelerate-f64` | `lbfgs(800) >> newton(30)` | `stationary` | 2.5e-16 | 37.0 ms | not timed by sel |
+| [optimizers](files/optimizers/README.md) | `cpu-accelerate-f64` | `rule(500)` | `converged` | 1.1e-03 | 4.2 ms | `momentum` 69.0x |
+| [orbitals](files/orbitals/README.md) | `cpu-accelerate-f64` | `eigen` | `eigen` | 3.9e-13 | 1.95 s | not timed by sel |
+| [overdrive](files/overdrive/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(250) >> newton(30)]` | `stationary` | 3.6e-15 | 0.13 s | `overdrive` 16.1x |
+| [paths](files/paths/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(2500)]` | `stationary` | 7.1e-08 | 3.60 s | `paths-lp` 1.3x, own inputs<br>`paths-bellman` 38.8x, own inputs |
+| [pendulum](files/pendulum/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 6.7e-13 | 23.0 ms | `pendulum` 195.3x |
+| [pll](files/pll/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 9.6e-15 | 0.18 s | not timed by sel |
+| [qbounce](files/qbounce/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 6.0e-15 | 32.0 ms | not timed by sel |
+| [raytrace](files/raytrace/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 7.6e-13 | 89.5 ms | not timed by sel |
+| [reforming](files/reforming/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(2500)]` | `stationary` | 1.5e-13 | 3.0 ms | `reforming` 177.8x |
+| [ring](files/ring/README.md) | `cpu-accelerate-f64` | `eigen` | `eigen` | 2.2e-15 | 0.70 ms | `ring` 62.5x |
+| [router](files/router/README.md) | `metal-df64 (Apple M3 Ultra)` | `adam(lr=0.014, steps=420)` | `converged` | 4.4e-02 | 1.40 s | not timed by sel |
+| [routes](files/routes/README.md) | `cpu-accelerate-f64` | `lbfgs(160) >> newton(30)` | `stationary` | 4.4e-16 | 50.7 ms | not timed by sel |
+| [schmitt](files/schmitt/README.md) | `cpu-accelerate-f64` | `lbfgs(220)` | `converged` | 3.2e-04 | 30.0 ms | `schmitt` 13.0x |
+| [schrodinger](files/schrodinger/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 4.6e-14 | 35.5 ms | `double-well` 243.8x |
+| [schwarz](files/schwarz/README.md) | `cpu-accelerate-f64` | `lbfgs(200)` | `stationary` | 6.9e-13 | 5.88 s | not timed by sel |
+| [slowrl](files/slowrl/README.md) | `metal-df64 (Apple M3 Ultra)` | `adam(lr=0.01, steps=250)` | `converged` | 6.3e-02 | 0.74 s | not timed by sel |
+| [soapfilm](files/soapfilm/README.md) | `cpu-accelerate-f64` | `lbfgs(100) >> newton(30)` | `stationary` | 5.9e-17 | 0.19 s | `soapfilm` 6.9x |
+| [solitons](files/solitons/README.md) | `cpu-accelerate-f64` | `lbfgs(400) >> newton(30)` | `stationary` | 8.8e-11 | 0.62 s | `skyrmion` 12.0x |
+| [stokes](files/stokes/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 2.9e-12 | 1.35 s | not timed by sel |
+| [stories](files/stories/README.md) | `cpu-accelerate-f64` | `adam(lr=0.004, steps=130)` | `converged` | 1.8e-02 | 28.5 s | not timed by sel |
+| [swarm](files/swarm/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(420)]` | `stationary` | 3.4e-07 | 22.9 s | `swarm` 10.0x |
+| [teapot](files/teapot/README.md) | `cpu-accelerate-f64` | `none` | `evaluated` |  | 7.98 s | not timed by sel |
+| [tline](files/tline/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(2500) >> newton(30)]` | `stationary` | 5.6e-15 | 77.2 ms | `fano` 44.9x |
+| [transformer](files/transformer/README.md) | `cpu-accelerate-f64` | `adam(lr=0.013, steps=420)` | `converged` | 1.1e-02 | 0.31 s | not timed by sel |
+| [transport](files/transport/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 1.2e-10 | 1.43 s | `transport` 0.2x, own inputs |
+| [trefoil](files/trefoil/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 6.3e-11 | 2.22 s | `trefoil` 2.3x |
+| [tsp](files/tsp/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 3.7e-12 | 0.12 s | `tsp` 18.8x |
+| [tunneling](files/tunneling/README.md) | `cpu-accelerate-f64` | `AL[newton(30)]` | `stationary` | 3.6e-15 | 96.9 ms | not timed by sel |
+| [turing](files/turing/README.md) | `cpu-accelerate-f64` | `none` | `evaluated` |  | 11.6 s | `turing` 4.6x, own inputs |
+| [video](files/video/README.md) | `cpu-accelerate-f64` | `lbfgs(2500)` | `stationary` | 6.5e-11 | 6.43 s | `video` 0.1x, own inputs |
+| [vortex](files/vortex/README.md) | `cpu-accelerate-f64` | `newton(30)` | `stationary` | 5.1e-16 | 15.1 ms | not timed by sel |
+| [wells](files/wells/README.md) | `cpu-accelerate-f64` | `lbfgs(2500) >> newton(30)` | `stationary` | 4.4e-14 | 2.4 ms | not timed by sel |
+| [wiener](files/wiener/README.md) | `cpu-accelerate-f64` | `lbfgs(180)` | `converged` | 1.5e-05 | 1.27 s | not timed by sel |
+| [xray](files/xray/README.md) | `cpu-accelerate-f64` | `AL[lbfgs(2500) >> lbfgs(2500) >> newton(30) >> newton(30)]` | `stationary` | 7.1e-13 | 0.25 s | not timed by sel |
+| [zoo](files/zoo/README.md) | `cpu-accelerate-f64` | `adam(lr=0.1, steps=120)` | `converged` | 1.6e-04 | 99.8 ms | not timed by sel |
 
 ## At a glance
 
@@ -269,7 +269,7 @@ Jump to: [Physics and PDEs](#physics-and-pdes) · [Imaging](#imaging) · [Geomet
 the s, p and d shells of an artificial atom, each a selection over a function of three variables.  
 Check: the energies match the closed forms to 5e-5; the clouds are draws from each solved orbital's own |ψ|².
 
-*argmin d3: objective 3.80053 via eigen, eigen, ||grad||_inf 3.9e-13, violation 2.2e-16  (1.98 s)*
+*argmin d3: objective 3.80053 via eigen, eigen, ||grad||_inf 3.9e-13, violation 2.2e-16  (1.95 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -325,7 +325,7 @@ d3 via eigen disc ud: cheb(16, 16, 16) quad 20
 the Burgers–Rott vortex family of the 3D Navier–Stokes equations, at three viscosities.  
 Check: each circulation profile matches the exact closed form.
 
-*argmin stretched: objective 6.35715e-09 via newton(30), stationary, ||grad||_inf 5.1e-16  (10.4 ms)*
+*argmin stretched: objective 6.35715e-09 via newton(30), stationary, ||grad||_inf 5.1e-16  (15.1 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -370,7 +370,7 @@ Gray–Scott reaction–diffusion: two coupled recurrences, 3,500 steps as one s
 Check: the scan matches a numpy loop to 4e-15, and the feed/kill rates are recovered to ten digits by differentiating through the rollout.
 
 *evaluated picture [128, 128]  (11.6 s, cpu-accelerate-f64)*  
-*benchmark `turing`: sel2metal **0.36 s** cold / **0.33 s** warm vs sel 2.54 s cold / 1.53 s warm (7.11x cold, 4.71x warm; answers agree; own inputs, not sel's)*
+*benchmark `turing`: sel2metal **0.36 s** cold / **0.33 s** warm vs sel 2.54 s cold / 1.53 s warm (6.97x cold, 4.63x warm; answers agree; own inputs, not sel's)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -408,8 +408,8 @@ picture = V[T]
 chemical equilibrium without writing a reaction: methane and steam settle at the composition with the least Gibbs energy.  
 Check: 26 compositions match the equilibrium-constant route to 5e-5 mol, and the atoms balance to 1e-6.
 
-*argmin eq: objective -205.979 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.5e-13, violation 9.5e-10  (2.9 ms)*  
-*benchmark `reforming`: sel2metal **90.6 ms** cold / **66.4 ms** warm vs sel 13.1 s cold / 11.4 s warm (144.12x cold, 171.93x warm; answers agree)*
+*argmin eq: objective -205.979 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.5e-13, violation 9.5e-10  (3.0 ms)*  
+*benchmark `reforming`: sel2metal **84.1 ms** cold / **64.2 ms** warm vs sel 13.1 s cold / 11.4 s warm (155.27x cold, 177.77x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -454,8 +454,8 @@ eq via lbfgs start [0.5, 2.3, 0.3, 0.2, 1.5]
 sixteen coupled sites in a circle: the state of least energy, and every other level, from one eigen solve.  
 Check: the matrix written out by hand, and numpy's eigenvalues to 1e-12.
 
-*argmin ground: objective -0.879142 via eigen, eigen, ||grad||_inf 2.2e-15  (0.68 ms)*  
-*benchmark `ring`: sel2metal **29.4 ms** cold / **0.63 ms** warm vs sel 1.95 s cold / 38.8 ms warm (66.41x cold, 61.32x warm; answers agree)*
+*argmin ground: objective -0.879142 via eigen, eigen, ||grad||_inf 2.2e-15  (0.70 ms)*  
+*benchmark `ring`: sel2metal **19.8 ms** cold / **0.62 ms** warm vs sel 1.95 s cold / 38.8 ms warm (98.37x cold, 62.53x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -486,8 +486,8 @@ ground via eigen
 Maxwell's equations in tensor form: the field of a radiating dipole as one spacetime least-squares selection.  
 Check: the light cone is found, not imposed, and an independent FDTD solve is 1e-3 away.
 
-*argmin em: objective 2.24897e-04 via newton(30), converged, ||grad||_inf 6.8e-05  (3.84 s)*  
-*benchmark `maxwell`: sel2metal **3.24 s** cold / **3.00 s** warm vs sel 77.1 s cold / 73.7 s warm (23.81x cold, 24.57x warm; **answers differ**)*
+*argmin em: objective 2.24897e-04 via newton(30), converged, ||grad||_inf 6.8e-05  (3.96 s)*  
+*benchmark `maxwell`: sel2metal **3.04 s** cold / **2.86 s** warm vs sel 77.1 s cold / 73.7 s warm (25.36x cold, 25.74x warm; **answers differ**)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -543,7 +543,7 @@ picture[i: 0..60, j: 0..60] = 0 - Tend r(Tend, i / 60, j / 60)
 three bodies, one curve: the figure-eight as a strict local minimum of the action, seed-selected.  
 Fourier coefficients as unknowns; Newton, integrated without sel, keeps the bodies on the curve to 2e-6.
 
-*argmin orbit: objective 3.87898 via lbfgs(2500), stationary, ||grad||_inf 2.0e-13  (2.6 ms)*
+*argmin orbit: objective 3.87898 via lbfgs(2500), stationary, ||grad||_inf 2.0e-13  (9.1 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -591,8 +591,8 @@ picture[m: 0..M-1, c: 0..1] =
 the minimal surface pinned to a wavy wire.  
 The whole problem is three lines:
 
-*argmin area: objective 1.16242 via lbfgs(100) >> newton(30), stationary, ||grad||_inf 5.9e-17  (0.14 s)*  
-*benchmark `soapfilm`: sel2metal **0.16 s** cold / **0.14 s** warm vs sel 4.36 s cold / 1.29 s warm (26.97x cold, 9.27x warm; answers agree)*
+*argmin area: objective 1.16242 via lbfgs(100) >> newton(30), stationary, ||grad||_inf 5.9e-17  (0.19 s)*  
+*benchmark `soapfilm`: sel2metal **0.21 s** cold / **0.19 s** warm vs sel 4.36 s cold / 1.29 s warm (20.89x cold, 6.86x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -621,7 +621,7 @@ eigenstates as selections: argmin ⟨ψ|H|ψ⟩ st ‖ψ‖ = 1, excited states 
 Check: harmonic well exact to 4e-12; the double-well tunnelling pair matches an independent eigensolver.
 
 *argmin w1: objective 0.948253 via AL[newton(30)], stationary, ||grad||_inf 4.6e-14, violation 4.0e-15  (35.5 ms)*  
-*benchmark `double-well`: sel2metal **44.3 ms** cold / **13.1 ms** warm vs sel 5.95 s cold / 3.07 s warm (134.26x cold, 234.50x warm; answers agree)*
+*benchmark `double-well`: sel2metal **36.0 ms** cold / **12.6 ms** warm vs sel 5.95 s cold / 3.07 s warm (165.45x cold, 243.78x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -681,7 +681,7 @@ w1 via newton disc v1: cheb(48) start v1: sw1
 a 2×10⁻¹⁷ tunnelling splitting read off float64 witnesses: Herring's boundary-flux formula as one sel expression over the solved pair.  
 Check: matches a 40-digit mpmath diagonalisation to 1 part in 10⁶ at every one of 16 separations (worst 1.0×10⁻⁷) while energy subtraction fails six orders earlier; parity purity, the eigen cross-route and the under-resolved-quadrature refusal are all asserted.
 
-*argmin w1: objective 0.948253 via AL[newton(30)], stationary, ||grad||_inf 3.6e-15, violation 1.1e-16  (95.8 ms)*
+*argmin w1: objective 0.948253 via AL[newton(30)], stationary, ||grad||_inf 3.6e-15, violation 1.1e-16  (96.9 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -726,7 +726,7 @@ parity1 = int[x: -6..6] v1(x) v1(0 - x)
 the real atom: solve the radial functional, then read off the experiments by unit conversion alone.  
 Check: ionization 13.5983 eV (measured 13.5984), Lyman-α 121.568 nm (121.567), the 21 cm line 1420.5 MHz (1420.4) from the solved density at the proton — and 1418.8 without the electron's anomalous moment, so the line sees QED; polarizability 9/2 a₀³ to 2e-5.
 
-*argmin stark: objective -2.25 via newton(30), stationary, ||grad||_inf 7.1e-13  (37.1 ms)*
+*argmin stark: objective -2.25 via newton(30), stationary, ||grad||_inf 7.1e-13  (47.9 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -774,8 +774,8 @@ picture_x[i: 0..240] = Rm * i / 240
 the shells, and why 4s fills before 3d: one selection per (n, l), orthogonal to the states below; screening breaks the Coulomb degeneracy by penetration.  
 Check: eight Coulomb states land on −1/(2n²) (degenerate to 1e-7); every screened level matches a Richardson-extrapolated FD eigensolver; E(3s)&lt;E(3p)&lt;E(3d) and E(4s)&lt;E(3d) — the aufbau inversion — with every witness certified; twelve rungs solve via eigen (the global optimum, no start), and the three the eigen witness refuses to certify stay iterative — on 3d the refusal is earned, a 2e-4 gap pinned as a check.
 
-*argmin z3d: objective -0.0768565 via AL[newton(30)], stationary, ||grad||_inf 8.8e-13, violation 1.9e-14  (0.67 s)*  
-*benchmark `aufbau`: sel2metal **46.5 ms** cold / **21.1 ms** warm vs sel 6.90 s cold / 2.99 s warm (148.50x cold, 141.89x warm; answers agree)*
+*argmin z3d: objective -0.0768565 via AL[newton(30)], stationary, ||grad||_inf 8.8e-13, violation 1.9e-14  (0.78 s)*  
+*benchmark `aufbau`: sel2metal **57.5 ms** cold / **20.9 ms** warm vs sel 6.90 s cold / 2.99 s warm (120.11x cold, 142.71x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -906,7 +906,7 @@ picture_x[i: 0..240] = Rm * i / 240
 the first unsolvable atom, to 2.7 microhartree: perimetric coordinates turn the three-body triangle into a box and cancel every Coulomb singularity, so the two-electron ground state is one smooth selection — and the same energy density at Z = 1 binds the hydrogen negative ion, which exists through correlation alone.  
 Check: repulsion-off yardstick lands on −Z² = −4 to 1e-6; E = −2.9037217 vs Pekeris −2.903724377, 2.7e-6 ABOVE it — the test asserts the sign, a variational bound sits above exact; ionization 24.5881 eV vs measured 24.5874 (the remainder is mass polarization + relativity + QED); E(H⁻) = −0.527644 between exact −0.527751 and the −0.5 of one bound electron with the other at infinity, affinity 0.7518 eV vs measured 0.7542; exchange symmetry emerges unimposed — and the witness refuses to certify the basis, by name, which is pinned as a check.
 
-*argmin atom: objective -2.97388 via eigen, eigen, ||grad||_inf 5.5e-13, violation 4.0e-13  (2.26 s)*
+*argmin atom: objective -2.97388 via eigen, eigen, ||grad||_inf 5.5e-13, violation 4.0e-13  (2.31 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -978,7 +978,7 @@ picture_x[i: 0..240] = 5.0 * i / 240
 the simplest molecule: the proton separation is an unknown of the same selection as the wavefunction, so one solve returns the bond, no scan.  
 Check: lands on the exact Born–Oppenheimer equilibrium (E to 2e-5, R to 3e-6 measured); bond 1.0569 Å, well depth 2.793 eV; the clamped curve's curvature gives 2322 cm⁻¹ vs the measured ω_e = 2321.7.
 
-*argmin bond: objective -0.602635 via AL[newton(30)], stationary, ||grad||_inf 2.5e-11, violation 3.8e-12  (2.87 s)*
+*argmin bond: objective -0.602635 via AL[newton(30)], stationary, ||grad||_inf 2.1e-11, violation 6.4e-11  (3.27 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1025,7 +1025,7 @@ picture_x[i: 0..240] = 0.0 - 4.0 + 8.0 * i / 240
 a neutron bouncing on a mirror under gravity: quantum states tens of micrometres tall, the system the ILL experiment measured.  
 Check: the eigenvalues equal Airy zeros / 2^⅓ to ten digits; the CODATA conversion puts the ground state at 13.7 µm and 1.41 peV.
 
-*argmin n3: objective 6.30526 via AL[newton(30)], stationary, ||grad||_inf 6.0e-15, violation 2.2e-16  (31.9 ms)*
+*argmin n3: objective 6.30526 via AL[newton(30)], stationary, ||grad||_inf 6.0e-15, violation 2.2e-16  (32.0 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1073,8 +1073,8 @@ picture_x[i: 0..240] = Zm * i / 240
 four solitons from high energy physics, solved as classical fields, each the least-energy field with its topology: a domain wall, a flux tube, a magnetic monopole and a Skyrmion.  
 Check: the first three equal their exact energies 2√2/3, π and 4π to 5e-9, and the Skyrmion matches a scipy boundary-value solve.
 
-*argmin skyrmion: objective 1.23145 via lbfgs(400) >> newton(30), stationary, ||grad||_inf 8.8e-11  (0.55 s)*  
-*benchmark `skyrmion`: sel2metal **0.22 s** cold / **0.20 s** warm vs sel 4.61 s cold / 2.80 s warm (20.57x cold, 13.89x warm; answers agree)*
+*argmin skyrmion: objective 1.23145 via lbfgs(400) >> newton(30), stationary, ||grad||_inf 8.8e-11  (0.62 s)*  
+*benchmark `skyrmion`: sel2metal **0.25 s** cold / **0.23 s** warm vs sel 4.61 s cold / 2.80 s warm (18.26x cold, 12.03x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1123,8 +1123,8 @@ skyrmion via lbfgs(400) >> newton disc q: cheb(60) quad 200
 the bead-loaded string: three eigenmodes by deflation, the witness objective is ½ω², and the solved spectrum is synthesised into sound (<a href="files/bell/bell.wav">bell.wav</a>).  
 Check: frequencies match a finite-difference Sturm–Liouville solve to 1e-4, the uniform string lands on 1:2:3 to 1e-6, the loaded one on the inharmonic 1:2.3049:3.5818, and the note's FFT peaks sit at f₀ times those ratios.
 
-*argmin m3: objective 45.6371 via AL[newton(30)], stationary, ||grad||_inf 5.3e-15, violation 2.2e-16  (10.2 ms)*  
-*benchmark `bell`: sel2metal **27.8 ms** cold / **8.5 ms** warm vs sel 7.63 s cold / 4.48 s warm (274.47x cold, 523.96x warm; answers agree)*
+*argmin m3: objective 45.6371 via AL[newton(30)], stationary, ||grad||_inf 5.3e-15, violation 2.2e-16  (10.1 ms)*  
+*benchmark `bell`: sel2metal **28.0 ms** cold / **8.4 ms** warm vs sel 7.63 s cold / 4.48 s warm (272.57x cold, 529.75x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1174,8 +1174,8 @@ picture_x[i: 0..240] = i / 240
 finite-time blow-up of u<sub>t</sub> = u<sub>xx</sub> + u³: profile and quantized eigenvalue solved jointly.  
 Check: every mode matches RK45 shooting (the bell to 7e-13).
 
-*argmin mode1: objective 2.03180e-20 via newton(30), stationary, ||grad||_inf 3.2e-13  (18.7 ms)*  
-*benchmark `blowup`: sel2metal **35.5 ms** cold / **15.5 ms** warm vs sel 5.65 s cold / 3.50 s warm (159.15x cold, 226.31x warm; answers agree)*
+*argmin mode1: objective 2.03180e-20 via newton(30), stationary, ||grad||_inf 3.2e-13  (25.7 ms)*  
+*benchmark `blowup`: sel2metal **39.5 ms** cold / **21.5 ms** warm vs sel 5.65 s cold / 3.50 s warm (143.05x cold, 162.50x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1229,7 +1229,7 @@ picture_x[i: 0..240] = L * i / 240
 3D supercritical NLS collapse: the complex profile and both nonlinear eigenvalues in one selection, three branches from three starts.  
 Check: each branch is confirmed by independent RK45 shooting (to 2.8e-8).
 
-*argmin nls3d: objective 4.69278e-06 via newton(30), stationary, ||grad||_inf 3.2e-10  (0.13 s)*
+*argmin nls3d: objective 4.69278e-06 via newton(30), stationary, ||grad||_inf 3.2e-10  (0.15 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1279,7 +1279,7 @@ picture_x[i: 0..240] = L * i / 240
 least dissipation <code>st div(u) = 0</code>: a constraint on a continuum.  
 Check: exact to 2e-9.
 
-*argmin stokes: objective -0.00413757 via AL[newton(30)], stationary, ||grad||_inf 2.9e-12, violation 4.5e-10  (1.33 s)*
+*argmin stokes: objective -0.00413757 via AL[newton(30)], stationary, ||grad||_inf 2.9e-12, violation 4.5e-10  (1.35 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1320,8 +1320,8 @@ picture[j: 0..60, i: 0..60] = xi(i / 60) xi(j / 60) sqrt(v(i / 60, j / 60)[0]^2 
 the potential of a charged knot: 3-D Poisson as an energy argmin.  
 Check: a DST spectral solve.
 
-*argmin field: objective -2.49032e-06 via newton(30), stationary, ||grad||_inf 6.3e-11  (1.63 s)*  
-*benchmark `trefoil`: sel2metal **1.76 s** cold / **1.62 s** warm vs sel 11.0 s cold / 5.03 s warm (6.24x cold, 3.11x warm; answers agree)*
+*argmin field: objective -2.49032e-06 via newton(30), stationary, ||grad||_inf 6.3e-11  (2.22 s)*  
+*benchmark `trefoil`: sel2metal **2.31 s** cold / **2.16 s** warm vs sel 11.0 s cold / 5.03 s warm (4.77x cold, 2.33x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1358,8 +1358,8 @@ field via newton disc w: cheb(12, 12, 12) quad 32
 an ODE as an argmin.  
 Check: RK45 dots on every curve.
 
-*argmin swing: objective 1.47931e-07 via AL[newton(30)], stationary, ||grad||_inf 6.7e-13, violation 1.4e-14  (23.4 ms)*  
-*benchmark `pendulum`: sel2metal **39.1 ms** cold / **19.4 ms** warm vs sel 6.16 s cold / 3.83 s warm (157.53x cold, 197.91x warm; answers agree)*
+*argmin swing: objective 1.47931e-07 via AL[newton(30)], stationary, ||grad||_inf 6.7e-13, violation 1.4e-14  (23.0 ms)*  
+*benchmark `pendulum`: sel2metal **45.1 ms** cold / **19.6 ms** warm vs sel 6.16 s cold / 3.83 s warm (136.60x cold, 195.32x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1389,7 +1389,7 @@ swing via lsq disc th: cheb(48)
 a ray tracer run backwards: from the pixels to the ball's centre, radius and colour, and what a picture cannot say about distance.  
 Check: a separate renderer in numpy; all seven numbers to 1e-6.
 
-*argmin fit: objective 6.06395e-27 via lbfgs(2500), stationary, ||grad||_inf 7.6e-13  (33.6 ms)*
+*argmin fit: objective 6.06395e-27 via lbfgs(2500), stationary, ||grad||_inf 7.6e-13  (89.5 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1444,8 +1444,8 @@ picture[i: 0..side-1, j: 0..side-1] = shade(cx, cy, cz, r, cr, sky(0.04, 0.05))[
 computed tomography: Beer–Lambert, the Radon transform, filtered backprojection, and the argmin that replaces it.  
 Check: every route matches an independent NumPy/SciPy reference, and nonnegative TV halves the RMSE.
 
-*argmin tvct: objective 1.66656 via lbfgs(55), converged, ||grad||_inf 5.1e-04  (0.47 s)*  
-*benchmark `ct`: sel2metal **0.59 s** cold / **0.50 s** warm vs sel 5.74 s cold / 4.13 s warm (9.69x cold, 8.31x warm; answers agree; own inputs, not sel's)*
+*argmin tvct: objective 1.66656 via lbfgs(55), converged, ||grad||_inf 5.1e-04  (1.15 s)*  
+*benchmark `ct`: sel2metal **1.83 s** cold / **1.67 s** warm vs sel 5.74 s cold / 4.13 s warm (3.14x cold, 2.47x warm; answers agree; own inputs, not sel's)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1487,7 +1487,7 @@ tvct  via lbfgs
 the ct program, byte for byte, on a real DICOM slice, virtually re-scanned with Poisson noise (research demo, not clinical).  
 Check: FBP and ridge match the references to 1e-10, TV matches scipy and reads 36 HU against FBP's 61.
 
-*argmin tvct: objective 0.17066 via lbfgs(55), converged, ||grad||_inf 4.8e-05  (1.06 s)*
+*argmin tvct: objective 0.17066 via lbfgs(55), converged, ||grad||_inf 4.8e-05  (2.38 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1529,7 +1529,7 @@ tvct  via lbfgs
 X-ray spectrometry by attenuation: recover a 120 kVp tube spectrum from 23 transmission readings (NIST attenuation tables), and check what the data does <i>not</i> determine.  
 Check: at two smoothing weights the fits both sit inside the 0.3% noise and both recover HVL₁/HVL₂ and mean energy to 0.5%/1%/0.5% — while the recovered K-line share swings 0.26 → 0.08 (truth 0.10): beam quality is identifiable, the lines are not, and the spread is pinned in the test.
 
-*argmin fit: objective 0.370518 via AL[lbfgs(2500) >> lbfgs(2500) >> newton(30) >> newton(30)], stationary, ||grad||_inf 7.1e-13  (0.24 s)*
+*argmin fit: objective 0.370518 via AL[lbfgs(2500) >> lbfgs(2500) >> newton(30) >> newton(30)], stationary, ||grad||_inf 7.1e-13  (0.25 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1578,8 +1578,8 @@ picture_x[k: 0..K-1] = Ev[k]
 the denoising family, one line apart; L1 fidelity shrugs off the impulses that pockmark every L2 method.  
 Check: the quadratic two match exact DCT closed forms, the nonlinear three match scipy.
 
-*argmin l1_tv: objective 236.393 via lbfgs(2500), stationary, ||grad||_inf 2.1e-08  (0.43 s)*  
-*benchmark `denoise`: sel2metal **0.24 s** cold / **0.22 s** warm vs sel 1.92 s cold / 0.18 s warm (7.86x cold, 0.81x warm; answers agree)*
+*argmin l1_tv: objective 236.393 via lbfgs(2500), stationary, ||grad||_inf 2.1e-08  (0.73 s)*  
+*benchmark `denoise`: sel2metal **0.40 s** cold / **0.37 s** warm vs sel 1.92 s cold / 0.18 s warm (4.79x cold, 0.49x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1656,7 +1656,7 @@ l1_tv     via lbfgs start u: y
 spectral upsampling for rendering: the smoothest reflectance in [0, 1] whose three tristimulus integrals land on a target color.  
 Check: each spectrum matches the closed-form QP (R'' spanned by the lobes) to ~4e-6, energy to six decimals.
 
-*argmin upsample: objective 1.01537 via AL[newton(30)], stationary, ||grad||_inf 2.6e-15, violation 7.8e-10  (9.5 ms)*
+*argmin upsample: objective 1.01537 via AL[newton(30)], stationary, ||grad||_inf 2.6e-15, violation 7.8e-10  (11.2 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1697,7 +1697,7 @@ upsample via newton disc R: cheb(24) quad 40
 a teapot with no mesh: distance formulas welded by a soft minimum, and the renderer is sel too.  
 Check: 1,500 rays against a brute-force tracer in numpy, and normals against finite differences.
 
-*evaluated all7 [7, 19200]  (7.75 s, cpu-accelerate-f64)*
+*evaluated all7 [7, 19200]  (7.98 s, cpu-accelerate-f64)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1838,7 +1838,7 @@ picture[i: 0..rows-1, j: 0..cols-1] = green[cols * (rows - 1 - i) + j]
 differentiable marching tetrahedra, no lookup table: minimise the area of the extracted surface and triply periodic minimal surfaces come out; two starts find Schwarz P and Neovius.  
 Check: an explicit welded triangulation agrees on the area, P lands on the published 2.345103, and the Euler characteristics give the published genera 3 and 9.
 
-*argmin schwarz: objective 3.5216 via lbfgs(200), stationary, ||grad||_inf 6.9e-13  (1.81 s)*
+*argmin schwarz: objective 3.5216 via lbfgs(200), stationary, ||grad||_inf 6.9e-13  (5.88 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1891,7 +1891,7 @@ picture[i: 0..n-1, j: 0..n-1] = FP(a)[i, j, 0]
 an isosurface as one argmin: every cell's vertex is the least-squares point of its crossing-edge tangent planes (dual contouring).  
 Check: every vertex sits on the field's zero set, and the edge-degeneracy sliders are counted, not hidden.
 
-*argmin surface: objective 14.0737 via lbfgs(300), converged, ||grad||_inf 2.0e-06  (1.67 s)*
+*argmin surface: objective 14.0737 via lbfgs(300), converged, ||grad||_inf 2.0e-06  (1.64 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1938,8 +1938,8 @@ picture[j: 0..n-1, i: 0..n-1] = max[k: 0..n-1] (select(sum(hit[i, j, k]) > 0, lo
 entropic optimal transport by its concave dual: 4,000 duals against a 3.96-million-entry kernel in ~2 s.  
 Check: matches a log-domain Sinkhorn fixed point entrywise.
 
-*argmax plan: objective 0.157408 via lbfgs(2500), stationary, ||grad||_inf 1.2e-10  (0.45 s)*  
-*benchmark `transport`: sel2metal **2.08 s** cold / **1.95 s** warm vs sel 2.82 s cold / 0.99 s warm (1.36x cold, 0.51x warm; answers agree; own inputs, not sel's)*
+*argmax plan: objective 0.157408 via lbfgs(2500), stationary, ||grad||_inf 1.2e-10  (1.43 s)*  
+*benchmark `transport`: sel2metal **5.14 s** cold / **5.11 s** warm vs sel 2.82 s cold / 0.99 s warm (0.55x cold, 0.19x warm; answers agree; own inputs, not sel's)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -1972,7 +1972,7 @@ picture[r: 0..80, c: 0..80] = +[i] a[i] exp(-((halfway[i, 0] - (c / 40 - 1))^2 +
 Euler buckling as a constrained selection: above &lambda;<sub>c</sub> = &pi;&sup2; the straight rod is a constrained saddle, and a cold start walks down to the buckled branch.  
 Check: the exact elliptic pitchfork &radic;&lambda; = 2K(sin &theta;<sub>m</sub>/2), and the closed-form Jacobi profile to 2e-9.
 
-*argmin elastica: objective 10.4616 via AL[newton(30)], stationary, ||grad||_inf 2.7e-15  (2.1 ms)*
+*argmin elastica: objective 10.4616 via AL[newton(30)], stationary, ||grad||_inf 2.7e-15  (2.2 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2006,7 +2006,7 @@ picture_x[i: 0..240] = i / 240
 the soap film between two rings, swept across the Goldschmidt exchange to the existence limit; past it the witness refuses the aliased number and names the quadrature.  
 Check: the closed-form area and profile to 1e-4, H<sub>c</sub> = 1.3255, H<sub>g</sub> = 1.0554.
 
-*argmin catenoid: objective 5.9918 via lbfgs(600) >> newton(30), stationary, ||grad||_inf 2.1e-15  (93.3 ms)*
+*argmin catenoid: objective 5.9918 via lbfgs(600) >> newton(30), stationary, ||grad||_inf 2.1e-15  (94.1 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2036,7 +2036,7 @@ catenoid via lbfgs(600) >> newton disc v: cheb(28) quad 64
 a soap film under gravity, loaded until no film can hang; SEL certifies k = 1.99 and refuses 2.00.  
 Check: a closed-form catenary to 1e-10, and an independent triangulated film whose limit is 1.992.
 
-*argmin film: objective 0.922297 via newton(30), stationary, ||grad||_inf 2.1e-17  (0.16 s)*
+*argmin film: objective 0.922297 via newton(30), stationary, ||grad||_inf 2.1e-17  (0.22 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2064,8 +2064,8 @@ film via newton disc v: cheb(12, 12)
 free money in a table of currency quotes, or the fair prices that prove there is none.  
 Check: the two selections meet, scipy's linear program agrees, and every round trip is multiplied out in exact fractions.
 
-*max trade: objective 0.00399736 via AL[lbfgs(2500)], stationary, ||grad||_inf 3.9e-16  (1.1 ms)*  
-*benchmark `arbitrage`: sel2metal **25.9 ms** cold / **1.2 ms** warm vs sel 2.72 s cold / 0.30 s warm (105.05x cold, 254.27x warm; answers agree)*
+*max trade: objective 0.00399736 via AL[lbfgs(2500)], stationary, ||grad||_inf 3.9e-16  (1.4 ms)*  
+*benchmark `arbitrage`: sel2metal **18.4 ms** cold / **1.4 ms** warm vs sel 2.72 s cold / 0.30 s warm (147.65x cold, 215.46x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2104,7 +2104,7 @@ fair via lbfgs
 two phases forced to meet: the bridge is certified positive-definite, and the bare double well's u = 0 saddle is refused by name.  
 Check: the conjugate program agrees to 1e-12, and the wall matches the 1D tanh profile within 10%.
 
-*argmin ac: objective 0.495513 via lbfgs(200) >> newton(30), stationary, ||grad||_inf 1.7e-16  (61.7 ms)*
+*argmin ac: objective 0.495513 via lbfgs(200) >> newton(30), stationary, ||grad||_inf 1.7e-16  (95.7 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2144,7 +2144,7 @@ well via lbfgs(400) seeds 3 disc u: cheb(16, 16) quad 24
 homotopy classes as starts: one functional, four seeded selections, three stable routes.  
 Check: an independent descent gains less than 6e-3 on each survivor, and the unstable class's escape is pinned, not narrated.
 
-*argmin weave_nsn: objective 1.33568 via lbfgs(160) >> newton(30), stationary, ||grad||_inf 4.4e-16  (31.0 ms)*
+*argmin weave_nsn: objective 1.33568 via lbfgs(160) >> newton(30), stationary, ||grad||_inf 4.4e-16  (50.7 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2195,7 +2195,7 @@ weave_sns via lbfgs(400) >> newton disc h: cheb(28) quad 240
 the metric tensor is the program: a fan of 24 geodesics as one selection; swap one line and the same fan does hyperbolic geometry.  
 Check: scipy's geodesic-ODE solve to 3e-5, and the half-plane's exact circles.
 
-*argmin geo: objective 7.11101 via AL[lbfgs(220)], stationary, ||grad||_inf 1.9e-08, violation 2.9e-10  (0.62 s)*
+*argmin geo: objective 7.11101 via AL[lbfgs(220)], stationary, ||grad||_inf 1.9e-08, violation 2.9e-10  (0.63 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2238,9 +2238,9 @@ geo via lbfgs start p: p0
 pathfinding as a selection: the cost-to-goal field is one argmax (the LP dual of shortest path), and A*, Dijkstra and a Bellman recurrence are fast ways of reaching it.  
 Check: the recurrence, Dijkstra, scipy's LP solver and A* all agree to 0.0; the argmax lands 5e-5 away.
 
-*argmax field: objective 62.0168 via AL[lbfgs(2500)], stationary, ||grad||_inf 7.1e-08, violation 5.0e-09  (3.52 s)*  
-*benchmark `paths-lp`: sel2metal **3.55 s** cold / **3.48 s** warm vs sel 5.69 s cold / 4.62 s warm (1.60x cold, 1.33x warm; answers agree; own inputs, not sel's)*  
-*benchmark `paths-bellman`: sel2metal **25.6 ms** cold / **1.3 ms** warm vs sel 1.06 s cold / 51.9 ms warm (41.44x cold, 39.47x warm; answers agree; own inputs, not sel's)*
+*argmax field: objective 62.0168 via AL[lbfgs(2500)], stationary, ||grad||_inf 7.1e-08, violation 5.0e-09  (3.60 s)*  
+*benchmark `paths-lp`: sel2metal **3.55 s** cold / **3.53 s** warm vs sel 5.69 s cold / 4.62 s warm (1.60x cold, 1.31x warm; answers agree; own inputs, not sel's)*  
+*benchmark `paths-bellman`: sel2metal **26.8 ms** cold / **1.3 ms** warm vs sel 1.06 s cold / 51.9 ms warm (39.62x cold, 38.83x warm; answers agree; own inputs, not sel's)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2278,8 +2278,8 @@ field via lbfgs
 the travelling salesman by annealed elastic net: a continuous relaxation of a combinatorial problem, warm-started through 25 shrinking temperatures.  
 Check: 0.4% from 2-opt's best of 20 on 40 cities; against brute force on ten 8-city instances it finds 4 exact optima and misses by up to 20% — the relaxation is not exact, and the captions say so.
 
-*argmin net: objective -1.3594 via lbfgs(2500), stationary, ||grad||_inf 3.7e-12  (39.1 ms)*  
-*benchmark `tsp`: sel2metal **0.41 s** cold / **0.39 s** warm vs sel 9.98 s cold / 8.79 s warm (24.07x cold, 22.72x warm; answers agree)*
+*argmin net: objective -1.3594 via lbfgs(2500), stationary, ||grad||_inf 3.7e-12  (0.12 s)*  
+*benchmark `tsp`: sel2metal **0.50 s** cold / **0.47 s** warm vs sel 9.98 s cold / 8.79 s warm (19.98x cold, 18.76x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2318,7 +2318,7 @@ net via lbfgs start y: y0
 three variational classics, each one argmin over a function unknown.  
 Check: the chain matches the catenary to 1e-8, the bead rides the exact cycloid.
 
-*argmin time: objective 0.530884 via newton(30), stationary, ||grad||_inf 1.5e-16  (2.2 ms)*
+*argmin time: objective 0.530884 via newton(30), stationary, ||grad||_inf 1.5e-16  (3.2 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2356,7 +2356,7 @@ time via newton disc v: cheb(12) quad 64
 the oldest problem in the calculus of variations, with the famous flat-nose shoulder solved as a scalar unknown so the kink is a domain edge, not a feature a polynomial must bend around.  
 Check: drag 0.239558 matches scipy quadrature on Newton's exact parametric curve to 1e-4, the flat-nose radius lands on r0 = 0.2037, the profile hugs the exact curve within 2.4e-6, and the 45° shoulder slope emerges rather than being imposed.
 
-*argmin cone: objective 0.239558 via lbfgs(800) >> newton(30), stationary, ||grad||_inf 2.5e-16  (27.3 ms)*
+*argmin cone: objective 0.239558 via lbfgs(800) >> newton(30), stationary, ||grad||_inf 2.5e-16  (37.0 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2388,8 +2388,8 @@ cone via lbfgs(800) >> newton disc q: cheb(64) quad 200
 24 agents crossing a ring under 15,732 pairwise separation constraints; the crossing becomes a vortex.  
 Check: the closest pair rides exactly on dmin, and scipy's SLSQP agrees to nine digits on a small instance.
 
-*argmin traj: objective 0.131107 via AL[lbfgs(420)], stationary, ||grad||_inf 3.4e-07, violation 5.8e-08  (23.1 s)*  
-*benchmark `swarm`: sel2metal **0.21 s** cold / **0.18 s** warm vs sel 9.97 s cold / 1.86 s warm (48.26x cold, 10.07x warm; answers agree)*
+*argmin traj: objective 0.131107 via AL[lbfgs(420)], stationary, ||grad||_inf 3.4e-07, violation 5.8e-08  (22.9 s)*  
+*benchmark `swarm`: sel2metal **0.21 s** cold / **0.19 s** warm vs sel 9.97 s cold / 1.86 s warm (47.49x cold, 10.03x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2418,7 +2418,7 @@ traj = @[p: [T1, N, 2]] ((+[t] +[i] +[d] (p[t+1, i, d] - p[t, i, d])^2)
 one stochastic control problem solved in path space, by the HJB equation, and in closed form.  
 Check: the verification theorem says the three must agree, and they do.
 
-*argmin hjb: objective 6.78477e-06 via adam(lr=0.008, steps=2500) >> lbfgs(200) >> newton(30), converged, ||grad||_inf 0.012  (1.09 s)*
+*argmin hjb: objective 6.78477e-06 via adam(lr=0.008, steps=2500) >> lbfgs(200) >> newton(30), converged, ||grad||_inf 0.012  (1.04 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2462,7 +2462,7 @@ picture_x[i: 0..240] = i / 240
 selections under a Wiener process: a variance-optimal hedge rediscovers Black–Scholes from sampled paths alone.  
 Check: the Kelly bet lands on Merton's closed form, and the learned delta matches Black–Scholes.
 
-*argmin hedge: objective 2.49364e-04 via lbfgs(180), converged, ||grad||_inf 3.0e-05  (1.22 s)*
+*argmin hedge: objective 2.60761e-04 via lbfgs(180), converged, ||grad||_inf 1.5e-05  (1.27 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2501,8 +2501,8 @@ picture_x[i: 0..120] = 0.8 + 0.4 * i / 120
 Markowitz portfolio selection: the frontier traced by one sweep of constrained argmins.  
 Check: every portfolio matches its closed form (KKT, two-fund, tangency), and the long-only mandate matches scipy.
 
-*argmin long: objective 0.0167992 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.1e-13, violation 3.4e-10  (0.96 ms)*  
-*benchmark `frontier`: sel2metal **42.2 ms** cold / **18.7 ms** warm vs sel 4.43 s cold / 2.06 s warm (104.86x cold, 110.50x warm; answers agree; own inputs, not sel's)*
+*argmin long: objective 0.0167992 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.1e-13, violation 3.4e-10  (1.1 ms)*  
+*benchmark `frontier`: sel2metal **37.4 ms** cold / **18.2 ms** warm vs sel 4.43 s cold / 2.06 s warm (118.55x cold, 113.62x warm; answers agree; own inputs, not sel's)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2577,7 +2577,7 @@ picture_x[i: 0..240] = i / 120 - 1
 class-conditional DDPM from a 10-line residual MLP, trained twice: 8×8 pixels, and 32×32 images carried by 64 DCT coefficients.  
 Check: 32/32 samples drawn from pure noise classify as the class they were conditioned on, in both spaces.
 
-*argmin fit: objective 0.111976 via adam(lr=0.003, steps=1800), converged, ||grad||_inf 0.0078  (2.01 s)*
+*argmin fit: objective 0.111976 via adam(lr=0.003, steps=1800), converged, ||grad||_inf 0.0078  (1.94 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2620,7 +2620,7 @@ picture[r: 0..15, q: 0..15] = sprite[39, 2 * floor((15 - r) / 8) + floor(q / 8)]
 a transformer learns English in minutes: 1.4M parameters on TinyStories, trained as one argmin.  
 Check: the solved model equals an independent numpy forward pass to 1e-12 and beats every n-gram yardstick.
 
-*argmin fit: objective 3.04577 via adam(lr=0.004, steps=130), converged, ||grad||_inf 0.018  (28.4 s)*
+*argmin fit: objective 3.04577 via adam(lr=0.004, steps=130), converged, ||grad||_inf 0.018  (28.5 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2670,7 +2670,7 @@ picture[i: 0..L-1] = E[(x, y) ~ Dte] xent(net(x)[i], y[i])
 a modern Transformer block: tied embeddings, RoPE, grouped-query attention; one head locks onto exactly j = i−1 (the query itself carries the other half of the order-2 rule).  
 Check: a numpy forward pass agrees to 1e-15, and the rotary scores come out Toeplitz.
 
-*argmin fit: objective 0.4963 via adam(lr=0.013, steps=420), converged, ||grad||_inf 0.038  (2.15 s)*
+*argmin fit: objective 0.4963 via adam(lr=0.013, steps=420), converged, ||grad||_inf 0.038  (2.18 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2730,8 +2730,8 @@ picture[i: 0..L-1] = E[(x, y) ~ Dte] xent(net(x)[i], y[i])
 next-frame prediction, the codec example's sequel: Horn and Schunck's 1981 optical-flow energy stated verbatim as a selection over two unknown fields, on a synthetic clip whose true motion is known exactly.  
 Check: SEL matches an independent CG solve to 2.5e-4 px, the flow recovers the true pan to 0.13 px, prediction is worth 19 dB — and the accounting shows dense motion costing more than it saves, while block motion brings the clip to 35% of all-intra.
 
-*argmin flow: objective 0.00294718 via lbfgs(2500), stationary, ||grad||_inf 6.5e-11  (6.04 s)*  
-*benchmark `video`: sel2metal **30.1 s** cold / **29.3 s** warm vs sel 3.83 s cold / 2.96 s warm (0.13x cold, 0.10x warm; answers agree; own inputs, not sel's)*
+*argmin flow: objective 0.00294718 via lbfgs(2500), stationary, ||grad||_inf 6.5e-11  (6.43 s)*  
+*benchmark `video`: sel2metal **30.9 s** cold / **30.9 s** warm vs sel 3.83 s cold / 2.96 s warm (0.12x cold, 0.10x warm; answers agree; own inputs, not sel's)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2766,8 +2766,8 @@ picture[i: 0..n-1, j: 0..n-1] = sqrt(u[n-1-i, j]^2 + v[n-1-i, j]^2)
 four steps into SPICE territory, each one selection: Maxwell's minimum-heat theorem for a resistor ladder, a diode bridge solved as a convex co-content argmin, the rectifier's whole .TRAN as a single function unknown, and a tunnel diode marking where bistability ends the variational story.  
 Check: ladder == nodal solve == continued fraction (1e-10, heading for the golden-ratio conjugate); bridge |KCL| = 6e-11 with scipy's Newton pinned failing from a start the convex argmin shrugs off; rectifier vs stiff Radau 2.1e-3; both tunnel wells on the load line's roots.
 
-*argmin tran: objective 0.00276425 via lbfgs(300) >> newton(30), stationary, ||grad||_inf 4.8e-13  (94.3 ms)*  
-*benchmark `rectifier`: sel2metal **0.14 s** cold / **0.12 s** warm vs sel 3.35 s cold / 1.71 s warm (23.58x cold, 14.54x warm; answers agree)*
+*argmin tran: objective 0.00276425 via lbfgs(300) >> newton(30), stationary, ||grad||_inf 4.8e-13  (0.12 s)*  
+*benchmark `rectifier`: sel2metal **0.17 s** cold / **0.14 s** warm vs sel 3.35 s cold / 1.71 s warm (19.92x cold, 12.07x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2796,8 +2796,8 @@ tran via lbfgs(1200) >> newton disc h: cheb(128) quad 300
 the argmins hiding in the telegrapher's equations: the coax's Z0 as a ratio of two energy argmins (Dirichlet and its magnetostatic dual), the lossy line's steady state as one least-squares selection, single-stub matching walked on an actual Smith chart to its center, and broadband matching as a minimax selection pressed against Fano's integral limit.  
 Check: C and L on the log closed forms (2.2e-9 / 6.7e-11) with LC = mu eps; Z_in on the tanh transformation and the standing wave on the two-wave form (2.2e-16 / 4.2e-16); the stub argmin on the Smith chart's own solution at |Gamma| = 6e-32; the minimax equal to 60-start Nelder-Mead (3.4e-9), above Fano's floor, within the integral budget.
 
-*argmin line: objective 2.80622e-31 via AL[lbfgs(2500) >> newton(30)], stationary, ||grad||_inf 5.6e-15, violation 1.7e-16  (76.7 ms)*  
-*benchmark `fano`: sel2metal **30.8 ms** cold / **5.6 ms** warm vs sel 1.38 s cold / 0.28 s warm (44.78x cold, 50.17x warm; answers agree)*
+*argmin line: objective 2.80622e-31 via AL[lbfgs(2500) >> newton(30)], stationary, ||grad||_inf 5.6e-15, violation 1.7e-16  (77.2 ms)*  
+*benchmark `fano`: sel2metal **27.7 ms** cold / **6.3 ms** warm vs sel 1.38 s cold / 0.28 s warm (49.64x cold, 44.85x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2830,7 +2830,7 @@ a Tube Screamer-style op-amp diode clipper, the whole cycle as one KCL least-squ
 Check: the waveform matches scipy's integration of the same ODE to its periodic steady state (~2e-5), the clean gain lands on the RC closed form to 1%, THD climbs 9.4% → 17.9% with drive, and every even harmonic sits at the −100 dB floor.
 
 *argmin overdrive: objective 1.44467e-12 via AL[lbfgs(250) >> newton(30)], stationary, ||grad||_inf 3.6e-15, violation 5.6e-16  (0.13 s)*  
-*benchmark `overdrive`: sel2metal **0.51 s** cold / **0.48 s** warm vs sel 10.0 s cold / 7.93 s warm (19.81x cold, 16.46x warm; answers agree)*
+*benchmark `overdrive`: sel2metal **0.50 s** cold / **0.49 s** warm vs sel 10.0 s cold / 7.93 s warm (20.01x cold, 16.14x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2877,8 +2877,8 @@ overdrive via lbfgs(600) >> newton disc u: cheb(128) quad 320
 a plain inverting gate and a Schmitt trigger on the same slow noisy ramp, both gate ODEs solved whole; the bistable trigger needs a staged solve, seeded with the memoryless gate's solution, to escape a wrong-switch-time local minimum.  
 Check: both waveforms match scipy's integration within 0.05 V, the plain gate's transitions carry >1.5 V of excess travel vs <0.05 V for the trigger, and the trigger switches exactly at its own VT+ = 2.01 V and VT− = 1.29 V.
 
-*argmin schmitt: objective 0.00614004 via lbfgs(220), converged, ||grad||_inf 3.2e-04  (29.3 ms)*  
-*benchmark `schmitt`: sel2metal **0.78 s** cold / **0.64 s** warm vs sel 11.3 s cold / 9.72 s warm (14.55x cold, 15.15x warm; answers agree)*
+*argmin schmitt: objective 0.00614004 via lbfgs(220), converged, ||grad||_inf 3.2e-04  (30.0 ms)*  
+*benchmark `schmitt`: sel2metal **0.86 s** cold / **0.75 s** warm vs sel 11.3 s cold / 9.72 s warm (13.09x cold, 13.04x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2926,7 +2926,7 @@ picture_x[i: 0..600] = i / 600
 a phase-locked loop twice over: the loop gains tuned by differentiating through the whole loop, lock-in included; then the textbook sin detector replaced by four free harmonics across 128 drifting loops, and the calculus bends them onto -p'/p, the optimal detector for the wrapped noise density -- a formula the program is never given.  
 Check: an independent numpy re-simulation re-measures every reported objective to 1e-9, the tuned gains fall as the noise rises, the found detector never loses to sin held out on 30 fresh batches (+1.8% at noise 0.6, +6.6% at 1.0), and it correlates with the theory curve at r > 0.98 where the data constrains it.
 
-*argmin tune: objective 0.0478232 via lbfgs(2500), stationary, ||grad||_inf 9.6e-15  (31.6 ms)*
+*argmin tune: objective 0.0478232 via lbfgs(2500), stationary, ||grad||_inf 9.6e-15  (0.18 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -2962,8 +2962,8 @@ picture = e(k[0], k[1])
 finite-horizon optimal control as one argmin: a double integrator driven to the origin, the trajectory defined by the recurrence so every candidate control sequence is dynamically feasible (single shooting), against the backward Riccati recursion run independently.  
 Check: controls, trajectory and objective match dynamic programming to 8.7e-14 / 1.1e-14 / 2.8e-14; the strictly convex quadratic solves in newton's first step, Hessian certified positive definite.
 
-*argmin lqr: objective 69.2179 via newton(30), stationary, ||grad||_inf 2.4e-14  (9.9 ms)*  
-*benchmark `lqr`: sel2metal **31.5 ms** cold / **9.5 ms** warm vs sel 1.65 s cold / 0.40 s warm (52.22x cold, 42.39x warm; answers agree)*
+*argmin lqr: objective 69.2179 via newton(30), stationary, ||grad||_inf 2.4e-14  (34.4 ms)*  
+*benchmark `lqr`: sel2metal **55.7 ms** cold / **33.9 ms** warm vs sel 1.65 s cold / 0.40 s warm (29.58x cold, 11.94x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -3001,7 +3001,7 @@ picture[0] = x0
 a rotating Bose-Einstein condensate: the Gross-Pitaevskii energy over a complex order parameter, with a continuum norm constraint: the seed places eight quantised vortices — one central, seven in a ring — and the minimiser relaxes them; no lower state was found from ten independent layouts.  
 Check: the norm and energy re-measured by trapezoid rule, the walls carry no density (the check that catches a truncating box), and the phase circulation around every core is +1.0000 exactly.
 
-*argmin bec: objective 2.62633 via AL[lbfgs(360)], converged, ||grad||_inf 0.36, violation 3.3e-11  (28.8 s)*
+*argmin bec: objective 2.62633 via AL[lbfgs(360)], converged, ||grad||_inf 0.36, violation 3.3e-11  (29.1 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -3051,7 +3051,7 @@ picture[i: 0..120, j: 0..120] = u(xi, yj)^2 + v(xi, yj)^2
 a VAE trained on one image's own 32x32 patches, shipped decoder and all: the four-line ELBO uses the runtime's reparameterised draws and closed-form KL.  
 Check: the shipped numpy decoder matches SEL's forward pass to 2e-15, and the VAE beats PCA at the same bit budget by 1.0 dB — while the README's accounting keeps the losses: JPEG wins at every size tried, PCA wins on smooth photographic content, and bit allocation wins nothing because the KL already whitened the latents.
 
-*argmin elbo: objective 996.778 via adam(lr=0.003, steps=1200), converged, ||grad||_inf 62  (2.93 s)*
+*argmin elbo: objective 996.778 via adam(lr=0.003, steps=1200), converged, ||grad||_inf 62  (2.80 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -3092,7 +3092,7 @@ picture[r: 0..575, c: 0..511] = coded[62 * floor((575 - r) / 32) + 2 * floor(c /
 a causal LM in 30 lines; attention finds the one position that matters.  
 Check: beats the bigram bound without beating the oracle (the mask does not leak).
 
-*argmin fit: objective 0.439916 via adam(lr=0.013, steps=420), converged, ||grad||_inf 0.011  (0.33 s)*
+*argmin fit: objective 0.439916 via adam(lr=0.013, steps=420), converged, ||grad||_inf 0.011  (0.31 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -3142,7 +3142,7 @@ picture[i: 0..L-1] = E[(x, y) ~ Dte] xent(net(x)[i], y[i])
 attention that routes: a pooled block summary picks WHERE to look, exact attention does the reading; top-1 at inference, so a query reads W + K + B positions, not L.  
 Check: beats mean-pooled blocks on 3/3 seeds; the per-position loss sits at the oracle exactly where the router picks the right block and near chance where it misses; forcing top-1 routing changes the loss by 0.00000; a numpy replica matches the solved model to 1e-15.
 
-*argmin fit: objective 1.1284 via adam(lr=0.014, steps=420), converged, ||grad||_inf 0.044  (1.43 s)*
+*argmin fit: objective 1.1284 via adam(lr=0.014, steps=420), converged, ||grad||_inf 0.044  (1.40 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -3243,7 +3243,7 @@ picture[i: 0..L-1] = E[(x, y) ~ Dte] xent(net(x)[i], y[i])
 a slow pathway: the routing table is data, no gradient flows through it; GRPO moves it on the model's own prediction loss while adam trains the predictor underneath.  
 Check: the group's rewards are flat until the fast pathway makes routing consequential (spread ×1352 by round 2); the loss falls from chance 1.388 to 0.834 — and falls under a frozen-uniform control too, so the policy update's pinned effect is its mass concentrating on the far source's block, which the control cannot do; frozen-predictor reward evals match a numpy replica to 1e-15.
 
-*argmin fit: objective 1.38727 via adam(lr=0.01, steps=250), converged, ||grad||_inf 0.063  (0.78 s)*
+*argmin fit: objective 1.38727 via adam(lr=0.01, steps=250), converged, ||grad||_inf 0.063  (0.74 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -3310,7 +3310,7 @@ picture[i: 0..L-1] = E[(x, y) ~ Dte] xent(net(x)[i], y[i])
 GRPO in 25 lines; the flat rows where the policy never finds the answer are the sparse-reward story.  
 Check: the surrogate's gradient matches the policy-gradient formula to 1e-12.
 
-*argmax th: objective 0.0123534 via adam(lr=0.05, steps=4), converged, ||grad||_inf 0.0078  (98.9 ms)*
+*argmax th: objective 0.0123534 via adam(lr=0.05, steps=4), converged, ||grad||_inf 0.0078  (98.0 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -3352,7 +3352,7 @@ picture[k: 0..40] = curve[k]
 nine post-training methods: eight share one reward-vs-KL frontier, reference-free SimPO sits below it.  
 Check: every preference loss matches an independent scipy optimisation.
 
-*argmax oracle: objective 0.909506 via adam(lr=0.1, steps=120), converged, ||grad||_inf 1.6e-04  (99.4 ms)*
+*argmax oracle: objective 0.909506 via adam(lr=0.1, steps=120), converged, ||grad||_inf 1.6e-04  (99.8 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -3429,7 +3429,7 @@ picture[c: 0..zoo_C-1] = softmax(oracle[c])
 
 the first program: a bigram of Shakespeare, and what it learned.
 
-*argmin fit: objective 2.46522 via adam(lr=0.06, steps=1500), converged, ||grad||_inf 0.0018  (1.02 s)*
+*argmin fit: objective 2.46522 via adam(lr=0.06, steps=1500), converged, ||grad||_inf 0.0018  (0.97 s)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -3468,7 +3468,7 @@ picture[c: 0..V-1] = softmax(model c)
 twelve starts, twelve certified answers, three valleys: what a certificate does and does not say.  
 Check: a 601 by 601 grid search polished by scipy finds the same three minima.
 
-*argmin well: objective -2.06734 via lbfgs(2500) >> newton(30), stationary, ||grad||_inf 4.4e-14  (2.1 ms)*
+*argmin well: objective -2.06734 via lbfgs(2500) >> newton(30), stationary, ||grad||_inf 4.4e-14  (2.4 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -3501,8 +3501,8 @@ picture[j: 0..120, i: 0..120] = V(i / 20 - 3, j / 20 - 3)
 the residuals of a one-mode fit name the mode it is missing; the second fit leaves only the ripple.  
 Check: scipy's least squares to 1e-6, and a Fourier scan of what each fit leaves.
 
-*argmin two: objective 0.127132 via lbfgs(2500) >> newton(30), stationary, ||grad||_inf 3.4e-13  (2.8 ms)*  
-*benchmark `chirp`: sel2metal **24.1 ms** cold / **2.0 ms** warm vs sel 1.43 s cold / 0.49 s warm (59.37x cold, 239.79x warm; answers agree)*
+*argmin two: objective 0.127132 via lbfgs(2500) >> newton(30), stationary, ||grad||_inf 3.4e-13  (5.5 ms)*  
+*benchmark `chirp`: sel2metal **26.0 ms** cold / **5.0 ms** warm vs sel 1.43 s cold / 0.49 s warm (55.00x cold, 97.11x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -3541,8 +3541,8 @@ picture_x[i: 0..159] = t[i]
 optimizers written in SEL (<code>via rule(step)</code>), raced down the Rosenbrock valley.  
 Check: the SEL sgd rule reproduces <code>via sgd</code> exactly.
 
-*argmin fit: objective 7.44071e-10 via rule(500), converged, ||grad||_inf 0.0011  (4.5 ms)*  
-*benchmark `momentum`: sel2metal **27.9 ms** cold / **1.1 ms** warm vs sel 0.97 s cold / 80.2 ms warm (34.84x cold, 72.09x warm; answers agree)*
+*argmin fit: objective 7.44071e-10 via rule(500), converged, ||grad||_inf 0.0011  (4.2 ms)*  
+*benchmark `momentum`: sel2metal **23.3 ms** cold / **1.2 ms** warm vs sel 0.97 s cold / 80.2 ms warm (41.78x cold, 69.04x warm; answers agree)*
 
 | sel, by hand | sel2metal |
 |---|---|
@@ -3590,7 +3590,7 @@ picture = xm
 differentiating <i>through</i> a solver: the ridge penalty tuned by gradient, not a grid.  
 Check: closed forms throughout, and scipy's scalar search lands on the same λ.
 
-*argmin tune: objective 10.3903 via lbfgs(2500), stationary, ||grad||_inf 7.3e-15  (8.7 ms)*
+*argmin tune: objective 10.3903 via lbfgs(2500), stationary, ||grad||_inf 7.3e-15  (8.4 ms)*
 
 | sel, by hand | sel2metal |
 |---|---|

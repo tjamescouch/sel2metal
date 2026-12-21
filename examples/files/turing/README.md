@@ -32,7 +32,7 @@ Check: the scan matches a numpy loop to 4e-15, and the feed/kill rates are recov
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
 | cold | **0.36 s** | 2.54 s | 0.28 s |
 | warm | **0.33 s** (best of 3) | 1.53 s | 52.7 ms |
-| sel's time over sel2metal's | cold 7.1x, warm 4.7x | | |
+| sel's time over sel2metal's | cold 7.0x, warm 4.6x | | |
 
 - **Agreement:** `PASS: largest difference 2.4e-15, tolerance 1e-11`, against a C++ reference in `tools/make_gallery.mm`, on sel2metal's own inputs.
 - **What the solver said:** evaluated, nothing solved.
@@ -43,7 +43,7 @@ Check: the scan matches a numpy loop to 4e-15, and the feed/kill rates are recov
   - **This case does not run sel's inputs.** sel2metal makes its own data of the same size, so the times compare the same problem on different numbers, and the agreement above is with sel2metal's own reference, not with sel.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
 
-*sel2metal `817e9d0`, sel `e7667ba`, benchmark run 2026-12-21T13:35Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

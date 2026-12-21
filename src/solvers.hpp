@@ -21,6 +21,9 @@ struct RunOptions {
   EvalBackend backend = EvalBackend::Auto;
   bool require_gpu = false;
   CodegenOptions codegen_opts;
+  // After the gradient test passes, look for a lower feasible point next to
+  // the answer, and report "refuted" in place of "stationary" if there is one.
+  bool probe_lower_point = true;
 };
 
 struct ParamResult {
@@ -35,7 +38,7 @@ struct TargetResult {
   std::string sel_kind = "argmin";
   std::string active_backend;
   std::string solver_chain;
-  std::string status; // "evaluated", "stationary", "converged", "max_iter", "eigen", "saddle"
+  std::string status; // "evaluated", "stationary", "refuted", "converged", "eigen", "saddle"
 
   // For TaskKind::Evaluate, min/max scalar value queries, or single-tensor selections:
   Shape value_shape;

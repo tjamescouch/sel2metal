@@ -30,9 +30,9 @@ Check: harmonic well exact to 4e-12; the double-well tunnelling pair matches an 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **44.3 ms** | 5.95 s | 0.23 s |
-| warm | **13.1 ms** (best of 3) | 3.07 s | 2.9 ms |
-| sel's time over sel2metal's | cold 134.3x, warm 234.5x | | |
+| cold | **36.0 ms** | 5.95 s | 0.23 s |
+| warm | **12.6 ms** (best of 3) | 3.07 s | 2.9 ms |
+| sel's time over sel2metal's | cold 165.4x, warm 243.8x | | |
 
 - **Agreement:** `PASS: largest difference 9.6e-13, tolerance 1e-04`, against sel's published answer for the same inputs.
 - **What the solver said:** w0: stationary, 6 iterations, max gradient 2.8e-15, constraint violation 3.3e-16; w1: stationary, 5 iterations, max gradient 4.6e-14, constraint violation 4.0e-15.
@@ -42,7 +42,7 @@ Check: harmonic well exact to 4e-12; the double-well tunnelling pair matches an 
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
 
-*sel2metal `817e9d0`, sel `e7667ba`, benchmark run 2026-12-21T13:35Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

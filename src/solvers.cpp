@@ -2305,6 +2305,148 @@ std::string format_stage_chain(const std::vector<SolverStageSpec>& stages) {
 
 }  // namespace
 
+// ------------------------------------------------------------------ The last check
+// Look for a feasible point next to x with a clearly lower objective. After
+// sel's solvers/probe.py, with its constants. The gradient test proves a point
+// stationary only when the tolerance suits the objective's scale and the
+// curvature is not zero; when either fails there is a lower point next to the
+// answer, and this finds it. It is a falsifier: finding one refutes
+// `stationary`, finding none proves nothing more.
+//
+// Not attempted (returns false) where there are equality constraints: a random
+// step leaves them, and sel's tangent-space step is not ported.
+//
+// The same evaluations give the gradient test a scale. `pg_inf` is the
+// projected gradient the first-order test passed with an absolute tolerance;
+// here it must also be small beside the objective's own variation: the change
+// it predicts across the widest probe radius may be at most kGradRel of the
+// change actually seen there. An objective scaled by 1e-10 passes any absolute
+// tolerance at its start point, and fails this.
+enum class Probe { nothing, lower_point, gradient_not_small };
+
+Probe probe_around(GraphRunner& runner, const CompiledTarget& target,
+                   const FlatParamLayout& layout, const std::vector<double>& x,
+                   const ValGrad& at_x, double pg_inf) {
+  const size_t n = x.size();
+  if (n == 0 || target.num_eq > 0) return Probe::nothing;
+  const double sign = target.maximize ? -1.0 : 1.0;
+  const double fx = sign * at_x.raw_obj;
+  if (!std::isfinite(fx)) return Probe::nothing;
+  const bool has_ineq = target.num_ineq > 0;
+  const double in_slack = max_constraint_viol(at_x);
+
+  ALContext al;                       // multipliers at zero: only the residuals are read
+  al.active = has_ineq;
+  al.scale = 1.0;
+  al.rho = 10.0;
+  al.mu.assign(static_cast<size_t>(target.num_ineq), 0.0);
+
+  double base = 1.0;                  // 1 in the units the program is written in
+  for (double v : x) base = std::max(base, std::abs(v));
+  const double ftol = 1e-9 * (1.0 + base);
+
+  // the objective at z in minimisation form, or NaN where z is not feasible
+  auto value = [&](const std::vector<double>& z) {
+    std::vector<double> inside = z;
+    layout.project(inside);
+    for (size_t i = 0; i < n; ++i) {
+      if (inside[i] != z[i]) return std::numeric_limits<double>::quiet_NaN();   // outside the box
+    }
+    ValGrad v = eval_val_grad(runner, layout, z, {}, has_ineq ? &al : nullptr, false, has_ineq);
+    if (has_ineq && max_constraint_viol(v) > in_slack + ftol) {
+      return std::numeric_limits<double>::quiet_NaN();
+    }
+    return sign * v.raw_obj;
+  };
+
+  // directions: the axes (they reach the faces of a box) and random ones
+  std::mt19937_64 rng(0);
+  std::normal_distribution<double> normal(0.0, 1.0);
+  std::vector<std::vector<double>> dirs;
+  const size_t kMaxAxes = 64, kRandom = 16;
+  std::vector<size_t> axes(n);
+  std::iota(axes.begin(), axes.end(), size_t{0});
+  if (n > kMaxAxes) {
+    std::shuffle(axes.begin(), axes.end(), rng);
+    axes.resize(kMaxAxes);
+  }
+  for (size_t a : axes) {
+    std::vector<double> d(n, 0.0);
+    d[a] = 1.0;
+    dirs.push_back(std::move(d));
+  }
+  for (size_t k = 0; k < kRandom && n > 1; ++k) {
+    std::vector<double> d(n);
+    double nn = 0.0;
+    for (double& v : d) {
+      v = normal(rng);
+      nn += v * v;
+    }
+    nn = std::sqrt(nn);
+    for (double& v : d) v /= nn;
+    dirs.push_back(std::move(d));
+  }
+
+  std::vector<double> vals;
+  std::vector<std::vector<double>> pts;
+  double widest_lo = fx, widest_hi = fx;   // the objective's range at the widest radius
+  for (double r : {1e-2, 1e-3, 1e-4, 1e-5}) {
+    for (const auto& d : dirs) {
+      for (double way : {1.0, -1.0}) {
+        std::vector<double> z(n);
+        for (size_t i = 0; i < n; ++i) z[i] = x[i] + way * r * base * d[i];
+        double fz = value(z);
+        if (std::isfinite(fz)) {
+          if (r == 1e-2) {
+            widest_lo = std::min(widest_lo, fz);
+            widest_hi = std::max(widest_hi, fz);
+          }
+          vals.push_back(fz);
+          pts.push_back(std::move(z));
+        }
+      }
+    }
+  }
+  if (vals.empty()) return Probe::nothing;
+  double lo = fx, hi = vals[0];
+  for (double v : vals) {
+    lo = std::min(lo, v);
+    hi = std::max(hi, v);
+  }
+  const double spread = hi - lo;
+  const double kDropRel = 1e-5;       // under this share of the local variation: solver precision
+  const double kRounding = 450.0 * std::numeric_limits<double>::epsilon();
+
+  std::vector<size_t> order(vals.size());
+  std::iota(order.begin(), order.end(), size_t{0});
+  std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return vals[a] < vals[b]; });
+  for (size_t k = 0; k < order.size() && k < 20; ++k) {
+    const size_t j = order[k];
+    const double drop = fx - vals[j];
+    if (!(drop > kDropRel * spread && drop > kRounding * std::abs(fx))) break;
+    // it counts only if the objective keeps going down on the way there: a
+    // probe that jumped a hill into the next basin refutes nothing
+    const double slack = 1e-3 * drop;
+    double prev = fx;
+    bool downhill = true;
+    for (double t : {0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0}) {
+      std::vector<double> z(n);
+      for (size_t i = 0; i < n; ++i) z[i] = x[i] + t * (pts[j][i] - x[i]);
+      double fz = (t == 1.0) ? vals[j] : value(z);
+      if (!(fz <= prev + slack)) {
+        downhill = false;
+        break;
+      }
+      prev = fz;
+    }
+    if (downhill) return Probe::lower_point;
+  }
+  const double kGradRel = 1e-3;
+  const double seen = widest_hi - widest_lo;
+  if (seen > 0.0 && pg_inf * 1e-2 * base > kGradRel * seen) return Probe::gradient_not_small;
+  return Probe::nothing;
+}
+
 TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   if (target.kind == TaskKind::Evaluate) {
     GraphRunner runner(target.forward_graph, opts);
@@ -2436,6 +2578,15 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   res.eval_calls = runner.calls;
   res.winning_seed = best_seed;
   res.status = (pg_inf <= std::max(1e-6, tol * 20.0) && c_viol <= 1e-6) ? "stationary" : "converged";
+  // The gradient test passed. Before saying so, look for a lower point next to
+  // the answer: one is there when the tolerance does not suit the objective's
+  // scale, and at an inflection. Not for stochastic objectives, whose value
+  // changes from one evaluation to the next.
+  if (res.status == "stationary" && opts.probe_lower_point && target.strategy.batch_size == 0) {
+    Probe found = probe_around(runner, target, layout, best_x, best_vg, pg_inf);
+    if (found == Probe::lower_point) res.status = "refuted";
+    if (found == Probe::gradient_not_small) res.status = "converged";
+  }
 
   auto unflat = layout.unflatten(best_x);
   for (size_t p = 0; p < target.val_grad_graph.params.size(); ++p) {

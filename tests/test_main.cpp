@@ -1054,18 +1054,10 @@ void test_certification_fuzz() {
   CHECK(certfuzz::source(certfuzz::make("quad2", *std::make_unique<certfuzz::Rng>(5))) ==
         certfuzz::source(certfuzz::make("quad2", *std::make_unique<certfuzz::Rng>(5))));
 
-  // found by this fuzzer on 2026-12-22: `stationary`, yet a lower feasible
-  // point is next to the answer. Delete a line when it passes.
-  const std::map<std::pair<uint32_t, std::string>, std::string> open = {
-      {{3, "scaled"}, "objective times 1e-10: the gradient test is absolute, so it passes far from the minimum"},
-      {{10, "scaled"}, "objective times 1e-9: same"},
-      {{12, "scaled"}, "objective times 1e-12: reported at the start point, never moved"},
-      {{15, "scaled"}, "objective times 1e-9: same as (3, scaled)"},
-      {{31, "scaled"}, "objective times 1e-12 in other units: reported at the start point"},
-      {{35, "scaled"}, "objective times 1e-11: same as (3, scaled)"},
-      {{12, "poly1"}, "an inflection (a repeated root of f'): stationary, and f goes on down"},
-      {{29, "pad"}, "an inflection, as (12, poly1)"},
-  };
+  // Cases found wrong and not yet fixed go here, each with its reason. The
+  // eight found on 2026-12-22 (six objectives scaled by 1e-9 or less, two
+  // inflections) are closed by the solver's own look for a lower point.
+  const std::map<std::pair<uint32_t, std::string>, std::string> open = {};
   int ok = 0, refused = 0, wrong = 0, errors = 0;
   for (uint32_t seed = 0; seed < 40; ++seed) {
     for (const auto& fam : certfuzz::families()) {
@@ -1087,6 +1079,9 @@ void test_certification_fuzz() {
     }
   }
   CHECK(errors == 0);
+  // and the check is not passed by refusing everything: 88 of these were
+  // certified rightly before the solver looked for lower points, and still are
+  CHECK(ok >= 85);
   std::cout << "    certfuzz, 200 problems: " << ok << " certified and no lower point found, "
             << refused << " not certified, " << wrong << " certified wrongly (each on the open list of "
             << open.size() << ")\n";
@@ -1133,7 +1128,7 @@ int main() {
              test_stage2_cheb_constrained_saddle_bilevel_and_mutual_scan);
     run_test("Benchmark case tsp: sel's instance, sel's tour, brute force on 8 cities",
              test_tsp_case_is_sels_instance_and_tour);
-    run_test("Certification fuzz: `stationary` means no lower feasible point nearby (8 open)",
+    run_test("Certification fuzz: `stationary` means no lower feasible point nearby",
              test_certification_fuzz);
     run_test("Published pages: every example says where it ran, what the solver said, and how it compares",
              test_published_pages_say_how_they_ran);
