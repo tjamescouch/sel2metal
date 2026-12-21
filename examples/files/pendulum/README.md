@@ -25,18 +25,18 @@
 | what the solver said | `stationary`, max gradient 6.7e-13, constraint violation 1.4e-14 |
 | time | 26.5 ms to solve and draw |
 
-<details><summary>Against sel, case <code>pendulum</code>: sel's time over sel2metal's is 123.1x cold and 154.1x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>pendulum</code>: sel's time over sel2metal's is 141.1x cold and 160.3x warm; the answers agree</summary>
 
 **Against sel: `pendulum`** (a damped pendulum's swing from 2.4 rad over 20 s)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **50.1 ms** | 6.16 s | 0.23 s |
-| warm | **24.9 ms** (best of 3) | 3.83 s | 7.5 ms |
-| sel's time over sel2metal's | cold 123.1x, warm 154.1x | | |
+| cold | **44.5 ms** | 6.28 s | 0.23 s |
+| warm | **24.7 ms** (best of 3) | 3.96 s | 7.6 ms |
+| sel's time over sel2metal's | cold 141.1x, warm 160.3x | | |
 
-- **Agreement:** `PASS: largest difference 2.2e-15, tolerance 1e-03`, against sel's published answer for the same inputs.
+- **Agreement:** `PASS: largest difference 4.9e-15, tolerance 1e-03`, against sel's published answer for the same inputs.
 - **What the solver said:** swing: stationary, 9 iterations, max gradient 6.7e-13, constraint violation 1.4e-14.
 - **sel on its own row** (different methods): SEL fits the whole motion as a function; the reference steps it with RK45 (rtol 1e-10). The reference is inline in run.py.
 - **Caveats:**
@@ -46,7 +46,7 @@
 
 </details>
 
-*sel2metal `58ac7a2`, sel `7861e3e`, benchmark run 2026-12-21T18:38Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `ca64609`, sel `b084cd7`, benchmark run 2026-12-21T19:38Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

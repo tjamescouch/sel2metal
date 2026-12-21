@@ -2355,8 +2355,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
                 "loss of 1.646 in float64 and 1.620 in float32; three sel2metal seeds gave "
                 "1.748, 1.734 and 1.946. The random numbers are not sel's, so the runs are "
                 "not expected to coincide, but all three are above sel's. Speed, measured on "
-                "2026-12-21: about 0.049 s a step here (Metal, float32) against the 0.124 s "
-                "(float32) and 0.250 s (float64) a step that sel's README reports on its CPU. "
+                "2026-12-21: about 0.049 s a step here (Metal, float32) against 0.162 s "
+                "(float32) and 0.295 s (float64) a step for sel on this machine's CPU the same day. "
                 "Until that day it was 0.32 s a step here: every attention weight was copied "
                 "once for each row and position of the batch.";
   } else if (nm == "stories") {

@@ -27,16 +27,16 @@
 | what the solver said | `stationary`, max gradient 8.8e-13, constraint violation 1.9e-14 |
 | time | 0.81 s to solve and draw |
 
-<details><summary>Against sel, case <code>aufbau</code>: sel's time over sel2metal's is 136.4x cold and 130.6x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>aufbau</code>: sel's time over sel2metal's is 168.1x cold and 137.3x warm; the answers agree</summary>
 
 **Against sel: `aufbau`** (screened-atom 2p and 3p energies (radial eigenproblem))
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **50.6 ms** | 6.90 s | 0.25 s |
-| warm | **22.9 ms** (best of 3) | 2.99 s | 28.0 ms |
-| sel's time over sel2metal's | cold 136.4x, warm 130.6x | | |
+| cold | **40.8 ms** | 6.86 s | 0.25 s |
+| warm | **22.4 ms** (best of 3) | 3.07 s | 28.0 ms |
+| sel's time over sel2metal's | cold 168.1x, warm 137.3x | | |
 
 - **Agreement:** `PASS: largest difference 8.6e-13, tolerance 2e-04`, against sel's published answer for the same inputs.
 - **What the solver said:** z2p: eigen, 1 iterations, max gradient 6.1e-13, constraint violation 7.8e-16; z3p: eigen, 1 iterations, max gradient 3.8e-13, constraint violation 8.2e-15.
@@ -49,7 +49,7 @@
 
 </details>
 
-*sel2metal `58ac7a2`, sel `7861e3e`, benchmark run 2026-12-21T18:38Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `ca64609`, sel `b084cd7`, benchmark run 2026-12-21T19:38Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

@@ -27,16 +27,16 @@
 
 > `converged` is weaker than `stationary`: the solver stopped, and the gradient or constraint test did not pass.
 
-<details><summary>Against sel, case <code>momentum</code>: sel's time over sel2metal's is 28.1x cold and 62.0x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>momentum</code>: sel's time over sel2metal's is 36.2x cold and 59.7x warm; the answers agree</summary>
 
 **Against sel: `momentum`** (500 steps of heavy-ball momentum on the Rosenbrock function)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **34.7 ms** | 0.97 s | 0.23 s |
-| warm | **1.3 ms** (best of 3) | 80.2 ms | 0.90 ms |
-| sel's time over sel2metal's | cold 28.1x, warm 62.0x | | |
+| cold | **20.7 ms** | 0.75 s | 0.23 s |
+| warm | **1.2 ms** (best of 3) | 70.5 ms | 0.89 ms |
+| sel's time over sel2metal's | cold 36.2x, warm 59.7x | | |
 
 - **Agreement:** `PASS: largest difference 2.7e-15, tolerance 1e-12`, against sel's published answer for the same inputs.
 - **What the solver said:** fit: converged, 500 iterations, max gradient 1.1e-03.
@@ -48,7 +48,7 @@
 
 </details>
 
-*sel2metal `58ac7a2`, sel `7861e3e`, benchmark run 2026-12-21T18:38Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `ca64609`, sel `b084cd7`, benchmark run 2026-12-21T19:38Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
