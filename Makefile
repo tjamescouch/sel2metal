@@ -97,3 +97,7 @@ clean-all: clean
 	rm -rf examples/files examples/manifest.json examples/benchmark.json
 
 -include $(CORE_OBJS:.o=.d) $(BUILD)/main.d $(BUILD)/test_main.d $(BUILD)/gen_example_data.mm.d $(BUILD)/make_gallery.mm.d
+
+# The compiler writes each object's header dependencies beside it (-MMD). Read
+# them, so a changed header rebuilds what includes it.
+-include $(wildcard $(BUILD)/*.d)

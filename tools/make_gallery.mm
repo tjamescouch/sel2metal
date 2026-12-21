@@ -5515,7 +5515,7 @@ std::string comparison_with_sel_md(const RecordedBenchSuite& bench, const std::s
      << "- **Warm** is the best of three further solves in the same process (one, when the "
         "cold solve took over 4 s here or over 10 s in sel).\n"
      << "- **sel checks more.** Each sel solve also runs a curvature verdict and saddle and "
-        "bound checks before it says *certified*. sel2metal runs a gradient test. Part of "
+        "bound checks before it says *certified*. sel2metal runs a gradient test and looks for a lower point nearby. Part of "
         "sel's time buys a stronger statement: see [what a status means](" << page
      << "benchmark/README.md#what-a-status-means).\n"
      << "- **" << count(on_gpu) << " of " << bench.cases.size()
@@ -5580,28 +5580,38 @@ Every solve reports one of these about itself. They are sel2metal's words, not s
 
 | status | what it claims |
 |---|---|
-| `stationary` | The gradient test passed (and, where there are constraints, they hold to 1e-6). A first-order claim. |
-| `converged` | The solver stopped, and that test did **not** pass. Not a claim about the answer. |
+| `stationary` | The gradient test passed, the constraints hold to 1e-6, and a search around the answer found no lower feasible point. |
+| `refuted` | The gradient test passed, and a lower feasible point **was** found next to the answer. Not a minimum. |
+| `converged` | The solver stopped, and the gradient test did **not** pass (or the constraints do not hold). Not a claim about the answer. |
 | `saddle` | The solver found a saddle point where it was asked for one. |
 | `eigen` | A dense eigensolve. Exact to rounding; nothing iterative to converge. |
 | `evaluated` | Nothing was solved: the program only computes values. |
 | `annealed` | A sequence of warm-started solves (the travelling salesman); the last one is the answer. |
 
-**`stationary` is weaker than sel's *certified*.** sel also checks curvature, so it
-does not certify a saddle or an inflection as a minimum. sel2metal does not check
-curvature. `make fuzz` measures the gap, on random small problems with a known
-structure: of 996 answers reported `stationary`, 85 had a clearly lower feasible
-point next to them (measured 2026-12-21, seeds 1000..1399, five families).
+**What the search is.** After the gradient test passes, sel2metal evaluates the
+objective at feasible points around the answer (along the axes and in random
+directions, at four distances) and withdraws `stationary` if one is clearly
+lower and the objective falls all the way to it. It also asks that the gradient
+be small beside the objective's own variation over that neighbourhood, not only
+below a fixed number. This is sel's last check (`solvers/probe.py`), with sel's
+constants. It costs a few hundred evaluations, which is most of the time of a
+solve that takes milliseconds. It is not run where there are equality
+constraints, or for stochastic objectives.
 
-- 58 of the 85: the gradient test is absolute, so an objective scaled by 1e-7 or
-  less passes it at the start point.
-- 27 of the 85: an inflection. The gradient is zero and the function keeps going
-  down.
+**`stationary` is still weaker than sel's *certified*.** sel also computes a
+curvature verdict. The search here refutes; it does not prove. `make fuzz`
+measures what is left, on random small problems with a known structure
+(2,000 problems, seeds 1000..1399, five families, measured 2026-12-21):
 
-In the same run, 892 of 2,000 answers broke a constraint by more than 1e-6 and were
-reported `converged`. No example on these pages is one of the fuzzer's problems,
-and where a case is timed against sel its answer is also compared with sel's. But
-a `stationary` here is the solver's own first-order test, and should be read as that.
+| | before the search | with it |
+|---|---:|---:|
+| reported `stationary` | 996 | 903 |
+| of those, a clearly lower feasible point next to the answer | 85 | 2 |
+
+The 2 left are objectives in very small units (variables of size 1e-4, or an
+objective of size 1e-8) where the answer sits in a basin narrower than the
+search's steps. In the same run 892 answers broke a constraint by more than
+1e-6 and were reported `converged`: most of the constrained problems.
 
 )MD";
 
@@ -5721,6 +5731,9 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
       } else if (it.status == "converged") {
         pmd << "> `converged` is weaker than `stationary`: the solver stopped, and the gradient "
                "or constraint test did not pass.\n\n";
+      } else if (it.status == "refuted") {
+        pmd << "> The gradient test passed, and a lower feasible point was found next to the "
+               "answer. The figure is of a point that is not a minimum.\n\n";
       } else if (it.status == "saddle") {
         pmd << "> The solver reports a saddle point, not a minimum.\n\n";
       }

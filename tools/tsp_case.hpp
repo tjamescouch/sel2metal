@@ -77,7 +77,11 @@ inline std::vector<double> anneal(const std::vector<double>& C, int n, int M,
     dm["k"] = sel2metal::TensorData{{}, {kK0 * std::pow(kRatio, static_cast<double>(s))}};
     dm["C"] = sel2metal::TensorData{{n, 2}, C};
     dm["y0"] = sel2metal::TensorData{{M, 2}, y};
-    auto res = sel2metal::execute_sel_program(src, dm, lo, ropts);
+    // only the last stage is an answer: the others are starts for the next
+    // one, and are not checked for a lower point nearby
+    sel2metal::RunOptions stage = ropts;
+    stage.probe_lower_point = (s == kStages - 1);
+    auto res = sel2metal::execute_sel_program(src, dm, lo, stage);
     if (backend) *backend = res[0].active_backend;
     y = res[0].params[0].values;
   }
