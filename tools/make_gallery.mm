@@ -2343,7 +2343,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   } else if (nm == "stories" && sel2metal::metal_gpu_available() &&
              fs::exists(data_root / "stories" / "stories_full.npz")) {
     // sel's program as written, on sel's corpus, on the GPU in float32. On
-    // the CPU backend a step of this model takes about 2 s; on Metal, 0.05 s.
+    // the CPU backend a step of this model takes about 2 s; on Metal, 0.04 s.
     stories_full = true;
     dm = sel2metal::load_data_file((data_root / "stories" / "stories_full.npz").string());
     data_note = "sel's own TinyStories corpus (its cached download), normalised and split as "
@@ -2355,8 +2355,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
                 "loss of 1.646 in float64 and 1.620 in float32; three sel2metal seeds gave "
                 "1.748, 1.734 and 1.946. The random numbers are not sel's, so the runs are "
                 "not expected to coincide, but all three are above sel's. Speed, measured on "
-                "2026-12-21: about 0.049 s a step here (Metal, float32) against 0.162 s "
-                "(float32) and 0.295 s (float64) a step for sel on this machine's CPU the same day. "
+                "2026-12-21: about 0.037 s a step here (Metal, float32) against 0.152 s "
+                "(float32) and 0.274 s (float64) a step for sel on this machine's CPU the same day. "
                 "Until that day it was 0.32 s a step here: every attention weight was copied "
                 "once for each row and position of the batch.";
   } else if (nm == "stories") {
@@ -5499,7 +5499,51 @@ struct RecordedBenchCase {
   double sel_first = 0.0, sel_import = 0.0;
 };
 
+// One training step of sel's stories transformer: `make step` writes it to
+// step.json beside benchmark.json. sel's side is copied from the step.json
+// sel publishes; it is not measured here.
+struct RecordedStep {
+  bool loaded = false;
+  double ours_ms = 0.0;                      // sel2metal, Metal float32
+  double sel_f32_ms = 0.0, sel_f64_ms = 0.0; // sel on JAX, CPU
+  std::string backend, run_at, sel_date, sel_commit;
+};
+
+// The number that follows "key": in raw at or after `from`; 0 when absent.
+double json_number_after(const std::string& raw, const std::string& key, size_t from = 0) {
+  size_t at = raw.find("\"" + key + "\"", from);
+  if (at == std::string::npos) return 0.0;
+  at = raw.find(':', at);
+  return at == std::string::npos ? 0.0 : std::atof(raw.c_str() + at + 1);
+}
+
+std::string json_string_after(const std::string& raw, const std::string& key) {
+  size_t at = raw.find("\"" + key + "\"");
+  if (at == std::string::npos) return "";
+  at = raw.find('"', raw.find(':', at));
+  size_t end = at == std::string::npos ? at : raw.find('"', at + 1);
+  return end == std::string::npos ? "" : raw.substr(at + 1, end - at - 1);
+}
+
+RecordedStep load_recorded_step(const fs::path& json_path) {
+  RecordedStep st;
+  std::error_code ec;
+  if (!fs::exists(json_path, ec)) return st;
+  std::ifstream in(json_path);
+  std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  st.ours_ms = json_number_after(raw, "sel2metal_ms");
+  st.sel_f32_ms = json_number_after(raw, "sel_float32_ms");
+  st.sel_f64_ms = json_number_after(raw, "sel_float64_ms");
+  st.backend = json_string_after(raw, "backend");
+  st.run_at = json_string_after(raw, "run_at");
+  st.sel_date = json_string_after(raw, "sel_date");
+  st.sel_commit = json_string_after(raw, "sel_commit");
+  st.loaded = st.ours_ms > 0.0 && st.sel_f32_ms > 0.0;
+  return st;
+}
+
 struct RecordedBenchSuite {
+  RecordedStep step;
   bool loaded = false;
   std::string backend;
   std::string machine, sel_hardware, sel2metal_commit, sel_commit, run_at;
@@ -5513,6 +5557,7 @@ struct RecordedBenchSuite {
 
 RecordedBenchSuite load_recorded_benchmark_json(const fs::path& json_path) {
   RecordedBenchSuite suite;
+  suite.step = load_recorded_step(json_path.parent_path() / "step.json");
   std::error_code ec;
   if (!fs::exists(json_path, ec)) return suite;
   std::string raw = read_text_file(json_path);
@@ -5605,6 +5650,51 @@ std::string bench_case_to_example(const std::string& case_name) {
 // page and by the gallery index, so the two cannot say different things.
 // `page` is the prefix that reaches examples/files/ from the page being written.
 // ============================================================================
+// The speedup over sel in three numbers, in bold, before any caveat. The
+// cases counted are the ones the averages below call the headline: sel's own
+// inputs, answers that agree.
+std::string speedup_headline_md(const RecordedBenchSuite& bench) {
+  double sum_c = 0.0, sum_w = 0.0;
+  int n = 0, faster = 0;
+  for (const auto& c : bench.cases) {
+    if (!c.agreed || c.own_inputs() || c.sp_cold <= 0.0 || c.sp_warm <= 0.0) continue;
+    sum_c += std::log(c.sp_cold);
+    sum_w += std::log(c.sp_warm);
+    faster += c.sp_warm > 1.0 ? 1 : 0;
+    ++n;
+  }
+  if (n == 0) return "";
+  auto times = [](double x) {
+    std::ostringstream o;
+    o << std::fixed << std::setprecision(x >= 10.0 ? 0 : 1) << x << "x";
+    return o.str();
+  };
+  std::ostringstream md;
+  md << "**Speedup over sel** (sel's time over sel2metal's" << (bench.force_gpu ? ", forced onto the GPU" : "")
+     << ")\n\n| | speedup | how it is measured |\n|---|---|---|\n"
+     << "| **Small problems, solved again** | **" << times(std::exp(sum_w / n))
+     << "** | geometric mean of the warm times of the " << n << " benchmark cases that run sel's "
+     << "inputs and agree with its answers; sel2metal is the faster on " << faster << " |\n"
+     << "| **Small problems, first solve** | **" << times(std::exp(sum_c / n))
+     << "** | the same cases, cold; the two clocks do not start at the same place (below) |\n";
+  if (bench.step.loaded && !bench.force_gpu) {
+    md << "| **Heavy work** | **" << times(bench.step.sel_f32_ms / bench.step.ours_ms)
+       << "** | one training step of sel's stories transformer (1.4M weights), float32: "
+       << std::fixed << std::setprecision(0) << bench.step.ours_ms << " ms here on the GPU against "
+       << bench.step.sel_f32_ms << " ms for sel on the CPU. Two processors as well as two compilers";
+    if (bench.step.sel_f64_ms > 0.0) {
+      md << "; sel's default float64 takes " << bench.step.sel_f64_ms << " ms";
+    }
+    md << " |\n";
+  } else if (!bench.force_gpu) {
+    md << "| **Heavy work** | not measured | `make step` times one training step of sel's stories "
+          "transformer; it needs a GPU, sel's corpus and sel's own `step.json` |\n";
+  }
+  md << "\nsel checks more than sel2metal does and most cases ran on different processors: "
+        "what these numbers do and do not compare is set out below.\n\n";
+  return md.str();
+}
+
 std::string comparison_with_sel_md(const RecordedBenchSuite& bench, const std::string& page) {
   std::ostringstream md;
   auto geomean = [&](auto&& keep, bool cold) {
@@ -5646,7 +5736,7 @@ std::string comparison_with_sel_md(const RecordedBenchSuite& bench, const std::s
     return out.empty() ? std::string("none") : out;
   };
 
-  md << "**Where each side ran**\n\n"
+  md << speedup_headline_md(bench) << "**Where each side ran**\n\n"
      << "| | machine | software |\n|---|---|---|\n"
      << "| sel2metal | " << bench.machine << " | commit `" << bench.sel2metal_commit
      << "`; backends used: `" << bench.backend << "` |\n"
@@ -7362,7 +7452,8 @@ int main(int argc, char** argv) {
           std::cout << "Usage:\n"
                     << "  make_gallery gallery [--out examples] [--filter <name>] [--backend auto|metal-df64|metal-f32|cpu]\n"
                     << "  make_gallery bench   [--out examples] [--filter <case>] [--backend auto|metal-df64|metal-f32|cpu]\n"
-                    << "  make_gallery cell <case> [--backend ...]\n";
+                    << "  make_gallery cell <case> [--backend ...]\n"
+                    << "  make_gallery step    [--out examples]   one stories training step, to step.json\n";
           return 0;
         }
       }
@@ -7387,6 +7478,64 @@ int main(int argc, char** argv) {
                   << r.tol << "\t" << r.metric << "\t" << (r.agreed ? "1" : "0") << "\t"
                   << r.verify_source << "\t" << r.warm_reps << "\t" << r.convergence << "\t" << r.statuses
                   << "\n";
+        return 0;
+      }
+
+      if (mode == "step") {
+        // One training step of sel's stories.sel on Metal float32: a discarded
+        // 50-step run, then the difference between a 250-step and a 50-step
+        // run over 200, twice, the faster kept. Parsing, lowering and building
+        // the pipelines are in both runs and cancel.
+        const fs::path corpus = fs::path(data_dir_str) / "stories" / "stories_full.npz";
+        const fs::path sel_step = sel_repo / "examples" / "files" / "benchmark" / "step.json";
+        if (!sel2metal::metal_gpu_available()) throw std::runtime_error("make step needs a Metal GPU");
+        if (!fs::exists(corpus)) throw std::runtime_error("make step needs " + corpus.string());
+        if (!fs::exists(sel_step)) throw std::runtime_error("make step needs " + sel_step.string());
+        const std::string written = "fit via adam(0.001, 350) batch 64 measure 1024";
+        const std::string src0 = read_text_file(sel_repo / "examples" / "files" / "stories" / "stories.sel");
+        if (src0.find(written) == std::string::npos) {
+          throw std::runtime_error("stories.sel no longer has the line: " + written);
+        }
+        auto dm = sel2metal::load_data_file(corpus.string());
+        RunOptions sopts = ropts;
+        sopts.backend = EvalBackend::MetalF32;
+        std::string backend_used;
+        auto seconds = [&](int steps) {
+          std::string src = src0;
+          src.replace(src.find(written), written.size(),
+                      "fit via adam(0.001, " + std::to_string(steps) + ") batch 64 measure 64");
+          LowerOptions lo;
+          lo.target_name = "fit";
+          auto t0 = std::chrono::steady_clock::now();
+          auto res = sel2metal::execute_sel_program(src, dm, lo, sopts);
+          backend_used = res[0].active_backend;
+          return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        };
+        seconds(50);
+        double best = 1e300;
+        for (int rep = 0; rep < 2; ++rep) {
+          const double a = seconds(50), b = seconds(250);
+          const double ms = (b - a) / 200.0 * 1e3;
+          std::cout << "  " << std::fixed << std::setprecision(1) << ms << " ms a step (50 steps "
+                    << std::setprecision(2) << a << " s, 250 steps " << b << " s)\n";
+          best = std::min(best, ms);
+        }
+        std::ifstream in(sel_step);
+        const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const size_t f32 = raw.find("\"float32\""), f64 = raw.find("\"float64\"");
+        fs::create_directories(out_dir_str);
+        std::ofstream js(fs::path(out_dir_str) / "step.json");
+        js << std::fixed << std::setprecision(1) << "{\n  \"model\": \"stories\",\n"
+           << "  \"backend\": \"" << json_escape(backend_used) << "\",\n"
+           << "  \"sel2metal_ms\": " << best << ",\n"
+           << "  \"sel_float32_ms\": " << json_number_after(raw, "sel_ms", f32) << ",\n"
+           << "  \"sel_float64_ms\": " << json_number_after(raw, "sel_ms", f64) << ",\n"
+           << "  \"sel_date\": \"" << json_escape(json_string_after(raw, "date")) << "\",\n"
+           << "  \"sel_commit\": \"" << git_short_sha(sel_repo) << "\",\n"
+           << "  \"sel2metal_commit\": \"" << git_short_sha(fs::current_path()) << "\",\n"
+           << "  \"machine\": \"" << json_escape(this_machine_line()) << "\",\n"
+           << "  \"run_at\": \"" << utc_now() << "\"\n}\n";
+        std::cout << "Wrote " << (fs::path(out_dir_str) / "step.json").string() << "\n";
         return 0;
       }
 
