@@ -6,9 +6,9 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/heavyfilm/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/heavyfilm/heavyfilm.png" width="440" alt="heavyfilm, drawn by sel"></a> | <img src="heavyfilm.png" width="440" alt="heavyfilm, drawn by sel2metal"> |
 
-**heavyfilm** — a soap film under gravity, loaded until no film can hang; SEL certifies k = 1.99 and refuses 2.00.
+**heavyfilm**, in sel's words about its own example: a soap film under gravity, loaded until no film can hang; SEL certifies k = 1.99 and refuses 2.00.
 
-Check: a closed-form catenary to 1e-10, and an independent triangulated film whose limit is 1.992.
+> sel2metal ran a **changed** program here, so sizes and results quoted in sel's description are sel's, not this page's.
 
 *argmin film: objective 0.922297 via newton(30), stationary, ||grad||_inf 2.1e-17  (0.22 s) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +19,8 @@ Check: a closed-form catenary to 1e-10, and an independent triangulated film who
 
 | | |
 |---|---|
+| program | **changed from sel's**: see [the program that ran](#the-program-that-ran) |
+| input data | none: the program is self-contained |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `newton(30)` |
@@ -27,7 +29,7 @@ Check: a closed-form catenary to 1e-10, and an independent triangulated film who
 
 **Against sel:** sel publishes no timing for this example, so there is no speed comparison here, and no automated numerical comparison either. The two figures at the top are the comparison.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -36,10 +38,25 @@ Check: a closed-form catenary to 1e-10, and an independent triangulated film who
 
 <img src="heavyfilm.png" width="760" alt="heavyfilm">
 
-<details><summary>live-imported <code>heavyfilm/heavyfilm.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+**Changed from sel's `heavyfilm/heavyfilm.sel`.** The gallery makes it smaller or shorter so that all 70 figures build in a few minutes. The figure, the status and the time on this page are for the changed program.
+
+```diff
+- k = 1.5
++ k = 1.9
+```
+
+After the solve, these lines are evaluated to sample the answer for the figure. They do not change the solve.
 
 ```sel
-k = 1.5
+g2d[i: 0..44, j: 0..44] = u(j / 44, i / 44)
+```
+
+<details><summary>the program as it ran</summary>
+
+```sel
+k = 1.9
 g(x, y) = 0
 
 film = @[v: (R, R) -> R] int[x: 0..1, y: 0..1] (1 + k u(x, y)) sqrt(1 + dx(u)(x, y)^2 + dy(u)(x, y)^2)

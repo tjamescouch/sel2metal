@@ -6,9 +6,7 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/arbitrage/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/arbitrage/arbitrage.png" width="440" alt="arbitrage, drawn by sel"></a> | <img src="arbitrage.png" width="440" alt="arbitrage, drawn by sel2metal"> |
 
-**arbitrage** — free money in a table of currency quotes, or the fair prices that prove there is none.
-
-Check: the two selections meet, scipy's linear program agrees, and every round trip is multiplied out in exact fractions.
+**arbitrage**, in sel's words about its own example: free money in a table of currency quotes, or the fair prices that prove there is none.
 
 *max trade: objective 0.00399736 via AL[lbfgs(2500)], stationary, ||grad||_inf 3.9e-16  (1.4 ms) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +17,8 @@ Check: the two selections meet, scipy's linear program agrees, and every round t
 
 | | |
 |---|---|
+| program | sel's, unchanged |
+| input data | none: the program is self-contained |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `AL[lbfgs(2500)]` |
@@ -30,9 +30,9 @@ Check: the two selections meet, scipy's linear program agrees, and every round t
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **18.4 ms** | 2.72 s | 0.22 s |
-| warm | **1.4 ms** (best of 3) | 0.30 s | 0.62 ms |
-| sel's time over sel2metal's | cold 147.7x, warm 215.5x | | |
+| cold | **26.1 ms** | 2.72 s | 0.22 s |
+| warm | **1.3 ms** (best of 3) | 0.30 s | 0.62 ms |
+| sel's time over sel2metal's | cold 104.1x, warm 219.6x | | |
 
 - **Agreement:** `PASS: largest difference 2.0e-13, tolerance 2e-07`, against sel's published answer for the same inputs.
 - **What the solver said:** trade: stationary, 84 iterations, max gradient 3.9e-16.
@@ -42,7 +42,7 @@ Check: the two selections meet, scipy's linear program agrees, and every round t
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -51,7 +51,11 @@ Check: the two selections meet, scipy's linear program agrees, and every round t
 
 <img src="arbitrage.png" width="760" alt="arbitrage">
 
-<details><summary>live-imported <code>arbitrage/arbitrage.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+sel's `arbitrage/arbitrage.sel`, unchanged.
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 Q = [[1.0,        0.908909,   0.787165,  149.194],

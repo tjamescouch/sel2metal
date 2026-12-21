@@ -6,9 +6,9 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/kan/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/kan/kan.png" width="440" alt="kan, drawn by sel"></a> | <img src="kan.png" width="440" alt="kan, drawn by sel2metal"> |
 
-**kan** — a 27-parameter Kolmogorov–Arnold network recovers every part of exp(sin(pi x) + y²) as a readable curve.
+**kan**, in sel's words about its own example: a 27-parameter Kolmogorov–Arnold network recovers every part of exp(sin(pi x) + y²) as a readable curve.
 
-Check: a sel-free forward pass generalises to 2e-6, and each learned edge matches its formula part with R² > 0.99.
+> sel2metal ran a **changed** program here, so sizes and results quoted in sel's description are sel's, not this page's.
 
 *argmin kan: objective 1.35410e-05 via lbfgs(700), converged, ||grad||_inf 0.0014  (0.14 s) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +19,8 @@ Check: a sel-free forward pass generalises to 2e-6, and each learned edge matche
 
 | | |
 |---|---|
+| program | **changed from sel's**: see [the program that ran](#the-program-that-ran) |
+| input data | none: the program is self-contained |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `lbfgs(700)` |
@@ -29,7 +31,7 @@ Check: a sel-free forward pass generalises to 2e-6, and each learned edge matche
 
 **Against sel:** sel publishes no timing for this example, so there is no speed comparison here, and no automated numerical comparison either. The two figures at the top are the comparison.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -38,7 +40,16 @@ Check: a sel-free forward pass generalises to 2e-6, and each learned edge matche
 
 <img src="kan.png" width="760" alt="kan">
 
-<details><summary>live-imported <code>kan/kan.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+**Changed from sel's `kan/kan.sel`.** The gallery makes it smaller or shorter so that all 70 figures build in a few minutes. The figure, the status and the time on this page are for the changed program.
+
+```diff
+- kan via lbfgs(8000) start A: A0, B: B0
++ kan via lbfgs(700) start A: A0, B: B0
+```
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 cheb(m, s) = cos(m * acos1(s))
@@ -54,7 +65,7 @@ net(A, B, x) = layer(B, layer(A, x))[:, 0]
 A0[o: 0..0, i: 0..1, m: 0..K-1] = 0.3 * cos(2 * m + 3 * i + 1) / (1 + m)
 B0[o: 0..0, i: 0..0, m: 0..K-1] = 0.3 * cos(3 * m + 1) / (1 + m)
 kan = @[A: [1, 2, K], B: [1, 1, K]] mean((net(A, B, X) - y)^2) + 1e-9 * (sum(A^2) + sum(B^2))
-kan via lbfgs(8000) start A: A0, B: B0
+kan via lbfgs(700) start A: A0, B: B0
 
 -- xaxis: x
 picture[i: 0..240] = +[m: 0..K-1] A[0, 0, m] cheb(m, tanh(i / 120 - 1))

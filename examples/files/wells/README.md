@@ -6,9 +6,7 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/wells/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/wells/wells.png" width="440" alt="wells, drawn by sel"></a> | <img src="wells.png" width="440" alt="wells, drawn by sel2metal"> |
 
-**wells** — twelve starts, twelve certified answers, three valleys: what a certificate does and does not say.
-
-Check: a 601 by 601 grid search polished by scipy finds the same three minima.
+**wells**, in sel's words about its own example: twelve starts, twelve certified answers, three valleys: what a certificate does and does not say.
 
 *argmin well: objective -2.06734 via lbfgs(2500) >> newton(30), stationary, ||grad||_inf 4.4e-14  (2.4 ms) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +17,8 @@ Check: a 601 by 601 grid search polished by scipy finds the same three minima.
 
 | | |
 |---|---|
+| program | sel's, unchanged |
+| input data | none: the program is self-contained |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `lbfgs(2500) >> newton(30)` |
@@ -27,7 +27,7 @@ Check: a 601 by 601 grid search polished by scipy finds the same three minima.
 
 **Against sel:** sel publishes no timing for this example, so there is no speed comparison here, and no automated numerical comparison either. The two figures at the top are the comparison.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -36,7 +36,11 @@ Check: a 601 by 601 grid search polished by scipy finds the same three minima.
 
 <img src="wells.png" width="760" alt="wells">
 
-<details><summary>live-imported <code>wells/wells.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+sel's `wells/wells.sel`, unchanged.
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 V(x, y) = 0.08 * (x^2 + y^2)

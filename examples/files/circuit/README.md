@@ -6,9 +6,9 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/circuit/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/circuit/circuit.png" width="440" alt="circuit, drawn by sel"></a> | <img src="circuit.png" width="440" alt="circuit, drawn by sel2metal"> |
 
-**circuit** — four steps into SPICE territory, each one selection: Maxwell's minimum-heat theorem for a resistor ladder, a diode bridge solved as a convex co-content argmin, the rectifier's whole .TRAN as a single function unknown, and a tunnel diode marking where bistability ends the variational story.
+**circuit**, in sel's words about its own example: four steps into SPICE territory, each one selection: Maxwell's minimum-heat theorem for a resistor ladder, a diode bridge solved as a convex co-content argmin, the rectifier's whole .TRAN as a single function unknown, and a tunnel diode marking where bistability ends the variational story.
 
-Check: ladder == nodal solve == continued fraction (1e-10, heading for the golden-ratio conjugate); bridge |KCL| = 6e-11 with scipy's Newton pinned failing from a start the convex argmin shrugs off; rectifier vs stiff Radau 2.1e-3; both tunnel wells on the load line's roots.
+> sel2metal ran a **changed** program here, so sizes and results quoted in sel's description are sel's, not this page's.
 
 *argmin tran: objective 0.00276425 via lbfgs(300) >> newton(30), stationary, ||grad||_inf 4.8e-13  (0.12 s) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +19,8 @@ Check: ladder == nodal solve == continued fraction (1e-10, heading for the golde
 
 | | |
 |---|---|
+| program | **changed from sel's**: see [the program that ran](#the-program-that-ran) |
+| input data | sel2metal's own, not sel's: see [the program that ran](#the-program-that-ran) |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `lbfgs(300) >> newton(30)` |
@@ -32,7 +34,7 @@ Check: ladder == nodal solve == continued fraction (1e-10, heading for the golde
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
 | cold | **0.17 s** | 3.35 s | 0.40 s |
 | warm | **0.14 s** (best of 3) | 1.71 s | 0.17 s |
-| sel's time over sel2metal's | cold 19.9x, warm 12.1x | | |
+| sel's time over sel2metal's | cold 20.0x, warm 12.1x | | |
 
 - **Agreement:** `PASS: largest difference 7.7e-14, tolerance 5e-03`, against sel's published answer for the same inputs.
 - **What the solver said:** tran: stationary, 1204 iterations, max gradient 7.8e-13.
@@ -40,9 +42,10 @@ Check: ladder == nodal solve == continued fraction (1e-10, heading for the golde
 - **Caveats:**
   - The two cold times do not start at the same place. sel's starts at its process's first import, so it includes loading Python and JAX and compiling with XLA. sel2metal's starts at the first solve in a fresh process: reading the `.sel` file, parsing, lowering, differentiating, compiling Metal pipelines where it uses them, and solving. It leaves out starting the process and loading the input data.
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
+  - The timed case runs sel's program as written. The figure above is of the changed, smaller program, so the two solves on this page are not the same.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -51,7 +54,26 @@ Check: ladder == nodal solve == continued fraction (1e-10, heading for the golde
 
 <img src="circuit.png" width="760" alt="circuit">
 
-<details><summary>live-imported <code>circuit/rectifier.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+**Changed from sel's `circuit/rectifier.sel`.** The gallery makes it smaller or shorter so that all 70 figures build in a few minutes. The figure, the status and the time on this page are for the changed program.
+
+```diff
+- tran via lbfgs(1200) >> newton disc h: cheb(128) quad 300
++ tran via lbfgs(300) >> newton disc h: cheb(96) quad 220
+```
+
+**Input data:** `circuit/rectifier.npz`, made by sel2metal's own generator (`tools/gen_example_data.mm`), not by sel's script for this example. It can differ from sel's data in size and in content, so the two figures at the top need not be of the same inputs.
+
+After the solve, these lines are evaluated to sample the answer for the figure. They do not change the solve.
+
+```sel
+gt[i: 0..300] = T * i / 300
+gvs[i: 0..300] = vs(T * i / 300)
+gvo[i: 0..300] = v(T * i / 300)
+```
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 tran = @[h: R -> R]
@@ -60,7 +82,7 @@ tran = @[h: R -> R]
         vp(t) = '[t] v(t)
         vs(t) = Vm * sin(2 * pi * t)
 
-tran via lbfgs(1200) >> newton disc h: cheb(128) quad 300
+tran via lbfgs(300) >> newton disc h: cheb(96) quad 220
 ```
 
 </details>

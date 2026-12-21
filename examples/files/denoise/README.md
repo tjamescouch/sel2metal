@@ -6,9 +6,7 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/denoise/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/denoise/denoise.png" width="440" alt="denoise, drawn by sel"></a> | <img src="denoise.png" width="440" alt="denoise, drawn by sel2metal"> |
 
-**denoise** — the denoising family, one line apart; L1 fidelity shrugs off the impulses that pockmark every L2 method.
-
-Check: the quadratic two match exact DCT closed forms, the nonlinear three match scipy.
+**denoise**, in sel's words about its own example: the denoising family, one line apart; L1 fidelity shrugs off the impulses that pockmark every L2 method.
 
 *argmin l1_tv: objective 236.393 via lbfgs(2500), stationary, ||grad||_inf 2.1e-08  (0.73 s) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +17,8 @@ Check: the quadratic two match exact DCT closed forms, the nonlinear three match
 
 | | |
 |---|---|
+| program | sel's, unchanged |
+| input data | none: the program is self-contained |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `lbfgs(2500)` |
@@ -30,9 +30,9 @@ Check: the quadratic two match exact DCT closed forms, the nonlinear three match
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **0.40 s** | 1.92 s | 0.24 s |
-| warm | **0.37 s** (best of 3) | 0.18 s | 15.8 ms |
-| sel's time over sel2metal's | cold 4.8x, warm 0.5x | | |
+| cold | **0.41 s** | 1.92 s | 0.24 s |
+| warm | **0.38 s** (best of 3) | 0.18 s | 15.8 ms |
+| sel's time over sel2metal's | cold 4.7x, warm 0.5x | | |
 
 - **Agreement:** `PASS: largest difference 6.6e-08, tolerance 5e-03`, against sel's published answer for the same inputs.
 - **What the solver said:** tv: stationary, 167 iterations, max gradient 2.5e-08.
@@ -42,7 +42,7 @@ Check: the quadratic two match exact DCT closed forms, the nonlinear three match
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -51,7 +51,11 @@ Check: the quadratic two match exact DCT closed forms, the nonlinear three match
 
 <img src="denoise.png" width="760" alt="denoise">
 
-<details><summary>live-imported <code>denoise/denoise.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+sel's `denoise/denoise.sel`, unchanged.
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 N      = 48

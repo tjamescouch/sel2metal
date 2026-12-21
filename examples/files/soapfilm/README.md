@@ -6,9 +6,7 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/soapfilm/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/soapfilm/soapfilm.png" width="440" alt="soapfilm, drawn by sel"></a> | <img src="soapfilm.png" width="440" alt="soapfilm, drawn by sel2metal"> |
 
-**soapfilm** — the minimal surface pinned to a wavy wire.
-
-The whole problem is three lines:
+**soapfilm**, in sel's words about its own example: the minimal surface pinned to a wavy wire.
 
 *argmin area: objective 1.16242 via lbfgs(100) >> newton(30), stationary, ||grad||_inf 5.9e-17  (0.19 s) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +17,8 @@ The whole problem is three lines:
 
 | | |
 |---|---|
+| program | sel's, unchanged |
+| input data | none: the program is self-contained |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `lbfgs(100) >> newton(30)` |
@@ -32,7 +32,7 @@ The whole problem is three lines:
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
 | cold | **0.21 s** | 4.36 s | 0.84 s |
 | warm | **0.19 s** (best of 3) | 1.29 s | 44.1 ms |
-| sel's time over sel2metal's | cold 20.9x, warm 6.9x | | |
+| sel's time over sel2metal's | cold 20.5x, warm 6.9x | | |
 
 - **Agreement:** `PASS: largest difference 7.1e-15, tolerance 2e-03`, against sel's published answer for the same inputs.
 - **What the solver said:** area: stationary, 105 iterations, max gradient 5.9e-17.
@@ -42,7 +42,7 @@ The whole problem is three lines:
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -51,7 +51,17 @@ The whole problem is three lines:
 
 <img src="soapfilm.png" width="760" alt="soapfilm">
 
-<details><summary>live-imported <code>soapfilm/soapfilm.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+sel's `soapfilm/soapfilm.sel`, unchanged.
+
+After the solve, these lines are evaluated to sample the answer for the figure. They do not change the solve.
+
+```sel
+g2d[i: 0..44, j: 0..44] = u(j / 44, i / 44)
+```
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 a = 0.4

@@ -6,9 +6,9 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/transformer/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/transformer/transformer.png" width="440" alt="transformer, drawn by sel"></a> | <img src="transformer.png" width="440" alt="transformer, drawn by sel2metal"> |
 
-**transformer** — a causal LM in 30 lines; attention finds the one position that matters.
+**transformer**, in sel's words about its own example: a causal LM in 30 lines; attention finds the one position that matters.
 
-Check: beats the bigram bound without beating the oracle (the mask does not leak).
+> sel2metal ran a **changed** program here, so sizes and results quoted in sel's description are sel's, not this page's.
 
 *argmin fit: objective 0.439916 via adam(lr=0.013, steps=420), converged, ||grad||_inf 0.011  (0.31 s) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +19,8 @@ Check: beats the bigram bound without beating the oracle (the mask does not leak
 
 | | |
 |---|---|
+| program | **changed from sel's**: see [the program that ran](#the-program-that-ran) |
+| input data | none: the program is self-contained |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `adam(lr=0.013, steps=420)` |
@@ -29,7 +31,7 @@ Check: beats the bigram bound without beating the oracle (the mask does not leak
 
 **Against sel:** sel publishes no timing for this example, so there is no speed comparison here, and no automated numerical comparison either. The two figures at the top are the comparison.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -38,7 +40,16 @@ Check: beats the bigram bound without beating the oracle (the mask does not leak
 
 <img src="transformer.png" width="760" alt="transformer">
 
-<details><summary>live-imported <code>transformer/transformer.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+**Changed from sel's `transformer/transformer.sel`.** The gallery makes it smaller or shorter so that all 70 figures build in a few minutes. The figure, the status and the time on this page are for the changed program.
+
+```diff
+- fit via adam(0.01, 500) batch 32
++ fit via adam(0.013, 420) batch 32
+```
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 C   = text("markov2.txt")
@@ -64,7 +75,7 @@ out(dm, v) ? Wo[v, dm] = map(\x. Wo norm(x))
 net = embed(V, 16) >> posenc(L, 16) >> attn(16, 8) >> ffn(16, 32) >> out(16, V)
 
 fit = @ E[(x, y) ~ Dtr] +[i] xent(net(x)[i], y[i]) / L
-fit via adam(0.01, 500) batch 32
+fit via adam(0.013, 420) batch 32
 
 loss = E[(x, y) ~ Dte] +[i] xent(net(x)[i], y[i]) / L
 
