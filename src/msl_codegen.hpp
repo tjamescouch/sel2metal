@@ -83,6 +83,9 @@ struct CodegenOptions {
   Precision precision = Precision::F32;
   // Planted-bug hook for THESIS.md T4 falsifiability verification (default 0.0 = exact):
   double planted_const_bias = 0.0;
+  // Compute a chain of elementwise operations in one kernel (see fused_into_reader).
+  // Off gives one kernel and one buffer per node, as before; the two must agree.
+  bool fuse_elementwise = true;
 };
 
 CompiledMSL compile_msl(const IRGraph& g, const CodegenOptions& opts = {});

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <iomanip>
 #include <set>
+#include <functional>
 #include <sstream>
 #include <stdexcept>
 
@@ -398,6 +399,112 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
         "}\n\n";
 }
 
+// The value of an elementwise operation, in terms of x.
+std::string unary_expr(OpKind op) {
+  std::string expr_str;
+  if (op == OpKind::Neg) expr_str = "s_neg(x)";
+  else if (op == OpKind::Exp) expr_str = "s_exp(x)";
+  else if (op == OpKind::Log) expr_str = "s_log(x)";
+  else if (op == OpKind::Log1p) expr_str = "s_log1p(x)";
+  else if (op == OpKind::Expm1) expr_str = "s_expm1(x)";
+  else if (op == OpKind::Sqrt) expr_str = "s_sqrt(x)";
+  else if (op == OpKind::Sin) expr_str = "s_sin(x)";
+  else if (op == OpKind::Cos) expr_str = "s_cos(x)";
+  else if (op == OpKind::Tanh) expr_str = "s_tanh(x)";
+  else if (op == OpKind::Erf) expr_str = "s_erf(x)";
+  else if (op == OpKind::Sigmoid) expr_str = "s_sigmoid(x)";
+  else if (op == OpKind::Softplus) expr_str = "s_softplus(x)";
+  else if (op == OpKind::Relu) expr_str = "s_gt_zero(x) ? x : s_zero()";
+  else if (op == OpKind::Abs) expr_str = "s_abs(x)";
+  else if (op == OpKind::Floor) expr_str = "s_floor(x)";
+  else if (op == OpKind::Sign)
+    expr_str = "s_gt_zero(x) ? s_one() : (s_lt_zero(x) ? s_neg(s_one()) : s_zero())";
+  else if (op == OpKind::Step) expr_str = "s_gt_zero(x) ? s_one() : s_zero()";
+  return expr_str;
+}
+
+// The value of an elementwise operation, in terms of a and b.
+std::string binary_expr(OpKind op) {
+  std::string expr_str;
+  if (op == OpKind::Add) expr_str = "s_add(a, b)";
+  else if (op == OpKind::Sub) expr_str = "s_sub(a, b)";
+  else if (op == OpKind::Mul) expr_str = "s_mul(a, b)";
+  else if (op == OpKind::Div) expr_str = "s_div(a, b)";
+  else if (op == OpKind::Mod) expr_str = "s_mod(a, b)";
+  else if (op == OpKind::Atan2) expr_str = "s_atan2(a, b)";
+  else if (op == OpKind::Pow) expr_str = "s_pow(a, b)";
+  else if (op == OpKind::MaxElem) expr_str = "s_max(a, b)";
+  else if (op == OpKind::MinElem) expr_str = "s_min(a, b)";
+  else if (op == OpKind::CmpEq) expr_str = "s_eq(a, b) ? s_one() : s_zero()";
+  else if (op == OpKind::CmpNe) expr_str = "s_ne(a, b) ? s_one() : s_zero()";
+  else if (op == OpKind::CmpLt) expr_str = "s_lt(a, b) ? s_one() : s_zero()";
+  else if (op == OpKind::CmpLe) expr_str = "s_le(a, b) ? s_one() : s_zero()";
+  return expr_str;
+}
+
+bool is_unary_elementwise(OpKind op) { return !unary_expr(op).empty(); }
+bool is_binary_elementwise(OpKind op) { return !binary_expr(op).empty(); }
+bool is_renaming(OpKind op) { return op == OpKind::Reshape || op == OpKind::StopGrad; }
+
+// What can be computed inside another node's kernel: a value that is a
+// function of one element of each operand (elementwise operations, Where),
+// or of one element at a moved index (Broadcast, Permute).
+bool is_fusable(OpKind op) {
+  return is_unary_elementwise(op) || is_binary_elementwise(op) || op == OpKind::Where ||
+         op == OpKind::Broadcast || op == OpKind::Permute;
+}
+
+// Which nodes get no buffer and no kernel of their own, because the one node
+// that reads them computes them in its kernel. A chain of elementwise
+// operations then makes one pass over memory, not one per operation, and a
+// Broadcast is never written out: its reader indexes the small operand.
+//
+// A node is folded into its reader when every reader (looking through
+// Reshape) is itself fusable, it is not an output, and it has one reader, or
+// is a Broadcast, which costs an index and no arithmetic to repeat. A kernel
+// is capped at kFuseNodes operations and kFuseReads buffer reads; past that,
+// the node is written out and the next kernel starts from it.
+constexpr int kFuseNodes = 32;
+constexpr int kFuseReads = 12;
+
+ValueId through_renames(const IRGraph& g, ValueId id) {
+  while (is_renaming(g.node(id).op)) id = g.node(id).inputs[0];
+  return id;
+}
+
+std::vector<char> fused_into_reader(const IRGraph& g) {
+  const size_t N = g.nodes.size();
+  std::vector<int> readers(N, 0);
+  std::vector<char> other_reader(N, 0);     // read by something that cannot fuse, or returned
+  for (const IRNode& n : g.nodes) {
+    if (is_renaming(n.op)) continue;         // a rename's reader is counted on what it renames
+    for (ValueId in : n.inputs) {
+      const size_t b = static_cast<size_t>(through_renames(g, in));
+      ++readers[b];
+      if (!is_fusable(n.op)) other_reader[b] = 1;
+    }
+  }
+  for (ValueId out : g.outputs) other_reader[static_cast<size_t>(through_renames(g, out))] = 1;
+
+  std::vector<char> fused(N, 0);
+  std::vector<int> cost(N, 1), reads(N, 1);
+  for (size_t i = 0; i < N; ++i) {            // operands come before their readers
+    const IRNode& n = g.nodes[i];
+    if (!is_fusable(n.op)) continue;
+    int c = 1, r = 0;
+    for (ValueId in : n.inputs) {
+      const size_t b = static_cast<size_t>(through_renames(g, in));
+      c += fused[b] ? cost[b] : 0;
+      r += fused[b] ? reads[b] : 1;
+    }
+    cost[i] = c;
+    reads[i] = r;
+    const bool one_reader = readers[i] == 1 || (n.op == OpKind::Broadcast && readers[i] >= 1);
+    fused[i] = one_reader && !other_reader[i] && c <= kFuseNodes && r <= kFuseReads;
+  }
+  return fused;
+}
+
 MetalStep make_1d_step(const std::string& kname, const std::vector<int>& bufs, int64_t total_elems) {
   MetalStep st;
   st.kind = MetalStep::Kind::Kernel;
@@ -434,14 +541,103 @@ class GraphEmitter {
       return bid;
     };
 
+    const std::vector<char> fused = opts.fuse_elementwise ? fused_into_reader(g)
+                                                          : std::vector<char>(g.nodes.size(), 0);
+
+    // The statements that leave the value of node `id` at linear index `at`
+    // (a uint variable or `gid`) in a Scalar variable, whose name is returned.
+    // A fused operand is computed in place; anything else is read from its buffer.
+    struct FusedKernel {
+      std::ostringstream body;
+      std::vector<int> reads;      // buffer ids, in argument order
+      int next = 0;
+    };
+    std::function<std::string(FusedKernel&, ValueId, const std::string&, bool)> value_at =
+        [&](FusedKernel& k, ValueId raw, const std::string& at, bool top) -> std::string {
+      const ValueId id = through_renames(g, raw);
+      const IRNode& n = g.node(id);
+      const std::string v = "v" + std::to_string(k.next++);
+      if (!top && !fused[static_cast<size_t>(id)]) {
+        const int buf = plan.node_to_buf.at(id);
+        size_t slot = std::find(k.reads.begin(), k.reads.end(), buf) - k.reads.begin();
+        if (slot == k.reads.size()) k.reads.push_back(buf);
+        k.body << "  Scalar " << v << " = in" << slot << "[" << at << "];\n";
+        return v;
+      }
+      if (n.op == OpKind::Broadcast || n.op == OpKind::Permute) {
+        const Shape& sx = g.node(n.inputs[0]).shape;
+        const auto in_st = compute_strides(sx);
+        const auto out_st = compute_strides(n.shape);
+        const std::string i = "i" + std::to_string(k.next++);
+        k.body << "  uint " << i << " = 0u;\n  { uint rem = " << at << ";\n";
+        for (size_t d = 0; d < n.shape.size(); ++d) {
+          k.body << "    { uint c = rem / " << out_st[d] << "u; rem %= " << out_st[d] << "u; ";
+          if (n.op == OpKind::Permute) {
+            k.body << i << " += c * " << in_st[static_cast<size_t>(n.perm[d])] << "u; ";
+          } else if (sx[d] > 1) {
+            k.body << i << " += c * " << in_st[d] << "u; ";
+          }
+          k.body << "}\n";
+        }
+        k.body << "  }\n";
+        return value_at(k, n.inputs[0], i, false);
+      }
+      if (n.op == OpKind::Where) {
+        const std::string c = value_at(k, n.inputs[0], at, false);
+        const std::string t = value_at(k, n.inputs[1], at, false);
+        const std::string f = value_at(k, n.inputs[2], at, false);
+        k.body << "  Scalar " << v << " = s_nz(" << c << ") ? " << t << " : " << f << ";\n";
+        return v;
+      }
+      if (is_unary_elementwise(n.op)) {
+        const std::string x = value_at(k, n.inputs[0], at, false);
+        k.body << "  Scalar " << v << ";\n  { Scalar x = " << x << "; " << v << " = "
+               << unary_expr(n.op) << "; }\n";
+        return v;
+      }
+      const std::string a = value_at(k, n.inputs[0], at, false);
+      const std::string b = value_at(k, n.inputs[1], at, false);
+      k.body << "  Scalar " << v << ";\n  { Scalar a = " << a << "; Scalar b = " << b << "; " << v
+             << " = " << binary_expr(n.op) << "; }\n";
+      return v;
+    };
+
     for (size_t idx = 0; idx < g.nodes.size(); ++idx) {
       const IRNode& n = g.nodes[idx];
       int64_t nelem = shape_numel(n.shape);
       std::string kname = "k_" + plan.prefix + "_n" + std::to_string(n.id);
 
       if (n.op == OpKind::Reshape || n.op == OpKind::StopGrad) {
+        // a rename of a fused node is fused with it: its reader looks through both
+        if (fused[static_cast<size_t>(through_renames(g, n.id))]) continue;
         plan.node_to_buf[n.id] = plan.node_to_buf.at(n.inputs[0]);
         continue;
+      }
+      if (fused[idx]) continue;        // computed inside its reader's kernel
+
+      if (is_fusable(n.op)) {
+        bool has_fused_operand = false;
+        for (ValueId in : n.inputs) {
+          has_fused_operand |= fused[static_cast<size_t>(through_renames(g, in))] != 0;
+        }
+        if (has_fused_operand) {
+          int out_buf = alloc_buf(nelem, std::string(op_kind_name(n.op)) + "_%" + std::to_string(n.id));
+          plan.node_to_buf[n.id] = out_buf;
+          FusedKernel k;
+          const std::string v = value_at(k, n.id, "gid", true);
+          os << "kernel void " << kname << "(";
+          for (size_t r = 0; r < k.reads.size(); ++r) {
+            os << "device const Scalar* in" << r << " [[buffer(" << r << ")]],\n    ";
+          }
+          os << "device Scalar* out [[buffer(" << k.reads.size() << ")]],\n"
+             << "    uint gid [[thread_position_in_grid]]) {\n"
+             << "  if (gid >= " << nelem << "u) return;\n"
+             << k.body.str() << "  out[gid] = " << v << ";\n}\n\n";
+          std::vector<int> args = k.reads;
+          args.push_back(out_buf);
+          plan.steps.push_back(make_1d_step(kname, args, nelem));
+          continue;
+        }
       }
 
       if (n.op == OpKind::Const) {
@@ -482,25 +678,7 @@ class GraphEmitter {
         case OpKind::Sign:
         case OpKind::Step: {
           int in0 = plan.node_to_buf.at(n.inputs[0]);
-          std::string expr_str;
-          if (n.op == OpKind::Neg) expr_str = "s_neg(x)";
-          else if (n.op == OpKind::Exp) expr_str = "s_exp(x)";
-          else if (n.op == OpKind::Log) expr_str = "s_log(x)";
-          else if (n.op == OpKind::Log1p) expr_str = "s_log1p(x)";
-          else if (n.op == OpKind::Expm1) expr_str = "s_expm1(x)";
-          else if (n.op == OpKind::Sqrt) expr_str = "s_sqrt(x)";
-          else if (n.op == OpKind::Sin) expr_str = "s_sin(x)";
-          else if (n.op == OpKind::Cos) expr_str = "s_cos(x)";
-          else if (n.op == OpKind::Tanh) expr_str = "s_tanh(x)";
-          else if (n.op == OpKind::Erf) expr_str = "s_erf(x)";
-          else if (n.op == OpKind::Sigmoid) expr_str = "s_sigmoid(x)";
-          else if (n.op == OpKind::Softplus) expr_str = "s_softplus(x)";
-          else if (n.op == OpKind::Relu) expr_str = "s_gt_zero(x) ? x : s_zero()";
-          else if (n.op == OpKind::Abs) expr_str = "s_abs(x)";
-          else if (n.op == OpKind::Floor) expr_str = "s_floor(x)";
-          else if (n.op == OpKind::Sign)
-            expr_str = "s_gt_zero(x) ? s_one() : (s_lt_zero(x) ? s_neg(s_one()) : s_zero())";
-          else if (n.op == OpKind::Step) expr_str = "s_gt_zero(x) ? s_one() : s_zero()";
+          std::string expr_str = unary_expr(n.op);
 
           os << "kernel void " << kname << "(device const Scalar* in0 [[buffer(0)]],\n"
              << "                          device Scalar* out [[buffer(1)]],\n"
@@ -528,20 +706,7 @@ class GraphEmitter {
         case OpKind::CmpLe: {
           int in0 = plan.node_to_buf.at(n.inputs[0]);
           int in1 = plan.node_to_buf.at(n.inputs[1]);
-          std::string expr_str;
-          if (n.op == OpKind::Add) expr_str = "s_add(a, b)";
-          else if (n.op == OpKind::Sub) expr_str = "s_sub(a, b)";
-          else if (n.op == OpKind::Mul) expr_str = "s_mul(a, b)";
-          else if (n.op == OpKind::Div) expr_str = "s_div(a, b)";
-          else if (n.op == OpKind::Mod) expr_str = "s_mod(a, b)";
-          else if (n.op == OpKind::Atan2) expr_str = "s_atan2(a, b)";
-          else if (n.op == OpKind::Pow) expr_str = "s_pow(a, b)";
-          else if (n.op == OpKind::MaxElem) expr_str = "s_max(a, b)";
-          else if (n.op == OpKind::MinElem) expr_str = "s_min(a, b)";
-          else if (n.op == OpKind::CmpEq) expr_str = "s_eq(a, b) ? s_one() : s_zero()";
-          else if (n.op == OpKind::CmpNe) expr_str = "s_ne(a, b) ? s_one() : s_zero()";
-          else if (n.op == OpKind::CmpLt) expr_str = "s_lt(a, b) ? s_one() : s_zero()";
-          else if (n.op == OpKind::CmpLe) expr_str = "s_le(a, b) ? s_one() : s_zero()";
+          std::string expr_str = binary_expr(n.op);
 
           os << "kernel void " << kname << "(device const Scalar* in0 [[buffer(0)]],\n"
              << "                          device const Scalar* in1 [[buffer(1)]],\n"

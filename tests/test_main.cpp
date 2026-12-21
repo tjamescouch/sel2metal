@@ -1387,6 +1387,75 @@ void test_cpu_permute_broadcast_and_transposed_products() {
             << " broadcasts, 4 plain and 4 batched products against the index formula\n";
 }
 
+// Fusion: a chain of elementwise operations is one kernel, and a Broadcast
+// is not written out. With fusion off there is one kernel and one buffer a
+// node. The two must give the same bits, in float32 and in double-float.
+void test_fused_kernels_equal_one_kernel_per_node() {
+  IRGraph g;
+  std::vector<double> xv(3 * 4), yv(4), zv(4 * 3);
+  for (size_t i = 0; i < xv.size(); ++i) xv[i] = std::sin(0.9 * static_cast<double>(i)) + 0.2;
+  for (size_t i = 0; i < yv.size(); ++i) yv[i] = std::cos(1.7 * static_cast<double>(i)) - 0.1;
+  for (size_t i = 0; i < zv.size(); ++i) zv[i] = 0.5 * std::cos(0.4 * static_cast<double>(i)) + 1.5;
+  ValueId x = g.add_const({3, 4}, xv);
+  ValueId y = g.add_const({1, 4}, yv);
+  ValueId z = g.add_const({4, 3}, zv);
+
+  // a broadcast with two readers, a permute, a Where, unary and binary steps
+  ValueId yb = ir_broadcast(g, y, {3, 4});
+  ValueId zt = ir_permute(g, z, {1, 0});
+  ValueId s = ir_binary(g, OpKind::Add, x, yb);
+  ValueId m = ir_binary(g, OpKind::Mul, s, zt);
+  ValueId e = ir_unary(g, OpKind::Tanh, m);
+  ValueId c = ir_binary(g, OpKind::CmpLt, yb, x);
+  ValueId w = ir_where(g, c, e, ir_unary(g, OpKind::Neg, zt));
+  // a value read twice is written out once, and both readers start from it
+  ValueId twice = ir_binary(g, OpKind::Mul, w, w);
+  // through a reshape, and a chain longer than one kernel may hold
+  ValueId chain = ir_reshape(g, twice, {12});
+  ValueId step = g.add_const({12}, std::vector<double>(12, 0.015625));
+  for (int k = 0; k < 80; ++k) {
+    chain = ir_binary(g, (k % 3 == 2) ? OpKind::Mul : OpKind::Add, chain,
+                      (k % 3 == 2) ? ir_unary(g, OpKind::Cos, step) : step);
+  }
+  // a reduction is not fusable: what it reads must be written out
+  ValueId total = ir_reduce(g, OpKind::ReduceSum, chain, 0);
+  g.outputs = {chain, total, w, e};
+
+  auto kernels = [](const CompiledMSL& c) {
+    size_t n = 0;
+    for (size_t at = 0; (at = c.msl_source.find("\nkernel void k_g", at)) != std::string::npos; ++at) ++n;
+    return n;
+  };
+  const auto ref = execute_ir_cpu(g, {});
+  for (Precision prec : {Precision::F32, Precision::DF64}) {
+    CodegenOptions on{prec, 0.0, true}, off{prec, 0.0, false};
+    CompiledMSL fused = compile_msl(g, on), plain = compile_msl(g, off);
+    validate_msl_static(fused);
+    validate_msl_static(plain);
+    std::cout << "    " << (prec == Precision::F32 ? "f32" : "df64") << ": " << kernels(plain)
+              << " kernels a node at a time, " << kernels(fused) << " fused; buffers "
+              << plain.root_plan.buffers.size() << " and " << fused.root_plan.buffers.size() << "\n";
+    size_t computing = 0;                        // every node but constants and renames
+    for (const auto& node : g.nodes) {
+      computing += node.op != OpKind::Const && node.op != OpKind::Reshape;
+    }
+    CHECK(kernels(plain) == computing);
+    CHECK(kernels(fused) <= 12);                 // 80 chained steps in a handful of kernels
+    CHECK(kernels(fused) >= 4);                  // and not in one: the cap holds
+    CHECK(fused.root_plan.buffers.size() < plain.root_plan.buffers.size());
+    if (!metal_gpu_available()) continue;
+    auto a = MetalCompiledGraph(g, fused).run({});
+    auto b = MetalCompiledGraph(g, plain).run({});
+    CHECK(a.size() == ref.size() && b.size() == ref.size());
+    for (size_t o = 0; o < ref.size(); ++o) {
+      for (size_t i = 0; i < ref[o].size(); ++i) {
+        CHECK(a[o][i] == b[o][i]);                // the same arithmetic in the same order
+        CHECK_NEAR(a[o][i], ref[o][i], (prec == Precision::F32 ? 2e-4 : 1e-10) * std::max(1.0, std::abs(ref[o][i])));
+      }
+    }
+  }
+}
+
 void test_certification_fuzz() {
   // the oracle first, on a problem whose answers are known: the double well
   // x^4 - 2 x^2 in [-2, 2] has minima at +-1 and a maximum at 0
@@ -1536,6 +1605,8 @@ int main() {
              test_weight_applied_across_a_batch_is_not_copied);
     run_test("CPU executor: permutes, broadcasts and transposed products match the index formula",
              test_cpu_permute_broadcast_and_transposed_products);
+    run_test("Metal: fused kernels give the same bits as one kernel per node",
+             test_fused_kernels_equal_one_kernel_per_node);
     run_test("Starting weights and minibatches follow sel's rules",
              test_start_and_batches_follow_sels_rules);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
