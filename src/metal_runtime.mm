@@ -409,10 +409,15 @@ MetalCompiledGraph::MetalCompiledGraph(const IRGraph& g, const CompiledMSL& comp
     MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
     // Preserve exact IEEE-754 rounding so Knuth 2Sum `(a - (s - v)) + (b - v)` in DF64
     // is never algebraically folded by fast-math optimizations!
+    if (@available(macOS 15.0, *)) {
+      opts.mathMode = MTLMathModeSafe;
+      opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+    } else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    opts.fastMathEnabled = NO;
+      opts.fastMathEnabled = NO;
 #pragma clang diagnostic pop
+    }
 
     NSString* mslSrc = [NSString stringWithUTF8String:compiled.msl_source.c_str()];
     NSError* err = nil;

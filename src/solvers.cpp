@@ -96,8 +96,14 @@ class GraphRunner {
 
   double grad_tol() const {
     if (resolved == EvalBackend::MetalF32) return 5e-5;
-    if (resolved == EvalBackend::MetalDF64) return 1e-10;
+    if (resolved == EvalBackend::MetalDF64) return 1e-11;
     return 1e-12;
+  }
+
+  double line_search_ulp_tol() const {
+    if (resolved == EvalBackend::MetalF32) return 1e-5;
+    if (resolved == EvalBackend::MetalDF64) return 1e-11;
+    return 1e-13;
   }
 
   std::vector<std::vector<double>> eval(const ExecutionInputs& in) {
@@ -398,8 +404,7 @@ int run_lbfgs_stage(GraphRunner& runner,
       }
 
       vg_cand = eval_full_dataset_val_grad(runner, layout, x_cand);
-      double ulp_tol = (runner.resolved == EvalBackend::MetalF32 ? 1e-5 : 1e-13) *
-                       (1.0 + std::abs(vg.loss));
+      double ulp_tol = runner.line_search_ulp_tol() * (1.0 + std::abs(vg.loss));
       double cand_pg = layout.projected_grad_inf(x_cand, vg_cand.grad);
       if (std::isfinite(vg_cand.loss) &&
           (vg_cand.loss <= vg.loss + c1 * directional ||
@@ -562,8 +567,7 @@ int run_newton_stage(GraphRunner& runner,
       }
 
       vg_cand = eval_full_dataset_val_grad(runner, layout, x_cand);
-      double ulp_tol = (runner.resolved == EvalBackend::MetalF32 ? 1e-5 : 1e-13) *
-                       (1.0 + std::abs(vg.loss));
+      double ulp_tol = runner.line_search_ulp_tol() * (1.0 + std::abs(vg.loss));
       double cand_pg = layout.projected_grad_inf(x_cand, vg_cand.grad);
       if (std::isfinite(vg_cand.loss) &&
           (vg_cand.loss <= vg.loss + 1e-4 * directional ||
