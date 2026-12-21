@@ -27,18 +27,18 @@
 | what the solver said | `stationary`, max gradient 3.6e-15, constraint violation 5.6e-16 |
 | time | 0.16 s to solve and draw |
 
-<details><summary>Against sel, case <code>overdrive</code>: sel's time over sel2metal's is 15.8x cold and 12.9x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>overdrive</code>: sel's time over sel2metal's is 16.9x cold and 14.5x warm; the answers agree</summary>
 
 **Against sel: `overdrive`** (periodic steady state of a clipping op-amp circuit)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **0.63 s** | 10.0 s | 0.29 s |
-| warm | **0.61 s** (best of 3) | 7.93 s | 68.1 ms |
-| sel's time over sel2metal's | cold 15.8x, warm 12.9x | | |
+| cold | **0.63 s** | 10.6 s | 0.29 s |
+| warm | **0.61 s** (best of 3) | 8.77 s | 67.4 ms |
+| sel's time over sel2metal's | cold 16.9x, warm 14.5x | | |
 
-- **Agreement:** `PASS: largest difference 1.6e-15, tolerance 1e-03`, against sel's published answer for the same inputs.
+- **Agreement:** `PASS: largest difference 1.0e-15, tolerance 1e-03`, against sel's published answer for the same inputs.
 - **What the solver said:** overdrive: stationary, 1406 iterations, max gradient 4.9e-16, constraint violation 4.4e-16.
 - **sel on its own row** (different methods): SEL solves for the periodic orbit directly; the reference marches 8 cycles of RK45 (rtol 1e-10) to reach it. Different routes; agreement is 1e-3.
 - **Caveats:**
@@ -49,7 +49,7 @@
 
 </details>
 
-*sel2metal `58ac7a2`, sel `7861e3e`, benchmark run 2026-12-21T18:38Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `ca64609`, sel `b084cd7`, benchmark run 2026-12-21T19:38Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

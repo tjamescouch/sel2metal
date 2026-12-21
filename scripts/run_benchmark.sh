@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and runs the native sel2metal benchmark suite across all 29 sel benchmark cases,
+# Builds and runs the native sel2metal benchmark suite across all of sel's benchmark cases,
 # comparing sel2metal cold/warm timings and numerical answers against sel's published
 # reference results ($SEL_REPO/examples/files/benchmark/results.json) without running Python.
 set -eu
