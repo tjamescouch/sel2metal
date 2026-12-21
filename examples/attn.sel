@@ -1,0 +1,7 @@
+-- Scaled dot-product attention via Selection Calculus soft selection + expectation
+Q = [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+K = [[1.0, 0.0], [0.0, 1.0], [0.5, 0.5]]
+V = [[10.0, 1.0], [2.0, 20.0], [5.0, 5.0]]
+
+d = 2
+attn[i] = E[j ~ %[j; sqrt(d)] -(Q[i] . K[j])] V[j]

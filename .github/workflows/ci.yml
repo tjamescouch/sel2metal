@@ -1,0 +1,22 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone sibling sel corpus for 90-file round-trip check
+        run: git clone --depth 1 https://github.com/tjamescouch/sel ../selection-calculus/sel
+      - name: Build & verify (Metal GPU + Accelerate + round-trip + VJP + planted bugs)
+        run: |
+          make -j4
+          if system_profiler SPDisplaysDataType 2>/dev/null | grep -qi "Metal"; then
+            SEL2METAL_REQUIRE_GPU=1 make test
+          else
+            make test
+          fi

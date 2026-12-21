@@ -1,0 +1,678 @@
+#include "ast.hpp"
+#include "autodiff.hpp"
+#include "exec_cpu.hpp"
+#include "ir.hpp"
+#include "lexer.hpp"
+#include "lower.hpp"
+#include "metal_runtime.hpp"
+#include "msl_codegen.hpp"
+#include "npz.hpp"
+#include "parser.hpp"
+#include "prelude.hpp"
+#include "printer.hpp"
+#include "solvers.hpp"
+
+#include <Accelerate/Accelerate.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace sel2metal;
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_passed = 0;
+int g_assertions = 0;
+
+void check_true(bool cond, const std::string& msg, int line) {
+  ++g_assertions;
+  if (!cond) {
+    throw std::runtime_error("Assertion failed at line " + std::to_string(line) + ": " + msg);
+  }
+}
+
+void check_near(double actual, double expected, double tol, const std::string& msg, int line) {
+  ++g_assertions;
+  double err = std::abs(actual - expected);
+  if (!(err <= tol) || std::isnan(actual)) {
+    std::ostringstream os;
+    os << std::setprecision(14) << "Assertion failed at line " << line << " (" << msg
+       << "): actual=" << actual << ", expected=" << expected << ", |err|=" << err
+       << " > tol=" << tol;
+    throw std::runtime_error(os.str());
+  }
+}
+
+#define CHECK(cond) check_true((cond), #cond, __LINE__)
+#define CHECK_NEAR(a, b, tol) check_near((a), (b), (tol), #a " ~= " #b, __LINE__)
+
+template <typename Exc>
+void check_throws(const std::function<void()>& fn, const std::string& label, int line) {
+  ++g_assertions;
+  bool threw = false;
+  try {
+    fn();
+  } catch (const Exc&) {
+    threw = true;
+  }
+  if (!threw) {
+    throw std::runtime_error("Expected exception not thrown at line " + std::to_string(line) +
+                             ": " + label);
+  }
+}
+
+#define CHECK_THROWS(Exc, expr) check_throws<Exc>([&]() { expr; }, #expr, __LINE__)
+
+std::string read_file_str(const fs::path& p) {
+  std::ifstream ifs(p, std::ios::binary);
+  if (!ifs) throw std::runtime_error("Cannot open " + p.string());
+  std::ostringstream ss;
+  ss << ifs.rdbuf();
+  return ss.str();
+}
+
+void run_test(const std::string& name, const std::function<void()>& fn) {
+  fn();
+  ++g_passed;
+  std::cout << "  [PASS] " << name << "\n";
+}
+
+RunOptions cpu_run_opts() {
+  RunOptions r;
+  r.backend = EvalBackend::CpuRef;
+  return r;
+}
+
+LowerOptions target_opts(const std::string& name) {
+  LowerOptions o;
+  o.target_name = name;
+  return o;
+}
+
+// Central finite-difference gradient check for any Selection target on CPU float64
+double max_vjp_fd_error(const CompiledTarget& t, const std::vector<double>& flat_x, double h = 1e-6) {
+  const auto& g = t.val_grad_graph;
+  ExecutionInputs in;
+  size_t off = 0;
+  for (const auto& p : g.params) {
+    size_t sz = static_cast<size_t>(shape_numel(p.shape));
+    in.params.emplace_back(flat_x.begin() + static_cast<ptrdiff_t>(off),
+                           flat_x.begin() + static_cast<ptrdiff_t>(off + sz));
+    off += sz;
+  }
+  auto outs = execute_ir_cpu(g, in);
+  std::vector<double> analytic;
+  for (size_t p = 0; p < g.params.size(); ++p) {
+    analytic.insert(analytic.end(), outs[2 + p].begin(), outs[2 + p].end());
+  }
+
+  double max_err = 0.0;
+  size_t idx = 0;
+  for (size_t p = 0; p < g.params.size(); ++p) {
+    for (size_t k = 0; k < in.params[p].size(); ++k, ++idx) {
+      double orig = in.params[p][k];
+      in.params[p][k] = orig + h;
+      double lp = execute_ir_cpu(g, in)[0][0];
+      in.params[p][k] = orig - h;
+      double lm = execute_ir_cpu(g, in)[0][0];
+      in.params[p][k] = orig;
+
+      double fd = (lp - lm) / (2.0 * h);
+      double scale = std::max(1.0, std::max(std::abs(analytic[idx]), std::abs(fd)));
+      max_err = std::max(max_err, std::abs(analytic[idx] - fd) / scale);
+    }
+  }
+  return max_err;
+}
+
+// Validates both F32 and DF64 MSL emission, and executes on Metal GPU when accessible!
+void verify_msl_and_optional_gpu(const IRGraph& g,
+                                 const ExecutionInputs& in,
+                                 double f32_tol = 1e-4,
+                                 double df64_tol = 1e-10) {
+  CompiledMSL msl_f32 = compile_msl(g, CodegenOptions{Precision::F32, 0.0});
+  validate_msl_static(msl_f32);
+  CompiledMSL msl_df64 = compile_msl(g, CodegenOptions{Precision::DF64, 0.0});
+  validate_msl_static(msl_df64);
+
+  if (metal_gpu_available()) {
+    auto ref = execute_ir_cpu(g, in);
+    MetalCompiledGraph gpu_f32(g, msl_f32);
+    auto out_f32 = gpu_f32.run(in);
+    MetalCompiledGraph gpu_df64(g, msl_df64);
+    auto out_df64 = gpu_df64.run(in);
+
+    CHECK(out_f32.size() == ref.size());
+    CHECK(out_df64.size() == ref.size());
+    for (size_t o = 0; o < ref.size(); ++o) {
+      CHECK(out_f32[o].size() == ref[o].size());
+      CHECK(out_df64[o].size() == ref[o].size());
+      for (size_t i = 0; i < ref[o].size(); ++i) {
+        double scale = std::max(1.0, std::abs(ref[o][i]));
+        CHECK_NEAR(out_f32[o][i] / scale, ref[o][i] / scale, f32_tol);
+        CHECK_NEAR(out_df64[o][i] / scale, ref[o][i] / scale, df64_tol);
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------------ Test Suites
+
+void test_frontend_grammar_and_roundtrip() {
+  // Prelude round-trip in both ASCII and Unicode
+  auto p_stmts = parse_program(std::string(kPreludeSel));
+  CHECK(!p_stmts.empty());
+  CHECK(program_equal(parse_program(to_ascii(p_stmts)), p_stmts));
+  CHECK(program_equal(parse_program(to_unicode(p_stmts)), p_stmts));
+
+  // Glue-sensitive calls vs juxtaposition, norms, Unicode binders, strategies, modules
+  const char* tricky = R"(
+lin(n, m) ? W[m, n], b[m] = \x. W x + b
+f(x) = ||x||^2 + ||x||_1 + (f1 (x + 1)) - g -x where f1(z) = z^2, g(z) = 2 z
+s = @[w: [3], b >= 0] (+[i] (X[i] . w + b - y[i])^2) + 0.01 * ||w||^2
+s via lbfgs(50) >> newton seeds 0..3
+q = E[j ~ %[j; 0.5] -scores[j]] vals[j]
+I = int[x: 0..1] sin(pi x)^2
+)";
+  auto t_stmts = parse_program(tricky);
+  std::string asc = to_ascii(t_stmts);
+  std::string uni = to_unicode(t_stmts);
+  CHECK(program_equal(parse_program(asc), t_stmts));
+  CHECK(program_equal(parse_program(uni), t_stmts));
+
+  // Intentional SEL parser traps
+  CHECK_THROWS(SelSyntaxError, parse_program("y = +[i] a[i] + b[i]"));
+  CHECK_THROWS(SelSyntaxError, parse_program("r = 10 % 3"));
+  CHECK_THROWS(SelSyntaxError, parse_program("c = 1 < x < 3"));
+  CHECK_THROWS(SelSyntaxError, parse_program("bad = E + 1"));
+}
+
+void test_sibling_sel_corpus_90_files() {
+  std::vector<fs::path> candidates = {
+      "../selection-calculus/sel/examples/files",
+      "../sel/examples/files",
+      "/Users/jamescouch/dev/selection-calculus/sel/examples/files",
+  };
+  fs::path corpus_dir;
+  for (const auto& c : candidates) {
+    if (fs::exists(c)) {
+      corpus_dir = c;
+      break;
+    }
+  }
+  if (corpus_dir.empty()) {
+    std::cout << "    (sibling sel corpus not present on this runner; skipping external scan)\n";
+    return;
+  }
+
+  std::vector<fs::path> sel_files;
+  for (const auto& entry : fs::recursive_directory_iterator(corpus_dir)) {
+    if (entry.is_regular_file() && entry.path().extension() == ".sel") {
+      sel_files.push_back(entry.path());
+    }
+  }
+  std::sort(sel_files.begin(), sel_files.end());
+  CHECK(sel_files.size() >= 90);
+
+  for (const auto& p : sel_files) {
+    std::string src = read_file_str(p);
+    auto stmts = parse_program(src);
+    std::string asc = to_ascii(stmts);
+    auto reparsed_asc = parse_program(asc);
+    if (!program_equal(reparsed_asc, stmts)) {
+      throw std::runtime_error("ASCII round-trip AST mismatch on " + p.string());
+    }
+    std::string uni = to_unicode(stmts);
+    auto reparsed_uni = parse_program(uni);
+    if (!program_equal(reparsed_uni, stmts)) {
+      throw std::runtime_error("Unicode round-trip AST mismatch on " + p.string());
+    }
+  }
+  std::cout << "    (verified " << sel_files.size()
+            << " sibling .sel files: 100% ASCII & Unicode AST round-trip)\n";
+}
+
+void test_npz_roundtrip() {
+  DataMap dm;
+  dm["alpha"] = TensorData{{}, {0.42}};
+  dm["vec"] = TensorData{{4}, {1.5, -2.25, 3.75, 0.0}};
+  dm["mat"] = TensorData{{2, 3}, {1.0, 2.0, 3.0, -4.0, 5.5, -6.25}};
+
+  fs::create_directories("build");
+  std::string tmp_npz = "build/test_roundtrip.npz";
+  write_npz_uncompressed(tmp_npz, dm);
+
+  DataMap loaded = load_data_file(tmp_npz);
+  CHECK(loaded.size() == 3);
+  CHECK(loaded["alpha"].shape.empty());
+  CHECK_NEAR(loaded["alpha"].values[0], 0.42, 0.0);
+  CHECK(loaded["mat"].shape == (Shape{2, 3}));
+  for (size_t i = 0; i < 6; ++i) {
+    CHECK_NEAR(loaded["mat"].values[i], dm["mat"].values[i], 0.0);
+  }
+
+  // Lower & evaluate SEL program reading external .npz tensors
+  auto prog = compile_sel_source("res = alpha * (mat ([1, 0, -1])) + vec[0..1]", loaded);
+  auto res = run_target(prog.targets[0], cpu_run_opts());
+  // mat @ [1, 0, -1] = [1 - 3, -4 + 6.25] = [-2.0, 2.25]
+  // alpha * [-2.0, 2.25] + [1.5, -2.25] = [-0.84 + 1.5, 0.945 - 2.25] = [0.66, -1.305]
+  CHECK(res.value_shape == (Shape{2}));
+  CHECK_NEAR(res.value[0], 0.66, 1e-14);
+  CHECK_NEAR(res.value[1], -1.305, 1e-14);
+}
+
+void test_vjp_against_finite_differences() {
+  // 1. Rich smooth + normalized ops: MatMul, Softmax, ReduceLse, LayerNorm (`norm`), trig/hyp, Gather
+  const char* src1 = R"(
+A = [[0.7, -0.3, 0.5], [-0.2, 0.9, -0.4], [0.6, 0.1, 0.8], [-0.5, 0.4, 0.3]]
+idx = [2, 0, 3, 1]
+obj = @[W: [3, 3], v: [3]] (
+  +[i] (logsumexp(norm(W A[idx[i]]) + softplus(v))
+        + (softmax(W A[i]) . tanh(v))
+        + sin(v[0]) * cos(v[1]) * exp(0.2 * v[2]))
+)
+)";
+  auto p1 = compile_sel_source(src1);
+  std::vector<double> x1 = {0.3, -0.4, 0.2,  0.1, 0.5, -0.25, -0.35, 0.2, 0.45,  0.6, -0.3, 0.25};
+  CHECK(max_vjp_fd_error(p1.targets[0], x1) < 1e-8);
+  verify_msl_and_optional_gpu(p1.targets[0].val_grad_graph,
+                              ExecutionInputs{{{0.3, -0.4, 0.2, 0.1, 0.5, -0.25, -0.35, 0.2, 0.45},
+                                               {0.6, -0.3, 0.25}},
+                                              {}},
+                              2e-4, 1e-10);
+
+  // 2. BatchedMatMul + Attention + Entropy H + xent + quadrature int[x: 0..1]
+  const char* src2 = R"(
+X = [[0.5, -0.2, 0.8], [-0.4, 0.7, 0.1], [0.3, 0.6, -0.5]]
+Y = [1, 0, 2]
+D = data(X, Y)
+obj = @[Wq: [3, 3], Wk: [3, 3], Wv: [3, 3]] (
+  (+[i] ||E[j ~ %[j; sqrt(3)] -((Wq X[i]) . (Wk X[j]))] (Wv X[j])||^2)
+  + E[(x, y) ~ D] xent(Wq x, y)
+  + int[t: 0..1] ((Wq ([t, 1 - t, t^2])) . [0.3, -0.5, 0.7])^2
+)
+)";
+  auto p2 = compile_sel_source(src2);
+  std::vector<double> x2(27, 0.0);
+  for (size_t i = 0; i < 27; ++i) x2[i] = 0.15 * std::sin(static_cast<double>(i + 1) * 0.9);
+  CHECK(max_vjp_fd_error(p2.targets[0], x2) < 1e-8);
+
+  // 3. Lag-1 Vector Recurrence Scan + ScanBwd BPTT AND Lag-2 Second-Order Recurrence BPTT!
+  const char* src_rec1 = R"(
+Am = [[0.85, 0.15], [-0.1, 0.9]]
+Bm = [[1.0], [0.5]]
+x0 = [1.5, -0.8]
+mpc = @[u: [6, 1]] ((+[t: 0..5] ||x[t + 1]||^2) + 0.2 * (+[t: 0..5] ||u[t]||^2))
+  where x[0] = x0, x[t] = Am x[t - 1] + Bm u[t - 1]
+)";
+  auto p_rec1 = compile_sel_source(src_rec1);
+  std::vector<double> u1 = {0.25, -0.4, 0.15, -0.1, 0.3, -0.2};
+  CHECK(max_vjp_fd_error(p_rec1.targets[0], u1) < 1e-8);
+  verify_msl_and_optional_gpu(p_rec1.targets[0].val_grad_graph, ExecutionInputs{{u1}, {}}, 2e-4,
+                              1e-10);
+
+  const char* src_rec2 = R"(
+ar2 = @[ab: [2], u: [5]] (+[t: 2..6] (y[t] - 1.0)^2)
+  where y[0] = 0.5, y[1] = -0.25, y[t: 0..6] = ab[0] * y[t - 1] + ab[1] * y[t - 2] + u[t - 2]
+)";
+  auto p_rec2 = compile_sel_source(src_rec2);
+  std::vector<double> x_rec2 = {0.6, -0.25,  0.1, -0.2, 0.3, 0.05, -0.15};
+  CHECK(max_vjp_fd_error(p_rec2.targets[0], x_rec2) < 1e-8);
+  verify_msl_and_optional_gpu(p_rec2.targets[0].val_grad_graph,
+                              ExecutionInputs{{{0.6, -0.25}, {0.1, -0.2, 0.3, 0.05, -0.15}}, {}},
+                              2e-4, 1e-10);
+
+  // 4. First-class SEL derivative operators `f'(x)` and `'[x] g`
+  const char* src_deriv = R"(
+f(x) = sin(x) * exp(-0.5 * x^2)
+df_val = f'(0.7)
+v = [1.2, -0.8, 0.5]
+A = [[2.0, -0.5, 0.3], [-0.5, 1.5, -0.2], [0.3, -0.2, 3.0]]
+gv = '[v] ((v . (A v)) / 2)
+)";
+  auto p_deriv = compile_sel_source(src_deriv);
+  auto r_df = run_target(p_deriv.targets[0], cpu_run_opts());
+  double x = 0.7;
+  double exact_df = std::cos(x) * std::exp(-0.5 * x * x) - x * std::sin(x) * std::exp(-0.5 * x * x);
+  CHECK_NEAR(r_df.value[0], exact_df, 1e-14);
+
+  auto r_gv = run_target(p_deriv.targets[3], cpu_run_opts());
+  CHECK(r_gv.name == "gv");
+  // A @ v = [2*1.2 - 0.5*(-0.8) + 0.3*0.5, -0.5*1.2 + 1.5*(-0.8) - 0.2*0.5, 0.3*1.2 - 0.2*(-0.8) + 3*0.5]
+  //       = [2.95, -1.90, 2.02]
+  CHECK_NEAR(r_gv.value[0], 2.95, 1e-14);
+  CHECK_NEAR(r_gv.value[1], -1.90, 1e-14);
+  CHECK_NEAR(r_gv.value[2], 2.02, 1e-14);
+}
+
+void test_ols_and_nnls_against_analytic_referees() {
+  // 1. OLS vs exact Cholesky normal equations (X^T X) w = X^T y
+  const char* ols_src = R"(
+X = [[1.0, 0.5, -0.2],
+     [2.0, -1.0, 0.4],
+     [3.0, 1.5, 0.7],
+     [4.0, -0.5, -0.8],
+     [5.0, 2.0, 1.1],
+     [1.5, -1.5, 0.9]]
+y = [1.8, 0.3, 5.9, 3.1, 10.2, -0.4]
+w_ols = @ ||X ?w - y||^2 / 2
+)";
+  auto prog = compile_sel_source(ols_src);
+  auto res = run_target(prog.targets[0]);
+  CHECK(res.params.size() == 1);
+  CHECK(res.params[0].shape == (Shape{3}));
+  CHECK(res.grad_inf_norm < 1e-10);
+
+  // Independent referee: form X^T X and X^T y directly in C++ and solve with LAPACK dpotrf_/dpotrs_
+  const double X[6][3] = {{1.0, 0.5, -0.2},  {2.0, -1.0, 0.4}, {3.0, 1.5, 0.7},
+                          {4.0, -0.5, -0.8}, {5.0, 2.0, 1.1},  {1.5, -1.5, 0.9}};
+  const double y[6] = {1.8, 0.3, 5.9, 3.1, 10.2, -0.4};
+  double XtX[9] = {0};
+  double Xty[3] = {0};
+  for (int r = 0; r < 6; ++r) {
+    for (int i = 0; i < 3; ++i) {
+      Xty[i] += X[r][i] * y[r];
+      for (int j = 0; j < 3; ++j) XtX[i * 3 + j] += X[r][i] * X[r][j];
+    }
+  }
+  __LAPACK_int n = 3, nrhs = 1, info = 0;
+  char uplo = 'U';
+  dpotrf_(&uplo, &n, XtX, &n, &info);
+  CHECK(info == 0);
+  dpotrs_(&uplo, &n, &nrhs, XtX, &n, Xty, &n, &info);
+  CHECK(info == 0);
+  for (size_t i = 0; i < 3; ++i) {
+    CHECK_NEAR(res.params[0].values[i], Xty[i], 1e-10);
+  }
+
+  // 2. Box-constrained NNLS where unconstrained optimum has a strictly negative component!
+  const char* nnls_src = R"(
+X = [[1.0, 0.2, 0.1],
+     [0.1, 1.0, 0.2],
+     [0.2, 0.1, 1.0],
+     [1.0, 1.0, 0.5]]
+y = [2.0, -1.5, 1.2, 0.8]
+w_nnls = @[w >= 0] ||X w - y||^2 / 2
+)";
+  auto p_nnls = compile_sel_source(nnls_src);
+  auto r_nnls = run_target(p_nnls.targets[0]);
+  const auto& w = r_nnls.params[0].values;
+  CHECK(w.size() == 3);
+  CHECK(r_nnls.grad_inf_norm < 1e-9);
+
+  // Independent KKT referee: g = X^T (X w - y); require w >= 0, g >= -1e-9, |w_i * g_i| < 1e-9
+  const double Xn[4][3] = {{1.0, 0.2, 0.1}, {0.1, 1.0, 0.2}, {0.2, 0.1, 1.0}, {1.0, 1.0, 0.5}};
+  const double yn[4] = {2.0, -1.5, 1.2, 0.8};
+  double gn[3] = {0};
+  for (int r = 0; r < 4; ++r) {
+    double res_r = -yn[r];
+    for (int j = 0; j < 3; ++j) res_r += Xn[r][j] * w[static_cast<size_t>(j)];
+    for (int i = 0; i < 3; ++i) gn[i] += Xn[r][i] * res_r;
+  }
+  CHECK(w[1] < 1e-11); // coordinate 1 must be pinned at the active lower bound 0!
+  CHECK(gn[1] > 0.5);  // strictly positive dual multiplier on active bound!
+  for (int i = 0; i < 3; ++i) {
+    CHECK(w[static_cast<size_t>(i)] >= -1e-12);
+    CHECK(gn[i] >= -1e-9);
+    CHECK(std::abs(w[static_cast<size_t>(i)] * gn[i]) < 1e-9);
+  }
+}
+
+void test_lqr_recurrence_against_riccati_referee() {
+  // Solve examples/recurrence.sel and compare against exact discrete-time Riccati recursion!
+  std::string src = read_file_str("examples/recurrence.sel");
+  auto prog = compile_sel_source(src);
+  auto res = run_target(prog.targets[0]);
+  const auto& u = res.params[0].values;
+  CHECK(u.size() == 8);
+  CHECK(res.grad_inf_norm < 1e-9);
+
+  // Exact backward Riccati recursion for J = sum_{t=1}^8 x_t^2 + 0.1 sum_{k=0}^7 u_k^2,
+  // x_{k+1} = a x_k + u_k, a = 0.9, R = 0.1, Q = 1.0, P_8 = Q = 1.0:
+  const double a = 0.9, Q = 1.0, R = 0.1;
+  std::vector<double> P(9, 0.0);
+  P[8] = Q;
+  for (int k = 7; k >= 1; --k) {
+    P[static_cast<size_t>(k)] =
+        Q + (a * a * R * P[static_cast<size_t>(k + 1)]) / (R + P[static_cast<size_t>(k + 1)]);
+  }
+  double x_cur = 2.0;
+  double exact_cost = 0.0;
+  for (int k = 0; k < 8; ++k) {
+    double Pk1 = P[static_cast<size_t>(k + 1)];
+    double u_exact = -(Pk1 * a / (R + Pk1)) * x_cur;
+    CHECK_NEAR(u[static_cast<size_t>(k)], u_exact, 1e-8);
+    double x_next = a * x_cur + u_exact;
+    exact_cost += Q * x_next * x_next + R * u_exact * u_exact;
+    x_cur = x_next;
+  }
+  CHECK_NEAR(res.objective, exact_cost, 1e-9);
+}
+
+void test_attention_kmeans_mlp_and_eigen() {
+  // 1. Attention against independent hand-computed softmax(Q K^T / sqrt(2)) V
+  std::string attn_src = read_file_str("examples/attn.sel");
+  auto p_attn = compile_sel_source(attn_src, {}, target_opts("attn"));
+  auto r_attn = run_target(p_attn.targets[0]);
+  CHECK(r_attn.value_shape == (Shape{3, 2}));
+  // Row 2 of Q is [1, 1]; Q[2].K = [1, 1, 1] -> uniform weights 1/3 -> mean(V) = [17/3, 26/3]
+  CHECK_NEAR(r_attn.value[4], 17.0 / 3.0, 1e-12);
+  CHECK_NEAR(r_attn.value[5], 26.0 / 3.0, 1e-12);
+  verify_msl_and_optional_gpu(p_attn.targets[0].forward_graph, ExecutionInputs{}, 1e-5, 1e-11);
+
+  // 2. Soft k-means with multi-seed restarts
+  std::string km_src = read_file_str("examples/kmeans.sel");
+  auto p_km = compile_sel_source(km_src);
+  auto r_km = run_target(p_km.targets[0]);
+  CHECK(r_km.objective < 0.065);
+  CHECK(r_km.grad_inf_norm < 1e-9);
+
+  // 3. 2-layer ReLU MLP solving XOR (both full-batch and minibatch `batch 2`)
+  const char* xor_mb = R"(
+X = [[0, 0], [0, 1], [1, 0], [1, 1]]
+Y = [0, 1, 1, 0]
+D = data(X, Y)
+lin(n, m) ? W[m, n], b[m] = \x. W x + b
+net = lin(2, 8) >> relu >> lin(8, 2)
+fit = @ E[(x, y) ~ D] xent(net x, y)
+fit via adam(0.05, 600) batch 2
+)";
+  auto p_xor = compile_sel_source(xor_mb);
+  auto r_xor = run_target(p_xor.targets[0]);
+  // Full-dataset XOR cross-entropy well below ln(2) = 0.693 -> all 4 corners separated!
+  CHECK(r_xor.objective < 0.02);
+
+  // Verify forward classification on all 4 XOR corners using learned weights!
+  const auto& W0 = r_xor.params[0].values; // [8, 2]
+  const auto& b0 = r_xor.params[1].values; // [8]
+  const auto& W1 = r_xor.params[2].values; // [2, 8]
+  const auto& b1 = r_xor.params[3].values; // [2]
+  const double corners[4][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+  const int labels[4] = {0, 1, 1, 0};
+  for (int c = 0; c < 4; ++c) {
+    double h[8];
+    for (int i = 0; i < 8; ++i) {
+      double z = W0[i * 2 + 0] * corners[c][0] + W0[i * 2 + 1] * corners[c][1] + b0[i];
+      h[i] = std::max(0.0, z);
+    }
+    double l0 = b1[0], l1 = b1[1];
+    for (int i = 0; i < 8; ++i) {
+      l0 += W1[0 * 8 + i] * h[i];
+      l1 += W1[1 * 8 + i] * h[i];
+    }
+    int pred = (l1 > l0) ? 1 : 0;
+    CHECK(pred == labels[c]);
+  }
+
+  // 4. Symmetric Eigenproblem (both min and max eigenvectors/eigenvalues)
+  const char* eig_src = R"(
+A = [[4.0, 1.0, -0.5],
+     [1.0, 2.5, 0.8],
+     [-0.5, 0.8, 1.5]]
+v_min = @[v: [3]] (v . (A v)) st ||v||^2 = 1
+v_max = @+[v: [3]] (v . (A v)) st ||v||^2 = 1
+lam_min = _[v: [3]] (v . (A v)) st ||v||^2 = 1
+)";
+  auto p_eig = compile_sel_source(eig_src);
+  auto r_vmin = run_target(p_eig.targets[0]);
+  auto r_vmax = run_target(p_eig.targets[1]);
+  auto r_lmin = run_target(p_eig.targets[2]);
+
+  CHECK_NEAR(r_vmin.objective, r_lmin.value[0], 1e-12);
+  CHECK(r_vmax.objective > r_vmin.objective);
+  CHECK(r_vmin.grad_inf_norm < 1e-12);
+  CHECK(r_vmax.grad_inf_norm < 1e-12);
+
+  // Verify ||v||_2 = 1 and A v = lambda v directly!
+  const double Am[3][3] = {{4.0, 1.0, -0.5}, {1.0, 2.5, 0.8}, {-0.5, 0.8, 1.5}};
+  for (const auto* rv : {&r_vmin, &r_vmax}) {
+    const auto& v = rv->params[0].values;
+    double n2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    CHECK_NEAR(n2, 1.0, 1e-12);
+    for (int i = 0; i < 3; ++i) {
+      double av_i = Am[i][0] * v[0] + Am[i][1] * v[1] + Am[i][2] * v[2];
+      CHECK_NEAR(av_i, rv->objective * v[static_cast<size_t>(i)], 1e-12);
+    }
+  }
+}
+
+void test_explicit_named_refusals() {
+  // Discrete decision type
+  CHECK_THROWS(RefuseError, compile_sel_source("x = @[k: Z] (k - 3)^2"));
+  // Function-space unknown without disc
+  CHECK_THROWS(RefuseError, compile_sel_source("u = @[f: R -> R] int[t: 0..1] f(t)^2"));
+  // General equality constraint (non-sphere)
+  CHECK_THROWS(RefuseError,
+               compile_sel_source("w = @[x: [2]] (x[0]^2 + x[1]^2) st x[0] + x[1] = 1"));
+  // Non-quadratic objective given to eigen
+  CHECK_THROWS(RefuseError,
+               run_target(compile_sel_source("v = @[x: [2]] sin(x[0]) st ||x||^2 = 1").targets[0]));
+  // Unbound ?w outside selection
+  CHECK_THROWS(RefuseError, compile_sel_source("y = ?w + 1"));
+  // Missing base case in lag-2 recurrence
+  CHECK_THROWS(RefuseError,
+               compile_sel_source("y[0] = 1.0\ny[t: 0..4] = y[t - 1] + y[t - 2]"));
+  // Self-referential cycle without base case
+  CHECK_THROWS(RefuseError, compile_sel_source("a = a + 1"));
+}
+
+void test_planted_bug_falsifiability_t4() {
+  // T4.1: Perturbing VJP sign/scale (`vjp_sign_scale = -1.0`) MUST fail FD gradient check!
+  LowerOptions bad_vjp;
+  bad_vjp.vjp_sign_scale = -1.0;
+  auto p_bad_vjp = compile_sel_source(
+      "X = [[1.0, 2.0], [3.0, -1.0]]\ny = [4.0, 1.0]\nw = @ ||X ?w - y||^2 / 2", {}, bad_vjp);
+  double bad_fd_err = max_vjp_fd_error(p_bad_vjp.targets[0], {0.5, -0.3});
+  CHECK(bad_fd_err > 1.0); // Exact error is 2.0 (sign flip), proving FD referee catches sign bugs!
+
+  // T4.2: Perturbing soft-selection temperature (`softmax_temp_scale = 2.5`) MUST change attention!
+  std::string attn_src = read_file_str("examples/attn.sel");
+  auto p_good_attn = compile_sel_source(attn_src, {}, target_opts("attn"));
+  LowerOptions bad_temp;
+  bad_temp.target_name = "attn";
+  bad_temp.softmax_temp_scale = 2.5;
+  auto p_bad_attn = compile_sel_source(attn_src, {}, bad_temp);
+  auto r_good_attn = run_target(p_good_attn.targets[0], cpu_run_opts());
+  auto r_bad_attn = run_target(p_bad_attn.targets[0], cpu_run_opts());
+  double attn_diff = 0.0;
+  for (size_t i = 0; i < r_good_attn.value.size(); ++i) {
+    attn_diff = std::max(attn_diff, std::abs(r_good_attn.value[i] - r_bad_attn.value[i]));
+  }
+  CHECK(attn_diff > 0.5);
+
+  // T4.3: Corrupting recurrence carry lag (`scan_lag_corrupt = 1`) MUST fail Riccati LQR match!
+  std::string rec_src = read_file_str("examples/recurrence.sel");
+  LowerOptions bad_lag;
+  bad_lag.scan_lag_corrupt = 1;
+  auto p_bad_rec = compile_sel_source(rec_src, {}, bad_lag);
+  auto r_bad_rec = run_target(p_bad_rec.targets[0], cpu_run_opts());
+  // With broken carry, u* = 0 instead of -1.6467!
+  CHECK(std::abs(r_bad_rec.params[0].values[0] - (-1.6466912)) > 1.0);
+
+  // T4.4: Perturbing MSL emitted constants (`planted_const_bias = 0.25`) MUST alter emitted shader
+  // (and fail GPU numerical parity when GPU is accessible)!
+  auto p_ols = compile_sel_source(read_file_str("examples/ols.sel"), {}, target_opts("w_ols"));
+  auto msl_clean = compile_msl(p_ols.targets[0].val_grad_graph, CodegenOptions{Precision::DF64, 0.0});
+  auto msl_biased =
+      compile_msl(p_ols.targets[0].val_grad_graph, CodegenOptions{Precision::DF64, 0.25});
+  validate_msl_static(msl_biased);
+  bool const_diff_found = false;
+  for (size_t b = 0; b < msl_clean.root_plan.buffers.size(); ++b) {
+    if (msl_clean.root_plan.buffers[b].is_const) {
+      if (msl_clean.root_plan.buffers[b].const_values !=
+          msl_biased.root_plan.buffers[b].const_values) {
+        const_diff_found = true;
+      }
+    }
+  }
+  CHECK(const_diff_found);
+  if (metal_gpu_available()) {
+    ExecutionInputs in{{{0.5, -0.25}}, {}};
+    MetalCompiledGraph g_clean(p_ols.targets[0].val_grad_graph, msl_clean);
+    MetalCompiledGraph g_biased(p_ols.targets[0].val_grad_graph, msl_biased);
+    double loss_clean = g_clean.run(in)[0][0];
+    double loss_biased = g_biased.run(in)[0][0];
+    CHECK(std::abs(loss_clean - loss_biased) > 1e-2);
+  }
+}
+
+}  // namespace
+
+int main() {
+  std::cout << "=== sel2metal verification suite ===\n";
+  bool require_gpu = false;
+  if (const char* env_req = std::getenv("SEL2METAL_REQUIRE_GPU")) {
+    if (std::string(env_req) == "1") require_gpu = true;
+  }
+
+  if (metal_gpu_available()) {
+    std::cout << "Metal GPU: ACTIVE (" << metal_device_name()
+              << ") — running live F32 + DF64 GPU parity checks\n";
+  } else {
+    if (require_gpu) {
+      std::cerr << "FAIL: SEL2METAL_REQUIRE_GPU=1 set, but MTLCreateSystemDefaultDevice() "
+                   "returned nil\n";
+      return 1;
+    }
+    std::cout << "Metal GPU: skipped in Seatbelt sandbox (static F32/DF64 MSL validation active; "
+                 "run 'SEL2METAL_REQUIRE_GPU=1 make test' in Terminal for hardware GPU execution)\n";
+  }
+
+  try {
+    run_test("T1: frontend grammar, glue traps, ASCII & Unicode AST round-trip",
+             test_frontend_grammar_and_roundtrip);
+    run_test("T1: sibling sel corpus (90 .sel files) 100% AST round-trip",
+             test_sibling_sel_corpus_90_files);
+    run_test("Native .npy / .npz tensor archive round-trip & evaluation",
+             test_npz_roundtrip);
+    run_test("T2: analytical reverse-mode AD (VJP + ScanBwd BPTT) vs finite differences (<1e-8)",
+             test_vjp_against_finite_differences);
+    run_test("End-to-end OLS & box-constrained NNLS vs LAPACK & KKT referees",
+             test_ols_and_nnls_against_analytic_referees);
+    run_test("End-to-end recurrence BPTT control vs discrete-time Riccati referee",
+             test_lqr_recurrence_against_riccati_referee);
+    run_test("End-to-end Attention, soft k-means (seeds 0..4), ReLU MLP XOR (batch 2), and Eigen",
+             test_attention_kmeans_mlp_and_eigen);
+    run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",
+             test_explicit_named_refusals);
+    run_test("T4: planted-bug falsifiability (VJP sign, softmax temp, scan lag, MSL const bias)",
+             test_planted_bug_falsifiability_t4);
+  } catch (const std::exception& e) {
+    std::cerr << "\n[FAIL] " << e.what() << "\n";
+    return 1;
+  }
+
+  std::cout << "\nALL " << g_passed << " TEST SUITES PASSED (" << g_assertions
+            << " assertions verified).\n";
+  return 0;
+}

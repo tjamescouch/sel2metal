@@ -1,0 +1,7 @@
+build/
+out/
+*.o
+*.d
+*.air
+*.metallib
+.DS_Store

@@ -1,0 +1,682 @@
+#include "autodiff.hpp"
+#include "ast.hpp"
+#include "ir_ops.hpp"
+#include <cmath>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+
+namespace sel2metal {
+
+const char* op_kind_name(OpKind k) {
+  switch (k) {
+    case OpKind::Input: return "Input";
+    case OpKind::Param: return "Param";
+    case OpKind::Const: return "Const";
+    case OpKind::Neg: return "Neg";
+    case OpKind::Exp: return "Exp";
+    case OpKind::Log: return "Log";
+    case OpKind::Sqrt: return "Sqrt";
+    case OpKind::Sin: return "Sin";
+    case OpKind::Cos: return "Cos";
+    case OpKind::Tanh: return "Tanh";
+    case OpKind::Sigmoid: return "Sigmoid";
+    case OpKind::Softplus: return "Softplus";
+    case OpKind::Relu: return "Relu";
+    case OpKind::Abs: return "Abs";
+    case OpKind::Sign: return "Sign";
+    case OpKind::Step: return "Step";
+    case OpKind::StopGrad: return "StopGrad";
+    case OpKind::Add: return "Add";
+    case OpKind::Sub: return "Sub";
+    case OpKind::Mul: return "Mul";
+    case OpKind::Div: return "Div";
+    case OpKind::Pow: return "Pow";
+    case OpKind::MaxElem: return "MaxElem";
+    case OpKind::MinElem: return "MinElem";
+    case OpKind::CmpEq: return "CmpEq";
+    case OpKind::CmpNe: return "CmpNe";
+    case OpKind::CmpLt: return "CmpLt";
+    case OpKind::CmpLe: return "CmpLe";
+    case OpKind::Where: return "Where";
+    case OpKind::Reshape: return "Reshape";
+    case OpKind::Broadcast: return "Broadcast";
+    case OpKind::Permute: return "Permute";
+    case OpKind::Slice: return "Slice";
+    case OpKind::Concat: return "Concat";
+    case OpKind::Gather: return "Gather";
+    case OpKind::ScatterAdd: return "ScatterAdd";
+    case OpKind::OneHot: return "OneHot";
+    case OpKind::MatMul: return "MatMul";
+    case OpKind::BatchedMatMul: return "BatchedMatMul";
+    case OpKind::ReduceSum: return "ReduceSum";
+    case OpKind::ReduceMax: return "ReduceMax";
+    case OpKind::ReduceMin: return "ReduceMin";
+    case OpKind::ReduceProd: return "ReduceProd";
+    case OpKind::ReduceLse: return "ReduceLse";
+    case OpKind::Softmax: return "Softmax";
+    case OpKind::Scan: return "Scan";
+    case OpKind::ScanBwd: return "ScanBwd";
+  }
+  return "Unknown";
+}
+
+std::string format_ir(const IRGraph& g, const std::string& header) {
+  std::ostringstream os;
+  if (!header.empty()) os << "; " << header << "\n";
+  for (const auto& n : g.nodes) {
+    os << "  %" << n.id << " : " << format_shape(n.shape) << " = " << op_kind_name(n.op);
+    if (!n.name.empty()) os << " \"" << n.name << "\"";
+    if (!n.inputs.empty()) {
+      os << "(";
+      for (size_t i = 0; i < n.inputs.size(); ++i) {
+        if (i > 0) os << ", ";
+        os << "%" << n.inputs[i];
+      }
+      os << ")";
+    }
+    if (n.op == OpKind::Const && n.const_data.size() <= 4) {
+      os << " [";
+      for (size_t i = 0; i < n.const_data.size(); ++i) {
+        if (i > 0) os << ", ";
+        os << n.const_data[i];
+      }
+      os << "]";
+    }
+    if (n.op == OpKind::ReduceSum || n.op == OpKind::ReduceMax || n.op == OpKind::ReduceMin ||
+        n.op == OpKind::ReduceProd || n.op == OpKind::ReduceLse || n.op == OpKind::Softmax ||
+        n.op == OpKind::Gather || n.op == OpKind::ScatterAdd || n.op == OpKind::Concat) {
+      os << " {axis=" << n.axis << (n.keepdims ? ", keepdims=true" : "") << "}";
+    } else if (n.op == OpKind::Slice) {
+      os << " {axis=" << n.axis << ", " << n.slice_start << ".." << n.slice_end << "}";
+    } else if (n.op == OpKind::Permute) {
+      os << " {perm=[";
+      for (size_t i = 0; i < n.perm.size(); ++i) {
+        if (i > 0) os << ",";
+        os << n.perm[i];
+      }
+      os << "]}";
+    } else if (n.op == OpKind::Scan || n.op == OpKind::ScanBwd) {
+      os << " {steps=" << n.scan_steps << ", lag=" << n.scan_lag << ", dim=" << n.scan_carry_dim
+         << "}";
+    }
+    os << "\n";
+  }
+  if (!g.outputs.empty()) {
+    os << "  outputs: ";
+    for (size_t i = 0; i < g.outputs.size(); ++i) {
+      if (i > 0) os << ", ";
+      os << "%" << g.outputs[i];
+    }
+    os << "\n";
+  }
+  return os.str();
+}
+
+static ValueId expand_reduced(IRGraph& g, ValueId v, const Shape& orig_shape, int axis,
+                              bool keepdims) {
+  ValueId u = keepdims ? v : ir_reshape(g, v, shape_with_unit_axis(orig_shape, axis));
+  return ir_broadcast(g, u, orig_shape);
+}
+
+std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotangent,
+                               const std::vector<ValueId>& wrt_ids,
+                               double vjp_sign_scale) {
+  if (output_id < 0 || static_cast<size_t>(output_id) >= g.nodes.size()) {
+    throw std::runtime_error("build_vjp: invalid output_id");
+  }
+  if (g.node(output_id).shape != g.node(seed_cotangent).shape) {
+    throw std::runtime_error("build_vjp: seed_cotangent shape mismatch");
+  }
+
+  const int num_primal = output_id + 1;
+  std::vector<std::optional<ValueId>> adj(static_cast<size_t>(num_primal));
+
+  ValueId seed = seed_cotangent;
+  if (vjp_sign_scale != 1.0) {
+    ValueId sc = ir_full(g, g.node(seed).shape, vjp_sign_scale);
+    seed = ir_binary(g, OpKind::Mul, seed, sc);
+  }
+  adj[static_cast<size_t>(output_id)] = seed;
+
+  auto acc = [&](ValueId target, ValueId delta) {
+    if (target < 0 || target >= num_primal) return;
+    auto& slot = adj[static_cast<size_t>(target)];
+    if (!slot.has_value()) {
+      slot = delta;
+    } else {
+      slot = ir_binary(g, OpKind::Add, *slot, delta);
+    }
+  };
+
+  for (int id = output_id; id >= 0; --id) {
+    if (!adj[static_cast<size_t>(id)].has_value()) continue;
+    ValueId dy = *adj[static_cast<size_t>(id)];
+    // Copy primal node by value because emitting backward ops appends to g.nodes!
+    IRNode n = g.node(id);
+
+    switch (n.op) {
+      case OpKind::Input:
+      case OpKind::Param:
+      case OpKind::Const:
+      case OpKind::StopGrad:
+      case OpKind::OneHot:
+      case OpKind::CmpEq:
+      case OpKind::CmpNe:
+      case OpKind::CmpLt:
+      case OpKind::CmpLe:
+      case OpKind::Sign:
+      case OpKind::Step:
+        break;
+
+      case OpKind::Neg:
+        acc(n.inputs[0], ir_unary(g, OpKind::Neg, dy));
+        break;
+
+      case OpKind::Exp:
+        acc(n.inputs[0], ir_binary(g, OpKind::Mul, dy, id));
+        break;
+
+      case OpKind::Log:
+        acc(n.inputs[0], ir_binary(g, OpKind::Div, dy, n.inputs[0]));
+        break;
+
+      case OpKind::Sqrt: {
+        ValueId zero = ir_zeros(g, n.shape);
+        ValueId two = ir_full(g, n.shape, 2.0);
+        ValueId pos = ir_binary(g, OpKind::CmpLt, zero, id);
+        ValueId safe_y = ir_where(g, pos, id, ir_ones(g, n.shape));
+        ValueId raw = ir_binary(g, OpKind::Div, dy, ir_binary(g, OpKind::Mul, two, safe_y));
+        acc(n.inputs[0], ir_where(g, pos, raw, zero));
+        break;
+      }
+
+      case OpKind::Sin:
+        acc(n.inputs[0], ir_binary(g, OpKind::Mul, dy, ir_unary(g, OpKind::Cos, n.inputs[0])));
+        break;
+
+      case OpKind::Cos:
+        acc(n.inputs[0], ir_unary(g, OpKind::Neg,
+                                  ir_binary(g, OpKind::Mul, dy,
+                                            ir_unary(g, OpKind::Sin, n.inputs[0]))));
+        break;
+
+      case OpKind::Tanh: {
+        ValueId one = ir_ones(g, n.shape);
+        ValueId y2 = ir_binary(g, OpKind::Mul, id, id);
+        acc(n.inputs[0], ir_binary(g, OpKind::Mul, dy, ir_binary(g, OpKind::Sub, one, y2)));
+        break;
+      }
+
+      case OpKind::Sigmoid: {
+        ValueId one = ir_ones(g, n.shape);
+        ValueId one_m_y = ir_binary(g, OpKind::Sub, one, id);
+        acc(n.inputs[0], ir_binary(g, OpKind::Mul, dy, ir_binary(g, OpKind::Mul, id, one_m_y)));
+        break;
+      }
+
+      case OpKind::Softplus: {
+        ValueId sig = ir_unary(g, OpKind::Sigmoid, n.inputs[0]);
+        acc(n.inputs[0], ir_binary(g, OpKind::Mul, dy, sig));
+        break;
+      }
+
+      case OpKind::Relu: {
+        ValueId st = ir_unary(g, OpKind::Step, n.inputs[0]);
+        acc(n.inputs[0], ir_binary(g, OpKind::Mul, dy, st));
+        break;
+      }
+
+      case OpKind::Abs: {
+        ValueId sg = ir_unary(g, OpKind::Sign, n.inputs[0]);
+        acc(n.inputs[0], ir_binary(g, OpKind::Mul, dy, sg));
+        break;
+      }
+
+      case OpKind::Add:
+        acc(n.inputs[0], dy);
+        acc(n.inputs[1], dy);
+        break;
+
+      case OpKind::Sub:
+        acc(n.inputs[0], dy);
+        acc(n.inputs[1], ir_unary(g, OpKind::Neg, dy));
+        break;
+
+      case OpKind::Mul:
+        acc(n.inputs[0], ir_binary(g, OpKind::Mul, dy, n.inputs[1]));
+        acc(n.inputs[1], ir_binary(g, OpKind::Mul, dy, n.inputs[0]));
+        break;
+
+      case OpKind::Div: {
+        ValueId a = n.inputs[0];
+        ValueId b = n.inputs[1];
+        acc(a, ir_binary(g, OpKind::Div, dy, b));
+        ValueId b2 = ir_binary(g, OpKind::Mul, b, b);
+        ValueId num = ir_binary(g, OpKind::Mul, dy, a);
+        acc(b, ir_unary(g, OpKind::Neg, ir_binary(g, OpKind::Div, num, b2)));
+        break;
+      }
+
+      case OpKind::Pow: {
+        ValueId a = n.inputs[0];
+        ValueId b = n.inputs[1];
+        // Check if exponent `b` is a uniform constant (e.g. x^2)
+        const IRNode& bn = g.node(b);
+        bool uniform_const_exp = false;
+        double p_val = 0.0;
+        if (bn.op == OpKind::Const && !bn.const_data.empty()) {
+          p_val = bn.const_data[0];
+          uniform_const_exp = true;
+          for (double v : bn.const_data) {
+            if (v != p_val) {
+              uniform_const_exp = false;
+              break;
+            }
+          }
+        } else if (bn.op == OpKind::Broadcast) {
+          const IRNode& inner = g.node(bn.inputs[0]);
+          if (inner.op == OpKind::Const && inner.const_data.size() == 1) {
+            p_val = inner.const_data[0];
+            uniform_const_exp = true;
+          } else if (inner.op == OpKind::Reshape) {
+            const IRNode& inner2 = g.node(inner.inputs[0]);
+            if (inner2.op == OpKind::Const && inner2.const_data.size() == 1) {
+              p_val = inner2.const_data[0];
+              uniform_const_exp = true;
+            }
+          }
+        }
+
+        if (uniform_const_exp) {
+          if (p_val == 0.0) {
+            // da = 0
+          } else if (p_val == 1.0) {
+            acc(a, dy);
+          } else if (p_val == 2.0) {
+            ValueId two = ir_full(g, n.shape, 2.0);
+            acc(a, ir_binary(g, OpKind::Mul, dy, ir_binary(g, OpKind::Mul, two, a)));
+          } else {
+            ValueId pc = ir_full(g, n.shape, p_val);
+            ValueId pm1 = ir_full(g, n.shape, p_val - 1.0);
+            ValueId ap = ir_binary(g, OpKind::Pow, a, pm1);
+            acc(a, ir_binary(g, OpKind::Mul, dy, ir_binary(g, OpKind::Mul, pc, ap)));
+          }
+        } else {
+          ValueId one = ir_ones(g, n.shape);
+          ValueId bm1 = ir_binary(g, OpKind::Sub, b, one);
+          ValueId ap = ir_binary(g, OpKind::Pow, a, bm1);
+          acc(a, ir_binary(g, OpKind::Mul, dy, ir_binary(g, OpKind::Mul, b, ap)));
+
+          ValueId zero = ir_zeros(g, n.shape);
+          ValueId pos = ir_binary(g, OpKind::CmpLt, zero, a);
+          ValueId safe_a = ir_where(g, pos, a, one);
+          ValueId lna = ir_unary(g, OpKind::Log, safe_a);
+          acc(b, ir_binary(g, OpKind::Mul, dy, ir_binary(g, OpKind::Mul, id, lna)));
+        }
+        break;
+      }
+
+      case OpKind::MaxElem: {
+        ValueId a = n.inputs[0];
+        ValueId b = n.inputs[1];
+        ValueId gt = ir_binary(g, OpKind::CmpLt, b, a);
+        ValueId eq = ir_binary(g, OpKind::CmpEq, a, b);
+        ValueId half = ir_full(g, n.shape, 0.5);
+        ValueId one = ir_ones(g, n.shape);
+        ValueId wa = ir_binary(g, OpKind::Add, gt, ir_binary(g, OpKind::Mul, half, eq));
+        ValueId wb = ir_binary(g, OpKind::Sub, one, wa);
+        acc(a, ir_binary(g, OpKind::Mul, dy, wa));
+        acc(b, ir_binary(g, OpKind::Mul, dy, wb));
+        break;
+      }
+
+      case OpKind::MinElem: {
+        ValueId a = n.inputs[0];
+        ValueId b = n.inputs[1];
+        ValueId lt = ir_binary(g, OpKind::CmpLt, a, b);
+        ValueId eq = ir_binary(g, OpKind::CmpEq, a, b);
+        ValueId half = ir_full(g, n.shape, 0.5);
+        ValueId one = ir_ones(g, n.shape);
+        ValueId wa = ir_binary(g, OpKind::Add, lt, ir_binary(g, OpKind::Mul, half, eq));
+        ValueId wb = ir_binary(g, OpKind::Sub, one, wa);
+        acc(a, ir_binary(g, OpKind::Mul, dy, wa));
+        acc(b, ir_binary(g, OpKind::Mul, dy, wb));
+        break;
+      }
+
+      case OpKind::Where: {
+        ValueId zero = ir_zeros(g, n.shape);
+        acc(n.inputs[1], ir_where(g, n.inputs[0], dy, zero));
+        acc(n.inputs[2], ir_where(g, n.inputs[0], zero, dy));
+        break;
+      }
+
+      case OpKind::Reshape:
+        acc(n.inputs[0], ir_reshape(g, dy, g.node(n.inputs[0]).shape));
+        break;
+
+      case OpKind::Broadcast: {
+        const Shape& sx = g.node(n.inputs[0]).shape;
+        ValueId cur = dy;
+        for (size_t d = 0; d < sx.size(); ++d) {
+          if (sx[d] == 1 && n.shape[d] > 1) {
+            cur = ir_reduce(g, OpKind::ReduceSum, cur, static_cast<int>(d), /*keepdims=*/true);
+          }
+        }
+        acc(n.inputs[0], cur);
+        break;
+      }
+
+      case OpKind::Permute: {
+        std::vector<int> inv(n.perm.size());
+        for (size_t i = 0; i < n.perm.size(); ++i) {
+          inv[static_cast<size_t>(n.perm[i])] = static_cast<int>(i);
+        }
+        acc(n.inputs[0], ir_permute(g, dy, inv));
+        break;
+      }
+
+      case OpKind::Slice: {
+        const Shape& sx = g.node(n.inputs[0]).shape;
+        int64_t total = sx[static_cast<size_t>(n.axis)];
+        std::vector<ValueId> parts;
+        if (n.slice_start > 0) {
+          Shape s_pre = sx;
+          s_pre[static_cast<size_t>(n.axis)] = n.slice_start;
+          parts.push_back(ir_zeros(g, s_pre));
+        }
+        parts.push_back(dy);
+        if (n.slice_end < total) {
+          Shape s_post = sx;
+          s_post[static_cast<size_t>(n.axis)] = total - n.slice_end;
+          parts.push_back(ir_zeros(g, s_post));
+        }
+        acc(n.inputs[0], ir_concat(g, parts, n.axis));
+        break;
+      }
+
+      case OpKind::Concat: {
+        int64_t off = 0;
+        for (ValueId inp : n.inputs) {
+          int64_t len = g.node(inp).shape[static_cast<size_t>(n.axis)];
+          acc(inp, ir_slice(g, dy, n.axis, off, off + len));
+          off += len;
+        }
+        break;
+      }
+
+      case OpKind::Gather: {
+        ValueId table = n.inputs[0];
+        ValueId indices = n.inputs[1];
+        ValueId zero_tbl = ir_zeros(g, g.node(table).shape);
+        acc(table, ir_scatter_add(g, zero_tbl, indices, dy, n.axis));
+        break;
+      }
+
+      case OpKind::ScatterAdd: {
+        acc(n.inputs[0], dy);
+        acc(n.inputs[2], ir_gather(g, dy, n.inputs[1], n.axis));
+        break;
+      }
+
+      case OpKind::MatMul: {
+        ValueId a = n.inputs[0];
+        ValueId b = n.inputs[1];
+        acc(a, ir_matmul(g, dy, ir_permute(g, b, {1, 0})));
+        acc(b, ir_matmul(g, ir_permute(g, a, {1, 0}), dy));
+        break;
+      }
+
+      case OpKind::BatchedMatMul: {
+        ValueId a = n.inputs[0];
+        ValueId b = n.inputs[1];
+        acc(a, ir_bmm(g, dy, ir_permute(g, b, {0, 2, 1})));
+        acc(b, ir_bmm(g, ir_permute(g, a, {0, 2, 1}), dy));
+        break;
+      }
+
+      case OpKind::ReduceSum: {
+        const Shape& sx = g.node(n.inputs[0]).shape;
+        acc(n.inputs[0], expand_reduced(g, dy, sx, n.axis, n.keepdims));
+        break;
+      }
+
+      case OpKind::ReduceMax:
+      case OpKind::ReduceMin: {
+        ValueId x = n.inputs[0];
+        const Shape& sx = g.node(x).shape;
+        ValueId y_exp = expand_reduced(g, id, sx, n.axis, n.keepdims);
+        ValueId dy_exp = expand_reduced(g, dy, sx, n.axis, n.keepdims);
+        ValueId mask = ir_binary(g, OpKind::CmpEq, x, y_exp);
+        ValueId cnt = ir_broadcast(g, ir_reduce(g, OpKind::ReduceSum, mask, n.axis, true), sx);
+        ValueId dx = ir_binary(g, OpKind::Div, ir_binary(g, OpKind::Mul, dy_exp, mask), cnt);
+        acc(x, dx);
+        break;
+      }
+
+      case OpKind::ReduceProd: {
+        ValueId x = n.inputs[0];
+        const Shape& sx = g.node(x).shape;
+        ValueId zero = ir_zeros(g, sx);
+        ValueId one = ir_ones(g, sx);
+        ValueId zmask = ir_binary(g, OpKind::CmpEq, x, zero);
+        ValueId nz_cnt = ir_broadcast(g, ir_reduce(g, OpKind::ReduceSum, zmask, n.axis, true), sx);
+        ValueId safe_x = ir_where(g, zmask, one, x);
+        ValueId prod_nz =
+            ir_broadcast(g, ir_reduce(g, OpKind::ReduceProd, safe_x, n.axis, true), sx);
+        ValueId grad_no_z = ir_binary(g, OpKind::Div, prod_nz, safe_x);
+        ValueId grad_one_z = ir_where(g, zmask, prod_nz, zero);
+        ValueId is_no_z = ir_binary(g, OpKind::CmpEq, nz_cnt, zero);
+        ValueId is_one_z = ir_binary(g, OpKind::CmpEq, nz_cnt, one);
+        ValueId g_val = ir_where(g, is_no_z, grad_no_z, ir_where(g, is_one_z, grad_one_z, zero));
+        ValueId dy_exp = expand_reduced(g, dy, sx, n.axis, n.keepdims);
+        acc(x, ir_binary(g, OpKind::Mul, dy_exp, g_val));
+        break;
+      }
+
+      case OpKind::ReduceLse: {
+        ValueId x = n.inputs[0];
+        const Shape& sx = g.node(x).shape;
+        ValueId dy_exp = expand_reduced(g, dy, sx, n.axis, n.keepdims);
+        ValueId sm = ir_softmax(g, x, n.axis);
+        acc(x, ir_binary(g, OpKind::Mul, dy_exp, sm));
+        break;
+      }
+
+      case OpKind::Softmax: {
+        ValueId x = n.inputs[0];
+        const Shape& sx = g.node(x).shape;
+        ValueId ydy = ir_binary(g, OpKind::Mul, id, dy);
+        ValueId sum_ydy = ir_broadcast(g, ir_reduce(g, OpKind::ReduceSum, ydy, n.axis, true), sx);
+        ValueId dx = ir_binary(g, OpKind::Mul, id, ir_binary(g, OpKind::Sub, dy, sum_ydy));
+        acc(x, dx);
+        break;
+      }
+
+      case OpKind::Scan: {
+        // Differentiate forward Scan(init_window, seq_0..M-1, cap_0..C-1) -> ys [S, D]
+        const auto& fwd_sub = *n.scan_sub;
+        auto bwd_sub = std::make_shared<ScanSubgraph>();
+        bwd_sub->graph = std::make_shared<IRGraph>(*fwd_sub.graph);
+        bwd_sub->carry_in = fwd_sub.carry_in;
+        bwd_sub->seq_in = fwd_sub.seq_in;
+        bwd_sub->cap_in = fwd_sub.cap_in;
+        bwd_sub->step_out = fwd_sub.step_out;
+
+        IRNode dy_node;
+        dy_node.op = OpKind::Input;
+        dy_node.name = "__scan_dy_in";
+        dy_node.shape = {n.scan_carry_dim};
+        bwd_sub->dy_in = bwd_sub->graph->add_node(std::move(dy_node));
+
+        std::vector<ValueId> wrt;
+        wrt.push_back(bwd_sub->carry_in);
+        for (ValueId sid : bwd_sub->seq_in) wrt.push_back(sid);
+        for (ValueId cid : bwd_sub->cap_in) wrt.push_back(cid);
+
+        std::vector<ValueId> bwd_grads =
+            build_vjp(*bwd_sub->graph, bwd_sub->step_out, bwd_sub->dy_in, wrt, 1.0);
+        bwd_sub->d_carry_out = bwd_grads[0];
+        size_t idx = 1;
+        for (size_t m = 0; m < bwd_sub->seq_in.size(); ++m) {
+          bwd_sub->d_seq_out.push_back(bwd_grads[idx++]);
+        }
+        for (size_t c = 0; c < bwd_sub->cap_in.size(); ++c) {
+          bwd_sub->d_cap_out.push_back(bwd_grads[idx++]);
+        }
+        bwd_sub->graph->outputs = bwd_grads;
+
+        // Compute packed output size: flat(d_init_window) + sum_m flat(d_seq_m) + sum_c flat(d_cap_c)
+        int64_t total_elems = shape_numel(g.node(n.inputs[0]).shape);
+        for (int m = 0; m < n.scan_num_seqs; ++m) {
+          total_elems += shape_numel(g.node(n.inputs[static_cast<size_t>(1 + m)]).shape);
+        }
+        for (int c = 0; c < n.scan_num_caps; ++c) {
+          total_elems +=
+              shape_numel(g.node(n.inputs[static_cast<size_t>(1 + n.scan_num_seqs + c)]).shape);
+        }
+
+        // Inputs to ScanBwd: [init_window, ys, d_ys, seq_0..M-1, cap_0..C-1]
+        IRNode bwd_node;
+        bwd_node.op = OpKind::ScanBwd;
+        bwd_node.shape = {total_elems};
+        bwd_node.inputs.push_back(n.inputs[0]); // init_window
+        bwd_node.inputs.push_back(id);          // ys
+        bwd_node.inputs.push_back(dy);          // d_ys
+        for (size_t k = 1; k < n.inputs.size(); ++k) {
+          bwd_node.inputs.push_back(n.inputs[k]);
+        }
+        bwd_node.scan_steps = n.scan_steps;
+        bwd_node.scan_lag = n.scan_lag;
+        bwd_node.scan_carry_dim = n.scan_carry_dim;
+        bwd_node.scan_num_seqs = n.scan_num_seqs;
+        bwd_node.scan_num_caps = n.scan_num_caps;
+        bwd_node.scan_sub = bwd_sub;
+        ValueId packed = g.add_node(std::move(bwd_node));
+
+        int64_t offset = 0;
+        for (size_t k = 0; k < n.inputs.size(); ++k) {
+          const Shape& sk = g.node(n.inputs[k]).shape;
+          int64_t len = shape_numel(sk);
+          ValueId sl = ir_slice(g, packed, 0, offset, offset + len);
+          acc(n.inputs[k], ir_reshape(g, sl, sk));
+          offset += len;
+        }
+        break;
+      }
+
+      case OpKind::ScanBwd:
+        throw std::runtime_error("Second-order differentiation through ScanBwd is not supported");
+    }
+  }
+
+  std::vector<ValueId> results;
+  results.reserve(wrt_ids.size());
+  for (ValueId w : wrt_ids) {
+    if (w >= 0 && w < num_primal && adj[static_cast<size_t>(w)].has_value()) {
+      results.push_back(*adj[static_cast<size_t>(w)]);
+    } else {
+      results.push_back(ir_zeros(g, g.node(w).shape));
+    }
+  }
+  return results;
+}
+
+void prune_dead_nodes(IRGraph& g, std::vector<ValueId*> tracked_ids) {
+  const size_t n_nodes = g.nodes.size();
+  std::vector<bool> live(n_nodes, false);
+  std::vector<ValueId> stack;
+
+  auto mark = [&](ValueId id) {
+    if (id >= 0 && static_cast<size_t>(id) < n_nodes && !live[static_cast<size_t>(id)]) {
+      live[static_cast<size_t>(id)] = true;
+      stack.push_back(id);
+    }
+  };
+
+  for (const auto& p : g.params) mark(p.value_id);
+  for (const auto& inp : g.inputs) mark(inp.value_id);
+  for (ValueId oid : g.outputs) mark(oid);
+  for (ValueId* tp : tracked_ids) {
+    if (tp && *tp >= 0) mark(*tp);
+  }
+
+  while (!stack.empty()) {
+    ValueId cur = stack.back();
+    stack.pop_back();
+    for (ValueId in_id : g.node(cur).inputs) {
+      mark(in_id);
+    }
+  }
+
+  std::vector<ValueId> remap(n_nodes, -1);
+  std::vector<IRNode> compact;
+  compact.reserve(n_nodes);
+
+  for (size_t i = 0; i < n_nodes; ++i) {
+    if (!live[i]) continue;
+    ValueId new_id = static_cast<ValueId>(compact.size());
+    remap[i] = new_id;
+    IRNode node = std::move(g.nodes[i]);
+    node.id = new_id;
+    for (ValueId& in_id : node.inputs) {
+      in_id = remap[static_cast<size_t>(in_id)];
+    }
+    if ((node.op == OpKind::Scan || node.op == OpKind::ScanBwd) && node.scan_sub &&
+        node.scan_sub->graph) {
+      auto sub_copy = std::make_shared<ScanSubgraph>(*node.scan_sub);
+      sub_copy->graph = std::make_shared<IRGraph>(*node.scan_sub->graph);
+      std::vector<ValueId*> sub_refs = {&sub_copy->carry_in, &sub_copy->step_out,
+                                        &sub_copy->dy_in, &sub_copy->d_carry_out};
+      for (ValueId& v : sub_copy->seq_in) sub_refs.push_back(&v);
+      for (ValueId& v : sub_copy->cap_in) sub_refs.push_back(&v);
+      for (ValueId& v : sub_copy->d_seq_out) sub_refs.push_back(&v);
+      for (ValueId& v : sub_copy->d_cap_out) sub_refs.push_back(&v);
+      prune_dead_nodes(*sub_copy->graph, std::move(sub_refs));
+      node.scan_sub = std::move(sub_copy);
+    }
+    compact.push_back(std::move(node));
+  }
+
+  g.nodes = std::move(compact);
+  for (auto& p : g.params) p.value_id = remap[static_cast<size_t>(p.value_id)];
+  for (auto& inp : g.inputs) inp.value_id = remap[static_cast<size_t>(inp.value_id)];
+  for (ValueId& oid : g.outputs) oid = remap[static_cast<size_t>(oid)];
+  for (ValueId* tp : tracked_ids) {
+    if (tp && *tp >= 0) *tp = remap[static_cast<size_t>(*tp)];
+  }
+}
+
+void populate_selection_val_grad(CompiledTarget& target, double vjp_sign_scale) {
+  prune_dead_nodes(target.forward_graph, {&target.primary_output});
+
+  target.val_grad_graph = target.forward_graph;
+  IRGraph& g = target.val_grad_graph;
+  target.raw_obj_output = target.primary_output;
+  target.loss_output =
+      target.maximize ? ir_unary(g, OpKind::Neg, target.raw_obj_output) : target.raw_obj_output;
+
+  if (!g.node(target.loss_output).shape.empty()) {
+    throw RefuseError("selection objective '" + target.name + "' has non-scalar shape " +
+                      format_shape(g.node(target.loss_output).shape));
+  }
+
+  std::vector<ValueId> wrt;
+  wrt.reserve(g.params.size());
+  for (const auto& p : g.params) wrt.push_back(p.value_id);
+
+  ValueId seed = g.add_scalar(1.0);
+  target.grad_outputs = build_vjp(g, target.loss_output, seed, wrt, vjp_sign_scale);
+
+  g.outputs.clear();
+  g.outputs.push_back(target.loss_output);
+  g.outputs.push_back(target.raw_obj_output);
+  for (ValueId gid : target.grad_outputs) g.outputs.push_back(gid);
+
+  std::vector<ValueId*> refs = {&target.loss_output, &target.raw_obj_output};
+  for (ValueId& gid : target.grad_outputs) refs.push_back(&gid);
+  prune_dead_nodes(g, std::move(refs));
+}
+
+}  // namespace sel2metal

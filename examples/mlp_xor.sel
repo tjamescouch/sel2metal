@@ -1,0 +1,9 @@
+-- 2-layer ReLU MLP solving XOR via module composition (>>) and Adam
+X = [[0, 0], [0, 1], [1, 0], [1, 1]]
+Y = [0, 1, 1, 0]
+D = data(X, Y)
+
+lin(n, m) ? W[m, n], b[m] = \x. W x + b
+net = lin(2, 8) >> relu >> lin(8, 2)
+fit = @ E[(x, y) ~ D] xent(net x, y)
+fit via adam(0.05, 500)

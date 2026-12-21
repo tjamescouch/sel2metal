@@ -1,0 +1,275 @@
+#include "npz.hpp"
+
+#include <zlib.h>
+#include <cstring>
+#include <fstream>
+#include <stdexcept>
+
+namespace sel2metal {
+namespace {
+
+uint16_t read_u16_le(const uint8_t* p) {
+  return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+uint32_t read_u32_le(const uint8_t* p) {
+  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+         (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+void push_u16_le(std::vector<uint8_t>& b, uint16_t v) {
+  b.push_back(static_cast<uint8_t>(v & 0xFF));
+  b.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+}
+
+void push_u32_le(std::vector<uint8_t>& b, uint32_t v) {
+  for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+}
+
+std::vector<uint8_t> serialize_npy_f64(const TensorData& t) {
+  std::string shape_str = "(";
+  for (size_t i = 0; i < t.shape.size(); ++i) {
+    if (i > 0) shape_str += ", ";
+    shape_str += std::to_string(t.shape[i]);
+    if (t.shape.size() == 1) shape_str += ",";
+  }
+  shape_str += ")";
+  std::string hdr = "{'descr': '<f8', 'fortran_order': False, 'shape': " + shape_str + ", }";
+  size_t total_hdr = 10 + hdr.size() + 1;
+  size_t pad = (64 - (total_hdr % 64)) % 64;
+  hdr.append(pad, ' ');
+  hdr.push_back('\n');
+
+  std::vector<uint8_t> out = {0x93, 'N', 'U', 'M', 'P', 'Y', 1, 0};
+  push_u16_le(out, static_cast<uint16_t>(hdr.size()));
+  out.insert(out.end(), hdr.begin(), hdr.end());
+  const uint8_t* raw = reinterpret_cast<const uint8_t*>(t.values.data());
+  out.insert(out.end(), raw, raw + t.values.size() * sizeof(double));
+  return out;
+}
+
+}  // namespace
+
+TensorData parse_npy_bytes(const uint8_t* data, size_t size, const std::string& label) {
+  if (size < 10 || data[0] != 0x93 || std::memcmp(data + 1, "NUMPY", 5) != 0) {
+    throw std::runtime_error(label + ": invalid .npy magic header");
+  }
+  uint8_t major = data[6];
+  size_t hdr_offset = (major == 1) ? 10 : 12;
+  if (size < hdr_offset) throw std::runtime_error(label + ": truncated .npy header");
+  size_t hdr_len = (major == 1) ? read_u16_le(data + 8) : read_u32_le(data + 8);
+  if (hdr_offset + hdr_len > size) throw std::runtime_error(label + ": corrupt .npy header length");
+  std::string hdr(reinterpret_cast<const char*>(data + hdr_offset), hdr_len);
+
+  if (hdr.find("'fortran_order': True") != std::string::npos) {
+    throw std::runtime_error(label + ": Fortran-order .npy arrays are not supported; use C-order");
+  }
+
+  auto dpos = hdr.find("'descr'");
+  if (dpos == std::string::npos) throw std::runtime_error(label + ": missing 'descr' in .npy");
+  auto q1 = hdr.find('\'', dpos + 7);
+  auto q2 = (q1 == std::string::npos) ? std::string::npos : hdr.find('\'', q1 + 1);
+  if (q2 == std::string::npos) throw std::runtime_error(label + ": malformed 'descr'");
+  std::string descr = hdr.substr(q1 + 1, q2 - q1 - 1);
+
+  auto spos = hdr.find("'shape'");
+  auto p1 = (spos == std::string::npos) ? std::string::npos : hdr.find('(', spos);
+  auto p2 = (p1 == std::string::npos) ? std::string::npos : hdr.find(')', p1);
+  if (p2 == std::string::npos) throw std::runtime_error(label + ": malformed 'shape' in .npy");
+  std::string sh_body = hdr.substr(p1 + 1, p2 - p1 - 1);
+
+  TensorData out;
+  size_t cur = 0;
+  while (cur < sh_body.size()) {
+    while (cur < sh_body.size() && (sh_body[cur] == ' ' || sh_body[cur] == ',')) ++cur;
+    if (cur >= sh_body.size()) break;
+    size_t end = cur;
+    while (end < sh_body.size() && sh_body[end] >= '0' && sh_body[end] <= '9') ++end;
+    if (end == cur) throw std::runtime_error(label + ": non-integer dimension in .npy shape");
+    out.shape.push_back(std::stoll(sh_body.substr(cur, end - cur)));
+    cur = end;
+  }
+
+  size_t count = out.numel();
+  const uint8_t* payload = data + hdr_offset + hdr_len;
+  size_t avail = size - (hdr_offset + hdr_len);
+  out.values.resize(count);
+
+  if (descr == "<f8" || descr == "=f8") {
+    if (avail < count * 8) throw std::runtime_error(label + ": truncated <f8 payload");
+    std::memcpy(out.values.data(), payload, count * 8);
+  } else if (descr == "<f4" || descr == "=f4") {
+    if (avail < count * 4) throw std::runtime_error(label + ": truncated <f4 payload");
+    const float* fp = reinterpret_cast<const float*>(payload);
+    for (size_t i = 0; i < count; ++i) out.values[i] = static_cast<double>(fp[i]);
+  } else if (descr == "<i8" || descr == "=i8") {
+    if (avail < count * 8) throw std::runtime_error(label + ": truncated <i8 payload");
+    const int64_t* ip = reinterpret_cast<const int64_t*>(payload);
+    for (size_t i = 0; i < count; ++i) out.values[i] = static_cast<double>(ip[i]);
+  } else if (descr == "<i4" || descr == "=i4") {
+    if (avail < count * 4) throw std::runtime_error(label + ": truncated <i4 payload");
+    const int32_t* ip = reinterpret_cast<const int32_t*>(payload);
+    for (size_t i = 0; i < count; ++i) out.values[i] = static_cast<double>(ip[i]);
+  } else if (descr == "<u2" || descr == "=u2") {
+    if (avail < count * 2) throw std::runtime_error(label + ": truncated <u2 payload");
+    const uint16_t* up = reinterpret_cast<const uint16_t*>(payload);
+    for (size_t i = 0; i < count; ++i) out.values[i] = static_cast<double>(up[i]);
+  } else if (descr == "|u1" || descr == "|b1" || descr == "<u1") {
+    if (avail < count) throw std::runtime_error(label + ": truncated |u1 payload");
+    for (size_t i = 0; i < count; ++i) out.values[i] = static_cast<double>(payload[i]);
+  } else {
+    throw std::runtime_error(label + ": unsupported .npy dtype '" + descr + "'");
+  }
+  return out;
+}
+
+DataMap load_data_file(const std::string& path) {
+  std::ifstream ifs(path, std::ios::binary);
+  if (!ifs) throw std::runtime_error("cannot open data file: " + path);
+  std::vector<uint8_t> buf((std::istreambuf_iterator<char>(ifs)),
+                           std::istreambuf_iterator<char>());
+  if (buf.size() >= 6 && buf[0] == 0x93 && std::memcmp(buf.data() + 1, "NUMPY", 5) == 0) {
+    DataMap m;
+    m["data"] = parse_npy_bytes(buf.data(), buf.size(), path);
+    return m;
+  }
+
+  // Parse ZIP central directory at end of .npz archive (handles both stored and deflated entries)
+  if (buf.size() < 22) throw std::runtime_error(path + ": file too small to be .npz or .npy");
+  long eocd = -1;
+  for (long i = static_cast<long>(buf.size()) - 22;
+       i >= std::max<long>(0, static_cast<long>(buf.size()) - 65557); --i) {
+    if (read_u32_le(buf.data() + i) == 0x06054b50U) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw std::runtime_error(path + ": not a valid .npz ZIP archive");
+  uint16_t num_entries = read_u16_le(buf.data() + eocd + 10);
+  uint32_t cd_offset = read_u32_le(buf.data() + eocd + 16);
+
+  DataMap out;
+  size_t pos = cd_offset;
+  for (uint16_t e = 0; e < num_entries; ++e) {
+    if (pos + 46 > buf.size() || read_u32_le(buf.data() + pos) != 0x02014b50U) {
+      throw std::runtime_error(path + ": corrupt ZIP central directory");
+    }
+    uint16_t method = read_u16_le(buf.data() + pos + 10);
+    uint32_t comp_size = read_u32_le(buf.data() + pos + 20);
+    uint32_t uncomp_size = read_u32_le(buf.data() + pos + 24);
+    uint16_t name_len = read_u16_le(buf.data() + pos + 28);
+    uint16_t extra_len = read_u16_le(buf.data() + pos + 30);
+    uint16_t comment_len = read_u16_le(buf.data() + pos + 32);
+    uint32_t lfh_offset = read_u32_le(buf.data() + pos + 42);
+    std::string entry_name(reinterpret_cast<const char*>(buf.data() + pos + 46), name_len);
+    pos += 46 + name_len + extra_len + comment_len;
+
+    if (lfh_offset + 30 > buf.size() || read_u32_le(buf.data() + lfh_offset) != 0x04034b50U) {
+      throw std::runtime_error(path + ": corrupt ZIP local file header");
+    }
+    uint16_t l_name = read_u16_le(buf.data() + lfh_offset + 26);
+    uint16_t l_extra = read_u16_le(buf.data() + lfh_offset + 28);
+    size_t data_off = lfh_offset + 30 + l_name + l_extra;
+    if (data_off + comp_size > buf.size()) {
+      throw std::runtime_error(path + ": truncated ZIP entry " + entry_name);
+    }
+
+    std::string key = entry_name;
+    if (key.size() > 4 && key.substr(key.size() - 4) == ".npy") {
+      key.resize(key.size() - 4);
+    }
+
+    if (method == 0) {
+      out[key] = parse_npy_bytes(buf.data() + data_off, uncomp_size, path + ":" + entry_name);
+    } else if (method == 8) {
+      std::vector<uint8_t> raw(uncomp_size);
+      z_stream zs{};
+      zs.next_in = const_cast<Bytef*>(buf.data() + data_off);
+      zs.avail_in = comp_size;
+      zs.next_out = raw.data();
+      zs.avail_out = uncomp_size;
+      if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+        throw std::runtime_error(path + ": zlib inflateInit2 failed");
+      }
+      int ret = inflate(&zs, Z_FINISH);
+      inflateEnd(&zs);
+      if (ret != Z_STREAM_END) {
+        throw std::runtime_error(path + ": zlib inflate failed on " + entry_name);
+      }
+      out[key] = parse_npy_bytes(raw.data(), raw.size(), path + ":" + entry_name);
+    } else {
+      throw std::runtime_error(path + ": unsupported ZIP compression method on " + entry_name);
+    }
+  }
+  return out;
+}
+
+void write_npz_uncompressed(const std::string& path, const DataMap& tensors) {
+  std::vector<uint8_t> archive;
+  struct CdRec {
+    std::string name;
+    uint32_t crc;
+    uint32_t size;
+    uint32_t offset;
+  };
+  std::vector<CdRec> cds;
+
+  for (const auto& [k, t] : tensors) {
+    std::string fname = k + ".npy";
+    std::vector<uint8_t> npy = serialize_npy_f64(t);
+    uint32_t crc = static_cast<uint32_t>(crc32(0L, npy.data(), static_cast<uInt>(npy.size())));
+    uint32_t offset = static_cast<uint32_t>(archive.size());
+    push_u32_le(archive, 0x04034b50U);
+    push_u16_le(archive, 20);
+    push_u16_le(archive, 0);
+    push_u16_le(archive, 0);
+    push_u16_le(archive, 0);
+    push_u16_le(archive, 0);
+    push_u32_le(archive, crc);
+    push_u32_le(archive, static_cast<uint32_t>(npy.size()));
+    push_u32_le(archive, static_cast<uint32_t>(npy.size()));
+    push_u16_le(archive, static_cast<uint16_t>(fname.size()));
+    push_u16_le(archive, 0);
+    archive.insert(archive.end(), fname.begin(), fname.end());
+    archive.insert(archive.end(), npy.begin(), npy.end());
+    cds.push_back(CdRec{fname, crc, static_cast<uint32_t>(npy.size()), offset});
+  }
+
+  uint32_t cd_start = static_cast<uint32_t>(archive.size());
+  for (const auto& c : cds) {
+    push_u32_le(archive, 0x02014b50U);
+    push_u16_le(archive, 20);
+    push_u16_le(archive, 20);
+    push_u16_le(archive, 0);
+    push_u16_le(archive, 0);
+    push_u16_le(archive, 0);
+    push_u16_le(archive, 0);
+    push_u32_le(archive, c.crc);
+    push_u32_le(archive, c.size);
+    push_u32_le(archive, c.size);
+    push_u16_le(archive, static_cast<uint16_t>(c.name.size()));
+    push_u16_le(archive, 0);
+    push_u16_le(archive, 0);
+    push_u16_le(archive, 0);
+    push_u16_le(archive, 0);
+    push_u32_le(archive, 0);
+    push_u32_le(archive, c.offset);
+    archive.insert(archive.end(), c.name.begin(), c.name.end());
+  }
+  uint32_t cd_size = static_cast<uint32_t>(archive.size()) - cd_start;
+  push_u32_le(archive, 0x06054b50U);
+  push_u16_le(archive, 0);
+  push_u16_le(archive, 0);
+  push_u16_le(archive, static_cast<uint16_t>(cds.size()));
+  push_u16_le(archive, static_cast<uint16_t>(cds.size()));
+  push_u32_le(archive, cd_size);
+  push_u32_le(archive, cd_start);
+  push_u16_le(archive, 0);
+
+  std::ofstream ofs(path, std::ios::binary);
+  if (!ofs) throw std::runtime_error("cannot write .npz file: " + path);
+  ofs.write(reinterpret_cast<const char*>(archive.data()),
+            static_cast<std::streamsize>(archive.size()));
+}
+
+}  // namespace sel2metal

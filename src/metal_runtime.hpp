@@ -1,0 +1,43 @@
+#pragma once
+#include "exec_cpu.hpp"
+#include "ir.hpp"
+#include "msl_codegen.hpp"
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace sel2metal {
+
+// Returns true when an Apple Metal GPU device is accessible in the current process environment.
+bool metal_gpu_available();
+
+// Human-readable Apple GPU name (e.g. "Apple M3 Ultra"), or "unavailable" when hidden by sandbox.
+std::string metal_device_name();
+
+class MetalCompiledGraph {
+ public:
+  MetalCompiledGraph(const IRGraph& g, const CompiledMSL& compiled);
+  ~MetalCompiledGraph();
+
+  MetalCompiledGraph(const MetalCompiledGraph&) = delete;
+  MetalCompiledGraph& operator=(const MetalCompiledGraph&) = delete;
+  MetalCompiledGraph(MetalCompiledGraph&&) noexcept;
+  MetalCompiledGraph& operator=(MetalCompiledGraph&&) noexcept;
+
+  Precision precision() const;
+
+  // Executes the compiled Metal compute pipeline on Apple Silicon Unified Memory and reads
+  // back the graph outputs as float64 vectors matching `g.outputs`.
+  std::vector<std::vector<double>> run(const ExecutionInputs& in);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+// Convenience one-shot compilation + execution on Metal GPU.
+std::vector<std::vector<double>> execute_ir_metal(const IRGraph& g,
+                                                  const ExecutionInputs& in,
+                                                  const CodegenOptions& opts = {});
+
+}  // namespace sel2metal
