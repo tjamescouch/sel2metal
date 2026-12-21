@@ -25,6 +25,8 @@
 | what the solver said | `stationary`, max gradient 1.1e-13, constraint violation 3.4e-10 |
 | time | 1.1 ms to solve and draw |
 
+<details><summary>Against sel, case <code>frontier</code>: sel's time over sel2metal's is 98.4x cold and 112.3x warm; the answers agree; own inputs, not sel's</summary>
+
 **Against sel: `frontier`** (long-only mean-variance frontier, 8 assets, 12 target returns)
 
 | | sel2metal | sel, as published | sel's reference |
@@ -42,6 +44,8 @@
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
   - **This case does not run sel's inputs.** sel2metal makes its own data of the same size, so the times compare the same problem on different numbers, and the agreement above is with sel2metal's own reference, not with sel.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
+
+</details>
 
 *sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
