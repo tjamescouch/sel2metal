@@ -166,6 +166,8 @@ struct ParamSpec {
   ValueId value_id = -1;
   Shape shape;
   std::vector<double> init_values;
+  std::vector<double> init_opt_m;
+  std::vector<double> init_opt_v;
   double lower_bound = -std::numeric_limits<double>::infinity();
   double upper_bound = std::numeric_limits<double>::infinity();
   std::string init_kind = "zero"; // "zero", "glorot", "normal"
@@ -231,6 +233,9 @@ struct StrategySpec {
   int measure_rows = 0;        // `measure M`
   int warmup_steps = 0;        // `warmup W`
   bool cosine_decay = false;   // `decay cosine`
+  int opt_step_offset = 0;     // global steps completed before this run (`opt::step` / `<target>.opt_step`)
+  int opt_horizon_steps = 0;   // global schedule horizon (`opt::horizon_steps` / `<target>.opt_horizon_steps`)
+  double opt_min_lr_ratio = 0.0; // cosine floor ratio (`opt::min_lr_ratio` / `<target>.opt_min_lr_ratio`)
   int quad_points = 0;         // `quad N`
   int samples = 64;            // `samples N`
   int iterations = 0;          // `iterations K` (for iterated selection recurrences)

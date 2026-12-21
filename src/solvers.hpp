@@ -39,6 +39,8 @@ struct ParamResult {
   std::string name;
   Shape shape;
   std::vector<double> values;
+  std::vector<double> opt_m = {};
+  std::vector<double> opt_v = {};
 };
 
 struct TargetResult {
@@ -60,6 +62,7 @@ struct TargetResult {
   int iterations = 0;
   int eval_calls = 0;
   int winning_seed = 0;
+  int opt_step = 0;
   std::vector<double> spectrum;
   std::vector<ParamResult> params;
 };

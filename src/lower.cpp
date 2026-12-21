@@ -294,6 +294,8 @@ struct SlotDef {
   bool is_module_slot = false;
   bool is_noise_probe = false; // for bare `E[z ~ N]` shape inference without Param creation
   std::optional<std::vector<double>> explicit_start;
+  std::optional<std::vector<double>> init_opt_m;
+  std::optional<std::vector<double>> init_opt_v;
   std::optional<std::vector<double>> solved_values; // populated after a selection solves this slot
   ChebFuncMeta cheb_meta;
 };
@@ -955,6 +957,12 @@ class Lowerer {
       ps.has_explicit_start = true;
     } else {
       ps.init_values = make_param_init(*slot->shape, slot->init_kind, slot->init_seed);
+    }
+    if (slot->init_opt_m.has_value()) {
+      ps.init_opt_m = *slot->init_opt_m;
+    }
+    if (slot->init_opt_v.has_value()) {
+      ps.init_opt_v = *slot->init_opt_v;
     }
     if (ps.has_bounds()) {
       for (double& v : ps.init_values) {
@@ -6458,21 +6466,22 @@ class Lowerer {
                         "' has no decision variables (use ?w, @[w: ...], or a parameterized module)");
     }
 
-    // Auto-populate explicit_start from external .npz data when supplied under
-    // `<target>.<slot>`, `p::<slot>` (checkpoint archive prefix), or dotted `<mod>.<param>`.
+    // Auto-populate explicit_start and optional Adam state (m, v, step, horizon, min_lr_ratio)
+    // from external .npz data when supplied under `<target>.<slot>` / `p::<slot>`,
+    // `<target>.opt_m.<slot>` / `opt_m::<slot>` / `m::<slot>`, and `opt::*`.
     size_t preloaded_from_ext_count = 0;
+    auto lookup_ext_tensor = [&](std::initializer_list<std::string> keys) -> const TensorData* {
+      for (const auto& k : keys) {
+        auto it = ext_data.find(k);
+        if (it != ext_data.end()) return &it->second;
+      }
+      return nullptr;
+    };
     for (const auto& s : decision_slots) {
-      const TensorData* found_td = nullptr;
-      std::string k1 = name + "." + s->name;
-      std::string k2 = "p::" + s->name;
-      if (auto it1 = ext_data.find(k1); it1 != ext_data.end()) {
-        found_td = &it1->second;
-      } else if (auto it2 = ext_data.find(k2); it2 != ext_data.end()) {
-        found_td = &it2->second;
-      } else if (s->name.find('.') != std::string::npos) {
-        if (auto it3 = ext_data.find(s->name); it3 != ext_data.end()) {
-          found_td = &it3->second;
-        }
+      const TensorData* found_td =
+          lookup_ext_tensor({name + "." + s->name, "p::" + s->name});
+      if (found_td == nullptr && s->name.find('.') != std::string::npos) {
+        found_td = lookup_ext_tensor({s->name});
       }
       if (found_td != nullptr) {
         if (found_td->shape != *s->shape) {
@@ -6485,6 +6494,63 @@ class Lowerer {
         }
         ++preloaded_from_ext_count;
       }
+
+      if (const TensorData* found_m = lookup_ext_tensor(
+              {name + ".opt_m." + s->name, "opt_m::" + s->name, "m::" + s->name})) {
+        if (found_m->shape != *s->shape) {
+          throw RefuseError("external Adam first-moment data for '" + s->name + "' has shape " +
+                            format_shape(found_m->shape) + ", expected " +
+                            format_shape(*s->shape));
+        }
+        s->init_opt_m = found_m->values;
+      }
+      if (const TensorData* found_v = lookup_ext_tensor(
+              {name + ".opt_v." + s->name, "opt_v::" + s->name, "v::" + s->name})) {
+        if (found_v->shape != *s->shape) {
+          throw RefuseError("external Adam second-moment data for '" + s->name + "' has shape " +
+                            format_shape(found_v->shape) + ", expected " +
+                            format_shape(*s->shape));
+        }
+        for (double vv : found_v->values) {
+          if (!(vv >= 0.0) || !std::isfinite(vv)) {
+            throw RefuseError("external Adam second-moment data for '" + s->name +
+                              "' must be finite and non-negative");
+          }
+        }
+        s->init_opt_v = found_v->values;
+      }
+    }
+
+    auto lookup_opt_scalar = [&](const std::string& target_key, const std::string& ns_key,
+                                 const std::string& label) -> std::optional<double> {
+      const TensorData* td = lookup_ext_tensor({name + "." + target_key, ns_key});
+      if (td == nullptr) return std::nullopt;
+      if (td->values.size() != 1 || !std::isfinite(td->values[0])) {
+        throw RefuseError("external optimizer scalar '" + label +
+                          "' must be a finite scalar value");
+      }
+      return td->values[0];
+    };
+    if (auto step_v = lookup_opt_scalar("opt_step", "opt::step", "opt_step")) {
+      if (*step_v < 0.0 || std::abs(*step_v - std::round(*step_v)) > 1e-9) {
+        throw RefuseError("external optimizer scalar 'opt_step' must be a non-negative integer");
+      }
+      target.strategy.opt_step_offset = static_cast<int>(std::llround(*step_v));
+    }
+    if (auto hor_v =
+            lookup_opt_scalar("opt_horizon_steps", "opt::horizon_steps", "opt_horizon_steps")) {
+      if (*hor_v < 0.0 || std::abs(*hor_v - std::round(*hor_v)) > 1e-9) {
+        throw RefuseError(
+            "external optimizer scalar 'opt_horizon_steps' must be a non-negative integer");
+      }
+      target.strategy.opt_horizon_steps = static_cast<int>(std::llround(*hor_v));
+    }
+    if (auto min_lr_v =
+            lookup_opt_scalar("opt_min_lr_ratio", "opt::min_lr_ratio", "opt_min_lr_ratio")) {
+      if (*min_lr_v < 0.0 || *min_lr_v > 1.0) {
+        throw RefuseError("external optimizer scalar 'opt_min_lr_ratio' must lie in [0, 1]");
+      }
+      target.strategy.opt_min_lr_ratio = *min_lr_v;
     }
     bool all_slots_preloaded =
         !decision_slots.empty() && (preloaded_from_ext_count == decision_slots.size());

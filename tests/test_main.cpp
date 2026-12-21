@@ -1558,6 +1558,111 @@ void test_force_gpu_build_has_no_route_to_the_cpu() {
   CHECK(refused);
 }
 
+// Chunked Adam state handoff (`opt_m`, `opt_v`, `opt_step`, `opt_horizon_steps`,
+// `opt_min_lr_ratio`): splitting a warmup + cosine-decay minibatch run into
+// resumed `.npz` chunks must produce bit-identical weights, moments, and loss
+// to a single unchunked run.
+void test_adam_chunked_state_handoff_bit_exact() {
+  const std::string base_prog = R"(
+X = [[0.2, -0.5, 0.8],
+     [-0.7, 0.4, 0.3],
+     [0.9, 0.1, -0.6],
+     [-0.3, -0.8, 0.5],
+     [0.5, 0.7, -0.2],
+     [-0.6, 0.2, -0.9],
+     [0.4, -0.4, 0.6],
+     [-0.1, 0.9, 0.1]]
+Y = [0, 1, 2, 0, 2, 1, 0, 2]
+D = data(X, Y)
+lin(n, m) ? W[m, n], b[m] = \x. W x + b
+net = lin(3, 6) >> relu >> lin(6, 3)
+fit = @ E[(x, y) ~ D] xent(net x, y)
+held = E[(x, y) ~ D] xent(net x, y)
+)";
+
+  LowerOptions lo;
+  lo.seed = 23;
+  lo.target_names = {"fit", "held"};
+
+  // 1. Single unchunked 9-step run with warmup 3 + cosine decay to 0.1 * lr
+  DataMap full_in;
+  full_in["opt::horizon_steps"] = TensorData{{}, {9.0}};
+  full_in["opt::min_lr_ratio"] = TensorData{{}, {0.1}};
+  std::string full_src = base_prog + "\nfit via adam(0.03, 9) batch 3 warmup 3 decay cosine\n";
+  auto r_full = execute_sel_program(full_src, full_in, lo, cpu_run_opts());
+  CHECK(r_full.size() == 2);
+  CHECK(r_full[0].opt_step == 9);
+  CHECK(r_full[0].params.size() == 4);
+
+  // 2. Three resumed 3-step chunks round-tripped through `.npz` files
+  fs::create_directories("build");
+  DataMap chunk_in;
+  chunk_in["opt::horizon_steps"] = TensorData{{}, {9.0}};
+  chunk_in["opt::min_lr_ratio"] = TensorData{{}, {0.1}};
+  TargetResult last_fit, last_held;
+
+  for (int c = 0; c < 3; ++c) {
+    std::string chunk_src = base_prog + "\nfit via adam(0.03, 3) batch 3 warmup 3 decay cosine\n";
+    auto rc = execute_sel_program(chunk_src, chunk_in, lo, cpu_run_opts());
+    CHECK(rc.size() == 2);
+    last_fit = rc[0];
+    last_held = rc[1];
+    CHECK(last_fit.opt_step == (c + 1) * 3);
+
+    // Serialize exactly as `sel2metal run --out` does (or checkpoint `p::/m::/v::` on chunk 1)
+    DataMap out_dm;
+    if (c == 1) {
+      out_dm["opt::step"] = TensorData{{}, {static_cast<double>(last_fit.opt_step)}};
+      for (const auto& p : last_fit.params) {
+        out_dm["p::" + p.name] = TensorData{p.shape, p.values};
+        out_dm["m::" + p.name] = TensorData{p.shape, p.opt_m};
+        out_dm["v::" + p.name] = TensorData{p.shape, p.opt_v};
+      }
+    } else {
+      out_dm["fit.opt_step"] = TensorData{{}, {static_cast<double>(last_fit.opt_step)}};
+      for (const auto& p : last_fit.params) {
+        out_dm["fit." + p.name] = TensorData{p.shape, p.values};
+        out_dm["fit.opt_m." + p.name] = TensorData{p.shape, p.opt_m};
+        out_dm["fit.opt_v." + p.name] = TensorData{p.shape, p.opt_v};
+      }
+    }
+    std::string npz_path = "build/test_adam_handoff_" + std::to_string(c) + ".npz";
+    write_npz_uncompressed(npz_path, out_dm);
+    chunk_in = load_data_file(npz_path);
+    chunk_in["opt::horizon_steps"] = TensorData{{}, {9.0}};
+    chunk_in["opt::min_lr_ratio"] = TensorData{{}, {0.1}};
+    fs::remove(npz_path);
+  }
+
+  CHECK(last_fit.objective == r_full[0].objective);
+  CHECK(last_held.value[0] == r_full[1].value[0]);
+  for (size_t p = 0; p < r_full[0].params.size(); ++p) {
+    const auto& pf = r_full[0].params[p];
+    const auto& pc = last_fit.params[p];
+    CHECK(pf.name == pc.name);
+    CHECK(pf.values == pc.values);
+    CHECK(pf.opt_m == pc.opt_m);
+    CHECK(pf.opt_v == pc.opt_v);
+  }
+
+  // 3. Explicit RefuseError diagnostics on invalid optimizer handoff data
+  DataMap bad_m;
+  bad_m["opt_m::lin0.b"] = TensorData{{99}, std::vector<double>(99, 0.0)};
+  CHECK_THROWS(RefuseError, compile_sel_source(full_src, bad_m));
+
+  DataMap bad_v;
+  bad_v["opt_v::lin0.b"] = TensorData{{6}, {0.0, -1e-5, 0.0, 0.0, 0.0, 0.0}};
+  CHECK_THROWS(RefuseError, compile_sel_source(full_src, bad_v));
+
+  DataMap bad_step;
+  bad_step["opt::step"] = TensorData{{}, {-2.0}};
+  CHECK_THROWS(RefuseError, compile_sel_source(full_src, bad_step));
+
+  DataMap bad_ratio;
+  bad_ratio["opt::min_lr_ratio"] = TensorData{{}, {1.5}};
+  CHECK_THROWS(RefuseError, compile_sel_source(full_src, bad_ratio));
+}
+
 int main() {
 #ifdef FORCE_GPU_COMPUTATION
   // The rest of the suite asks for the CPU reference by name throughout, which
@@ -1628,6 +1733,8 @@ int main() {
              test_fused_kernels_equal_one_kernel_per_node);
     run_test("Starting weights and minibatches follow sel's rules",
              test_start_and_batches_follow_sels_rules);
+    run_test("Chunked Adam state handoff: resumed .npz chunks match unchunked run bit-for-bit",
+             test_adam_chunked_state_handoff_bit_exact);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
              test_constrained_answers_are_minima_not_saddles);
     run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",
