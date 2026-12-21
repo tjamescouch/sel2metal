@@ -6,9 +6,7 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/dualcontour/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/dualcontour/dualcontour.png" width="440" alt="dualcontour, drawn by sel"></a> | <img src="dualcontour.png" width="440" alt="dualcontour, drawn by sel2metal"> |
 
-**dualcontour** — an isosurface as one argmin: every cell's vertex is the least-squares point of its crossing-edge tangent planes (dual contouring).
-
-Check: every vertex sits on the field's zero set, and the edge-degeneracy sliders are counted, not hidden.
+**dualcontour**, in sel's words about its own example: an isosurface as one argmin: every cell's vertex is the least-squares point of its crossing-edge tangent planes (dual contouring).
 
 *argmin surface: objective 14.0737 via lbfgs(300), converged, ||grad||_inf 2.0e-06  (1.64 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
@@ -19,6 +17,8 @@ Check: every vertex sits on the field's zero set, and the edge-degeneracy slider
 
 | | |
 |---|---|
+| program | sel's, unchanged |
+| input data | none: the program is self-contained |
 | backend | `metal-df64 (Apple M3 Ultra)` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `lbfgs(300)` |
@@ -29,7 +29,7 @@ Check: every vertex sits on the field's zero set, and the edge-degeneracy slider
 
 **Against sel:** sel publishes no timing for this example, so there is no speed comparison here, and no automated numerical comparison either. The two figures at the top are the comparison.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -38,7 +38,17 @@ Check: every vertex sits on the field's zero set, and the edge-degeneracy slider
 
 <img src="dualcontour.png" width="760" alt="dualcontour">
 
-<details><summary>live-imported <code>dualcontour/dualcontour.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+sel's `dualcontour/dualcontour.sel`, unchanged.
+
+After the solve, these lines are evaluated to sample the answer for the figure. They do not change the solve.
+
+```sel
+used[i: 0..n-1, j: 0..n-1, k: 0..n-1] = sum(hit[i, j, k])
+```
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 f(x, y, z) = max(max(max(abs(x), abs(y)), abs(z)) - 0.8, 0.95 - sqrt(x^2 + y^2 + z^2 + 1e-12))

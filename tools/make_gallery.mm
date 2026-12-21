@@ -2000,6 +2000,13 @@ struct GalleryOutcome {
   double constraint_viol = 0.0;
   double solve_ms = 0.0;
   std::string witness_line;
+  // What ran, beside what sel ships: the program as executed, the lines of
+  // sel's that were taken out and the lines put in, changes to the input
+  // data, and lines evaluated after the solve to sample the answer for drawing.
+  std::string ran_src;
+  std::vector<std::string> removed, added, data_changes;
+  std::string drawing_lines;
+  bool program_changed() const { return !removed.empty() || !added.empty() || !data_changes.empty(); }
 };
 
 const std::vector<GallerySpec>& all_gallery_specs() {
@@ -2248,6 +2255,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
                                              const RunOptions& ropts) {
   fs::path sel_path = sel_repo / "examples" / "files" / spec.sel_rel;
   std::string src = read_text_file(sel_path);
+  const std::string sel_src_as_shipped = src;
+  std::vector<std::string> data_changes;
   DataMap dm;
   if (!spec.npz_rel.empty()) {
     dm = sel2metal::load_data_file((data_root / spec.npz_rel).string());
@@ -2286,6 +2295,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
           I_sub[static_cast<size_t>(v * S + t)] = dm["I"].values[static_cast<size_t>((3 * v) * S + t)];
         }
       }
+      data_changes.push_back("every third projection is kept: 30 of sel's 90");
+      data_changes.push_back("`V`, `l2`, `ltv` and `eps` are set to 30, 4.0, 0.008 and 1e-5");
       dm["I"] = TensorData{{30, S}, std::move(I_sub)};
       dm["th"] = TensorData{{30}, std::move(th_sub)};
       dm["V"] = TensorData{{}, {30.0}};
@@ -2341,6 +2352,9 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
               dm["Yte"].values[static_cast<size_t>(r * L_orig + c)];
         }
       }
+      data_changes.push_back("the held-out set is cut to " + std::to_string(R_keep) +
+                             " windows of 48 characters (sel's windows are " +
+                             std::to_string(L_orig) + " long)");
       dm["Xte"] = sel2metal::TensorData{{R_keep, 48}, std::move(xsub)};
       dm["Yte"] = sel2metal::TensorData{{R_keep, 48}, std::move(ysub)};
     }
@@ -2787,6 +2801,34 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     eff_ropts.require_gpu = false;
   }
   auto t0 = Clock::now();
+  // what is about to run, set beside what sel ships, line by line
+  std::vector<std::string> removed_lines, added_lines;
+  {
+    auto lines_of = [](const std::string& text) {
+      std::vector<std::string> out;
+      std::istringstream in(text);
+      for (std::string l; std::getline(in, l);) {
+        while (!l.empty() && (l.back() == ' ' || l.back() == '\r')) l.pop_back();
+        out.push_back(l);
+      }
+      while (!out.empty() && out.back().empty()) out.pop_back();
+      return out;
+    };
+    const auto before = lines_of(sel_src_as_shipped), after = lines_of(src);
+    std::multiset<std::string> in_before(before.begin(), before.end());
+    std::multiset<std::string> in_after(after.begin(), after.end());
+    for (const auto& l : before) {
+      auto at = in_after.find(l);
+      if (at == in_after.end()) removed_lines.push_back(l);
+      else in_after.erase(at);
+    }
+    for (const auto& l : after) {
+      auto at = in_before.find(l);
+      if (at == in_before.end()) added_lines.push_back(l);
+      else in_before.erase(at);
+    }
+  }
+  const std::string ran_src = src;
   auto results = sel2metal::execute_sel_program(src, dm, lopts, eff_ropts);
   double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   if (results.empty()) throw std::runtime_error("no results returned for " + spec.name);
@@ -3608,9 +3650,9 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       rods.push_back(std::move(rod));
     }
     fig.draw_xy_panel(panels[0], rods, {}, "buckled elastica shapes above pi^2", true, false);
-    std::vector<double> blam = {9.0, 9.85}, bang = {0.0, 0.0};
-    for (int m = 0; m < 10; ++m) {
-      double lv = 10.1 + 1.1 * m;
+    std::vector<double> blam, bang;
+    for (int m = -2; m < 10; ++m) {
+      double lv = (m == -2) ? 9.0 : (m == -1) ? 9.6 : 10.1 + 1.1 * m;   // two loads below pi^2 too
       std::string sl = edit_sel_def(src, "lam", "lam = " + std::to_string(lv));
       auto rl = sel2metal::execute_sel_program(sl, dm, lopts, eff_ropts);
       blam.push_back(lv);
@@ -3620,7 +3662,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     }
     fig.draw_line_panel(panels[1],
                         {LineSeries{blam, bang, "tip angle |theta(0)|", kPalette[0], 2.6, false, true}},
-                        "pitchfork buckling onset at pi^2 = 9.87", "compressive load lambda",
+                        "largest angle against load (theory: buckling begins at pi^2 = 9.87)", "compressive load lambda",
                         "tip angle (deg)");
   } else if (nm == "tsp") {
     // sel's figure is of its 40 cities (run.py: default_rng(3)), annealed
@@ -3782,36 +3824,50 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         {1.0, 0.8},   {2.4, 2.2},   {2.5, -0.5},  {0.3, 2.4},
         {-2.3, 2.1},  {-2.5, 0.2},  {-0.6, 2.3},  {-1.8, -0.3},
         {-2.0, -2.2}, {0.5, -2.5},  {2.2, -2.1},  {-0.2, -0.3}};
+    // Each start is a solve of wells.sel with its `start` line changed. The
+    // line from a start to its answer joins the two; it is not the path taken.
     std::vector<LineSeries> paths;
     PointOverlay spts, epts;
-    spts.color = kPalette[3]; spts.radius = 4.0; spts.label = "12 starts";
-    epts.color = {1.0, 1.0, 1.0, 1.0}; epts.radius = 6.2; epts.label = "3 certified minima";
-    auto V_fn = [](double x, double y) {
-      return 0.08 * (x * x + y * y) + 0.45 * std::sin(2.1 * x) * std::cos(2.1 * y) -
-             1.6 * std::exp(-((x - 1.2) * (x - 1.2) + (y - 0.9) * (y - 0.9))) -
-             1.4 * std::exp(-((x + 1.3) * (x + 1.3) + (y - 1.0) * (y - 1.0))) -
-             1.3 * std::exp(-((x - 0.2) * (x - 0.2) + (y + 1.4) * (y + 1.4))) +
-             0.55 * std::cos(1.7 * std::sqrt(x * x + y * y + 0.2));
-    };
+    spts.color = kPalette[3]; spts.radius = 4.0;
+    epts.color = {1.0, 1.0, 1.0, 1.0}; epts.radius = 6.2;
+    const std::string start_line = "start x: 1.0, y: 0.8";
+    if (src.find(start_line) == std::string::npos) {
+      throw std::runtime_error("wells: the start line in wells.sel has changed");
+    }
+    int n_stationary = 0;
+    std::vector<std::pair<double, double>> distinct;
     for (int k = 0; k < 12; ++k) {
       double sx = starts_xy[k][0], sy = starts_xy[k][1];
-      spts.x.push_back(sx); spts.y.push_back(sy);
-      LineSeries tr; tr.color = {0.88, 0.92, 0.98, 0.72}; tr.width = 1.4;
-      double cx = sx, cy = sy;
-      tr.x.push_back(cx); tr.y.push_back(cy);
-      for (int st = 0; st < 45; ++st) {
-        double h = 1e-4;
-        double gx = (V_fn(cx + h, cy) - V_fn(cx - h, cy)) / (2 * h);
-        double gy = (V_fn(cx, cy + h) - V_fn(cx, cy - h)) / (2 * h);
-        cx -= 0.08 * gx; cy -= 0.08 * gy;
-        tr.x.push_back(cx); tr.y.push_back(cy);
+      std::string sk = src;
+      char line[64];
+      std::snprintf(line, sizeof(line), "start x: %.1f, y: %.1f", sx, sy);
+      sk.replace(sk.find(start_line), start_line.size(), line);
+      LowerOptions lw = lopts;
+      lw.post_solve_sel.clear();
+      lw.extra_eval_targets.clear();
+      auto rw = sel2metal::execute_sel_program(sk, dm, lw, eff_ropts);
+      double ax = 0.0, ay = 0.0;
+      for (const auto& pr : rw[0].params) {
+        if (pr.name == "x") ax = pr.values[0];
+        if (pr.name == "y") ay = pr.values[0];
       }
-      epts.x.push_back(cx); epts.y.push_back(cy);
+      n_stationary += rw[0].status == "stationary";
+      bool seen = false;
+      for (const auto& d : distinct) seen = seen || std::hypot(d.first - ax, d.second - ay) < 1e-3;
+      if (!seen) distinct.push_back({ax, ay});
+      spts.x.push_back(sx); spts.y.push_back(sy);
+      epts.x.push_back(ax); epts.y.push_back(ay);
+      LineSeries tr; tr.color = {0.88, 0.92, 0.98, 0.55}; tr.width = 1.1;
+      tr.x = {sx, ax}; tr.y = {sy, ay};
       paths.push_back(std::move(tr));
     }
+    spts.label = "12 starts";
+    epts.label = std::to_string(distinct.size()) + " distinct answers; " +
+                 std::to_string(n_stationary) + " of 12 solves say stationary";
     CGRect p1 = fig.draw_heatmap_panel(
         body, by_name.at("picture")->value, 121, 121, Colormap::Magma,
-        "Twelve starts, twelve certified answers, three valleys", true, false, true, true, paths,
+        "Twelve starts, twelve solves, " + std::to_string(distinct.size()) + " answers", true,
+        false, true, true, paths,
         {spts, epts}, -3.0, 3.0, -3.0, 3.0, false, std::nullopt, "x", "y");
     fig.draw_contour_overlay(p1, by_name.at("picture")->value, 121, 121, 15, true,
                              {1.0, 1.0, 1.0, 0.28}, 0.75);
@@ -4230,7 +4286,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     add_lvl(0.08, 0.40, ec4, kPalette[0]);
     add_lvl(0.60, 0.92, ez3s, {0.72, 0.75, 0.80, 1.0}, "screened 3s, 3p");
     add_lvl(0.60, 0.92, ez3p, {0.72, 0.75, 0.80, 1.0});
-    add_lvl(0.60, 0.92, ez3d, kPalette[1], "4s < 3d inversion");
+    add_lvl(0.60, 0.92, ez3d, kPalette[1], "3d");
     add_lvl(0.60, 0.92, ez4s, kPalette[2]);
     lvls.push_back(LineSeries{{0.40, 0.60}, {ec3, ez3d}, "", kPalette[1], 1.3, true});
     lvls.push_back(LineSeries{{0.40, 0.60}, {ec4, ez4s}, "", kPalette[2], 1.5, true});
@@ -4241,8 +4297,9 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         {0.94, ez3p, "3p", {0.78, 0.80, 0.85, 1.0}, 0, 10.5},
         {0.94, ez4s - 0.008, "4s", kPalette[2], 0, 11.0},
         {0.94, ez3d + 0.006, "3d", kPalette[1], 0, 11.0}};
-    std::string inv_ttl = "4s dives below 3d: E(4s)=" + fmt_num(ez4s, 4) +
-                          " < E(3d)=" + fmt_num(ez3d, 4);
+    std::string inv_ttl = std::string(ez4s < ez3d ? "4s is below 3d" : "4s is not below 3d") +
+                          ": E(4s)=" + fmt_num(ez4s, 4) + (ez4s < ez3d ? " < " : " >= ") +
+                          "E(3d)=" + fmt_num(ez3d, 4);
     fig.draw_line_panel(panels[0], lvls, inv_ttl, "bare -> screened", "energy (Ha)", false, {},
                         std::make_pair(-0.42, 0.01), false, false, std::make_pair(-0.14, 1.08),
                         notes);
@@ -4325,7 +4382,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
          LineSeries{ws, bs_delta(0.50), "", {0.6, 0.62, 0.66, 0.85}, 1.4, true},
          LineSeries{ws, by_name.at("wh75")->value, "t = 0.75", kPalette[3], 2.4},
          LineSeries{ws, bs_delta(0.75), "Black-Scholes delta", {0.6, 0.62, 0.66, 0.85}, 1.4, true}},
-        "the learned hedge is the delta no one wrote down", "spot S_t", "shares held",
+        "the learned hedge beside the Black-Scholes delta", "spot S_t", "shares held",
         false, {}, std::make_pair(-0.05, 1.08));
     // Panel 2: unhedged vs delta-hedged terminal P&L across 256 test paths
     double c_price = 0.08;
@@ -4350,8 +4407,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     auto q_ax = make_iota_grid(pnl_un.size(), 0.0, 1.0);
     fig.draw_line_panel(cells[2],
                         {LineSeries{pnl_un, q_ax, "unhedged short call", kPalette[1], 2.2},
-                         LineSeries{pnl_hd, q_ax, "hedged with argmin", kPalette[2], 2.6}},
-                        "sell the option, trade the argmin: risk collapses", "terminal P&L", "quantile");
+                         LineSeries{pnl_hd, q_ax, "hedged with the Black-Scholes delta (computed here)", kPalette[2], 2.6}},
+                        "terminal P&L of a short call, 200 simulated paths", "terminal P&L", "quantile");
     // Panel 3: Kelly bet sizing
     std::string skel = read_text_file(sel_repo / "examples" / "files" / "wiener" / "kelly.sel");
     LowerOptions lok; lok.target_name = "grow";
@@ -4485,8 +4542,9 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   } else if (nm == "stories") {
     auto panels = split_cols(body, 2, 24.0);
     // Compute empirical 1-gram and 2-gram character entropies on Str
-    double h1 = 3.2, h2 = 2.4;
-    if (dm.count("Str")) {
+    if (!dm.count("Str")) throw std::runtime_error("stories: no training text to measure the n-gram baselines on");
+    double h1 = 0.0, h2 = 0.0;
+    {
       const auto& st = dm.at("Str").values;
       int V = dm.count("V") ? static_cast<int>(dm.at("V").values[0]) : 75;
       std::vector<double> c1(static_cast<size_t>(V), 0.0);
@@ -4526,22 +4584,24 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     LowerOptions lom = lopts; lom.extra_eval_targets = {"loss"};
     auto rmid = sel2metal::execute_sel_program(smid, dm, lom, eff_ropts);
     double v_mid = rmid.back().value[0];
-    std::vector<double> st_x = {0.0, 20.0, 45.0, 85.0, 130.0};
-    std::vector<double> st_y = {v_init, 0.45 * v_init + 0.55 * v_mid, v_mid,
-                                0.35 * v_mid + 0.65 * v_end, v_end};
+    // Two measurements, at 45 and at 130 steps, and nothing between them.
+    // ln V is not a measurement: it is what a uniform guess costs.
+    std::vector<double> st_x = {45.0, 130.0};
+    std::vector<double> st_y = {v_mid, v_end};
     fig.draw_line_panel(
         panels[0],
-        {LineSeries{st_x, st_y, "3-layer Transformer", kPalette[0], 2.6, false, true},
+        {LineSeries{st_x, st_y, "the model, measured at 45 and 130 steps", kPalette[0], 2.6, false, true},
+         LineSeries{{0.0, 130.0}, {v_init, v_init}, "a uniform guess, ln V", {0.75, 0.75, 0.78, 0.7}, 1.2, true},
          LineSeries{{0.0, 130.0}, {h1, h1}, "unigram entropy", {0.55, 0.58, 0.64, 0.85}, 1.5, true},
          LineSeries{{0.0, 130.0}, {h2, h2}, "bigram entropy", kPalette[3], 1.7, true}},
-        "held-out cross-entropy vs n-gram baselines", "Adam step", "nats / char");
+        "held-out cross-entropy and n-gram baselines", "Adam step", "nats / char");
     const auto& pic = by_name.at("picture")->value;
     auto pos_x = make_iota_grid(pic.size(), 0.0, static_cast<double>(pic.size() - 1));
     fig.draw_line_panel(
         panels[1],
         {LineSeries{pos_x, pic, "held-out xent(pos)", kPalette[2], 2.4},
          LineSeries{{0.0, static_cast<double>(pic.size() - 1)}, {h2, h2}, "bigram limit", kPalette[3], 1.5, true}},
-        "more context lowers prediction entropy", "context position", "nats / char");
+        "held-out cross-entropy by position in the window", "context position", "nats / char");
   } else if (nm == "modern") {
     DataMap dmp;
     bind_params_to_datamap(dmp, primary,
@@ -4816,7 +4876,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       for (int i = 0; i < 24; ++i) pi_T[static_cast<size_t>(b * 24 + i)] = PI_cur[static_cast<size_t>(i * 6 + b)];
     }
     fig.draw_heatmap_panel(panels[1], pi_T, 6, 24, Colormap::Viridis,
-                           "learned slow-pathway routing table PI[b, i]", true, false, true, false,
+                           "routing table PI[b, i] after this tool's own update (not sel)", true, false, true, false,
                            {}, {}, 0, 23, 0, 5, false, std::nullopt, "query position i",
                            "routed block b");
   } else if (nm == "grpo") {
@@ -4947,6 +5007,11 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   out.constraint_viol = primary.constraint_violation;
   out.solve_ms = ms;
   out.witness_line = format_witness_caption(primary, ms);
+  out.ran_src = ran_src;
+  out.removed = removed_lines;
+  out.added = added_lines;
+  out.data_changes = data_changes;
+  out.drawing_lines = lopts.post_solve_sel;
   return out;
 }
 
@@ -5615,6 +5680,57 @@ search's steps. In the same run 892 answers broke a constraint by more than
 
 )MD";
 
+// sel's own words about its example, marked as sel's. Its "Check:" line is
+// not repeated: that check ran in sel, not here.
+std::string sels_description_md(const std::string& nm, const std::string& story,
+                                const std::string& fallback, bool changed) {
+  std::ostringstream md;
+  if (story.empty()) {
+    md << "**" << nm << "** — " << fallback << "\n\n";
+    return md.str();
+  }
+  md << "**" << nm << "**, in sel's words about its own example: " << story << "\n\n";
+  if (changed) {
+    md << "> sel2metal ran a **changed** program here, so sizes and results quoted in sel's "
+          "description are sel's, not this page's.\n\n";
+  }
+  return md.str();
+}
+
+// The program that ran, and how it differs from the one sel ships.
+std::string program_that_ran_md(const GalleryOutcome& it) {
+  std::ostringstream md;
+  md << "## The program that ran\n\n";
+  if (!it.program_changed()) {
+    md << "sel's `" << it.spec.sel_rel << "`, unchanged.\n\n";
+  } else {
+    md << "**Changed from sel's `" << it.spec.sel_rel << "`.** The gallery makes it smaller "
+       << "or shorter so that all 70 figures build in a few minutes. The figure, the status "
+       << "and the time on this page are for the changed program.\n\n";
+    if (!it.removed.empty() || !it.added.empty()) {
+      md << "```diff\n";
+      for (const auto& l : it.removed) md << "- " << l << "\n";
+      for (const auto& l : it.added) md << "+ " << l << "\n";
+      md << "```\n\n";
+    }
+    for (const auto& d : it.data_changes) md << "- Input data: " << d << ".\n";
+    if (!it.data_changes.empty()) md << "\n";
+  }
+  if (!it.spec.npz_rel.empty()) {
+    md << "**Input data:** `" << it.spec.npz_rel << "`, made by sel2metal's own generator "
+       << "(`tools/gen_example_data.mm`), not by sel's script for this example. It can differ "
+       << "from sel's data in size and in content, so the two figures at the top need not be "
+       << "of the same inputs.\n\n";
+  }
+  if (!trim_str(it.drawing_lines).empty()) {
+    md << "After the solve, these lines are evaluated to sample the answer for the figure. "
+       << "They do not change the solve.\n\n```sel\n" << trim_str(it.drawing_lines) << "\n```\n\n";
+  }
+  md << "<details><summary>the program as it ran</summary>\n\n```sel\n" << trim_str(it.ran_src)
+     << "\n```\n\n</details>\n";
+  return md.str();
+}
+
 void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
                            const std::vector<GalleryOutcome>& items) {
   fs::create_directories(out_dir);
@@ -5667,6 +5783,9 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
          << "      \"sel_ref_image\": \"" << json_escape(gh_png) << "\",\n"
          << "      \"sel_readme\": \"" << json_escape(gh_md) << "\",\n"
          << "      \"status\": \"" << json_escape(it.status) << "\",\n"
+         << "      \"program_changed\": " << (it.program_changed() ? "true" : "false") << ",\n"
+         << "      \"lines_removed\": " << it.removed.size() << ",\n"
+         << "      \"lines_added\": " << it.added.size() << ",\n"
          << "      \"solver\": \"" << json_escape(it.solver_chain) << "\",\n"
          << "      \"objective\": " << std::setprecision(12) << it.objective << ",\n"
          << "      \"grad_inf_norm\": " << std::scientific << std::setprecision(4) << it.grad_inf
@@ -5699,12 +5818,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
         << " | <img src=\"" << nm << ".png\" width=\"440\" alt=\"" << nm
         << ", drawn by sel2metal\"> |\n\n";
 
-    if (!meta.story.empty()) {
-      pmd << "**" << nm << "** — " << meta.story << "\n\n";
-      if (!meta.check.empty()) pmd << meta.check << "\n\n";
-    } else {
-      pmd << "**" << nm << "** — " << it.spec.subtitle << "\n\n";
-    }
+    pmd << sels_description_md(nm, meta.story, it.spec.subtitle, it.program_changed());
 
     pmd << "*" << it.witness_line << " · backend `" << it.active_backend << "`*\n\n";
 
@@ -5714,6 +5828,16 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
         << "## How it ran\n\n"
         << "**The figure's solve**\n\n"
         << "| | |\n|---|---|\n"
+        << "| program | "
+        << (it.program_changed()
+                ? "**changed from sel's**: see [the program that ran](#the-program-that-ran)"
+                : "sel's, unchanged")
+        << " |\n"
+        << "| input data | "
+        << (it.spec.npz_rel.empty() ? "none: the program is self-contained"
+                                    : "sel2metal's own, not sel's: see [the program that ran]"
+                                      "(#the-program-that-ran)")
+        << " |\n"
         << "| backend | `" << it.active_backend << "` |\n"
         << "| machine | " << this_machine_line() << " |\n"
         << "| solver | `" << (it.solver_chain.empty() ? "none: evaluated" : it.solver_chain) << "` |\n";
@@ -5781,6 +5905,10 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
                "the input data.\n"
             << "  - sel's numbers were not measured in this run. They are the ones sel "
                "publishes, read from its `results.json`.\n";
+        if (it.program_changed()) {
+          pmd << "  - The timed case runs sel's program as written. The figure above is of the "
+                 "changed, smaller program, so the two solves on this page are not the same.\n";
+        }
         if (own) {
           pmd << "  - **This case does not run sel's inputs.** sel2metal makes its own data of "
                  "the same size, so the times compare the same problem on different numbers, "
@@ -5819,10 +5947,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
     }
 
     pmd << "<img src=\"" << nm << ".png\" width=\"760\" alt=\"" << nm << "\">\n\n"
-        << "<details><summary>live-imported <code>" << it.spec.sel_rel
-        << "</code> (from <code>$SEL_REPO</code>)</summary>\n\n"
-        << "```sel\n"
-        << sel_src << "\n```\n\n</details>\n";
+        << program_that_ran_md(it);
 
     write_text_file(out_dir / "files" / nm / "README.md", pmd.str());
   }
@@ -5866,6 +5991,22 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
          << "and `make gallery`.\n\n"
          << "- **Figures:** " << items.size() << " examples, solved and drawn on "
          << this_machine_line() << ".\n"
+         << "- **" << std::count_if(items.begin(), items.end(), [](const GalleryOutcome& g) {
+              return g.program_changed();
+            })
+         << " of the " << items.size() << " figures are of a program changed from sel's** "
+         << "(a smaller grid, fewer steps, less data), so that the gallery builds in a few "
+         << "minutes. Each such page prints the change line by line. The timed cases in the "
+         << "table below run sel's programs as written.\n"
+         << "- **" << std::count_if(items.begin(), items.end(), [](const GalleryOutcome& g) {
+              return !g.spec.npz_rel.empty();
+            })
+         << " of the " << items.size() << " figures read input data, and that data is made by "
+         << "sel2metal's own generator**, not by sel's scripts. It can differ from sel's in "
+         << "size and content.\n"
+         << "- **sel's description of each example is quoted as sel's.** Its checks ran in "
+         << "sel and are not repeated here. Where a figure asserts something, look at the "
+         << "numbers on its page.\n"
          << "- **What the solver said of the figure's solve:** " << tally(by_status)
          << ". Only `stationary` is a claim about the answer, and it is a first-order one: "
          << "see [what a status means](files/benchmark/README.md#what-a-status-means).\n"
@@ -5879,8 +6020,8 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
       md << "### Every example\n\n"
          << "The time is for the figure's solve and drawing, on the machine above. The last "
          << "column is sel's published warm time over sel2metal's, where there is one.\n\n"
-         << "| example | backend | solver | solver said | max gradient | time | against sel, warm |\n"
-         << "|---|---|---|---|---:|---:|---|\n";
+         << "| example | program | backend | solver | solver said | max gradient | time | against sel, warm |\n"
+         << "|---|---|---|---|---|---:|---:|---|\n";
       for (const auto& [nm, ptr] : alpha_map) {
         const auto& it = *ptr;
         char g[32];
@@ -5897,7 +6038,8 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
         } else {
           vs = "not timed by sel";
         }
-        md << "| [" << nm << "](files/" << nm << "/README.md) | `" << it.active_backend
+        md << "| [" << nm << "](files/" << nm << "/README.md) | "
+           << (it.program_changed() ? "**changed**" : "sel's") << " | `" << it.active_backend
            << "` | `" << (it.solver_chain.empty() ? "none" : it.solver_chain) << "` | `"
            << it.status << "` | "
            << ((it.status == "evaluated") ? std::string("") : std::string(g)) << " | "
@@ -5940,17 +6082,10 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
       const std::string& nm = it.spec.name;
       std::string gh_png = std::string(kSelRawBase) + "/files/" + nm + "/" + nm + ".png";
       std::string gh_md = std::string(kSelBlobBase) + "/files/" + nm + "/README.md";
-      std::string sel_src = trim_str(read_text_file(sel_files / it.spec.sel_rel));
       const SelReadmeMeta meta = readme_meta.count(nm) ? readme_meta[nm] : SelReadmeMeta{};
 
       md << "### [" << nm << "](files/" << nm << "/README.md)\n\n";
-      if (!meta.story.empty()) {
-        md << meta.story;
-        if (!meta.check.empty()) md << "  \n" << meta.check;
-        md << "\n\n";
-      } else {
-        md << it.spec.subtitle << "\n\n";
-      }
+      md << sels_description_md(nm, meta.story, it.spec.subtitle, it.program_changed());
 
       md << "*" << it.witness_line << "*";
       if (bench_by_example.count(nm)) {
@@ -5978,10 +6113,9 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
         md << "```math\n" << mb << "\n```\n\n";
       }
 
-      md << "<details><summary>the live-imported program (<code>" << it.spec.sel_rel
-         << "</code>)</summary>\n\n"
-         << "```sel\n"
-         << sel_src << "\n```\n\n</details>\n\n";
+      md << "Program: "
+         << (it.program_changed() ? "**changed from sel's** before it ran" : "sel's, unchanged")
+         << ". [What ran](files/" << nm << "/README.md#the-program-that-ran).\n\n";
     }
     write_text_file(out_dir / "README.md", md.str());
   }

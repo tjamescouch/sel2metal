@@ -6,9 +6,7 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/reforming/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/reforming/reforming.png" width="440" alt="reforming, drawn by sel"></a> | <img src="reforming.png" width="440" alt="reforming, drawn by sel2metal"> |
 
-**reforming** — chemical equilibrium without writing a reaction: methane and steam settle at the composition with the least Gibbs energy.
-
-Check: 26 compositions match the equilibrium-constant route to 5e-5 mol, and the atoms balance to 1e-6.
+**reforming**, in sel's words about its own example: chemical equilibrium without writing a reaction: methane and steam settle at the composition with the least Gibbs energy.
 
 *argmin eq: objective -205.979 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.5e-13, violation 9.5e-10  (3.0 ms) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +17,8 @@ Check: 26 compositions match the equilibrium-constant route to 5e-5 mol, and the
 
 | | |
 |---|---|
+| program | sel's, unchanged |
+| input data | none: the program is self-contained |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `AL[lbfgs(2500)]` |
@@ -30,9 +30,9 @@ Check: 26 compositions match the equilibrium-constant route to 5e-5 mol, and the
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **84.1 ms** | 13.1 s | 0.23 s |
-| warm | **64.2 ms** (best of 3) | 11.4 s | 6.8 ms |
-| sel's time over sel2metal's | cold 155.3x, warm 177.8x | | |
+| cold | **93.3 ms** | 13.1 s | 0.23 s |
+| warm | **64.9 ms** (best of 3) | 11.4 s | 6.8 ms |
+| sel's time over sel2metal's | cold 140.0x, warm 176.1x | | |
 
 - **Agreement:** `PASS: largest difference 1.1e-05, tolerance 5e-05`, against sel's published answer for the same inputs.
 - **What the solver said:** eq: stationary, 246 iterations, max gradient 1.5e-13, constraint violation 3.2e-10.
@@ -42,7 +42,7 @@ Check: 26 compositions match the equilibrium-constant route to 5e-5 mol, and the
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -51,7 +51,11 @@ Check: 26 compositions match the equilibrium-constant route to 5e-5 mol, and the
 
 <img src="reforming.png" width="760" alt="reforming">
 
-<details><summary>live-imported <code>reforming/reforming.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+sel's `reforming/reforming.sel`, unchanged.
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 T = 1000.0

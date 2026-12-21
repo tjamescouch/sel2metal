@@ -6,9 +6,7 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/frontier/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/frontier/frontier.png" width="440" alt="frontier, drawn by sel"></a> | <img src="frontier.png" width="440" alt="frontier, drawn by sel2metal"> |
 
-**frontier** — Markowitz portfolio selection: the frontier traced by one sweep of constrained argmins.
-
-Check: every portfolio matches its closed form (KKT, two-fund, tangency), and the long-only mandate matches scipy.
+**frontier**, in sel's words about its own example: Markowitz portfolio selection: the frontier traced by one sweep of constrained argmins.
 
 *argmin long: objective 0.0167992 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.1e-13, violation 3.4e-10  (1.1 ms) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +17,8 @@ Check: every portfolio matches its closed form (KKT, two-fund, tangency), and th
 
 | | |
 |---|---|
+| program | sel's, unchanged |
+| input data | sel2metal's own, not sel's: see [the program that ran](#the-program-that-ran) |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `AL[lbfgs(2500)]` |
@@ -30,9 +30,9 @@ Check: every portfolio matches its closed form (KKT, two-fund, tangency), and th
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **37.4 ms** | 4.43 s | 0.25 s |
-| warm | **18.2 ms** (best of 3) | 2.06 s | 24.6 ms |
-| sel's time over sel2metal's | cold 118.5x, warm 113.6x | | |
+| cold | **45.0 ms** | 4.43 s | 0.25 s |
+| warm | **18.4 ms** (best of 3) | 2.06 s | 24.6 ms |
+| sel's time over sel2metal's | cold 98.4x, warm 112.3x | | |
 
 - **Agreement:** `PASS: largest difference 8.2e-09, tolerance 1e-05`, against a C++ reference in `tools/make_gallery.mm`, on sel2metal's own inputs.
 - **What the solver said:** long: stationary, 110 iterations, max gradient 5.8e-14, constraint violation 1.2e-10.
@@ -43,7 +43,7 @@ Check: every portfolio matches its closed form (KKT, two-fund, tangency), and th
   - **This case does not run sel's inputs.** sel2metal makes its own data of the same size, so the times compare the same problem on different numbers, and the agreement above is with sel2metal's own reference, not with sel.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -52,7 +52,13 @@ Check: every portfolio matches its closed form (KKT, two-fund, tangency), and th
 
 <img src="frontier.png" width="760" alt="frontier">
 
-<details><summary>live-imported <code>frontier/frontier.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+sel's `frontier/frontier.sel`, unchanged.
+
+**Input data:** `frontier/frontier.npz`, made by sel2metal's own generator (`tools/gen_example_data.mm`), not by sel's script for this example. It can differ from sel's data in size and in content, so the two figures at the top need not be of the same inputs.
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 port = @[w: [N]] w . (S w)

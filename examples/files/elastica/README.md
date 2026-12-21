@@ -6,9 +6,9 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/elastica/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/elastica/elastica.png" width="440" alt="elastica, drawn by sel"></a> | <img src="elastica.png" width="440" alt="elastica, drawn by sel2metal"> |
 
-**elastica** — Euler buckling as a constrained selection: above &lambda;<sub>c</sub> = &pi;&sup2; the straight rod is a constrained saddle, and a cold start walks down to the buckled branch.
+**elastica**, in sel's words about its own example: Euler buckling as a constrained selection: above &lambda;<sub>c</sub> = &pi;&sup2; the straight rod is a constrained saddle, and a cold start walks down to the buckled branch.
 
-Check: the exact elliptic pitchfork &radic;&lambda; = 2K(sin &theta;<sub>m</sub>/2), and the closed-form Jacobi profile to 2e-9.
+> sel2metal ran a **changed** program here, so sizes and results quoted in sel's description are sel's, not this page's.
 
 *argmin elastica: objective 10.4616 via AL[newton(30)], stationary, ||grad||_inf 2.7e-15  (2.2 ms) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +19,8 @@ Check: the exact elliptic pitchfork &radic;&lambda; = 2K(sin &theta;<sub>m</sub>
 
 | | |
 |---|---|
+| program | **changed from sel's**: see [the program that ran](#the-program-that-ran) |
+| input data | none: the program is self-contained |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `AL[newton(30)]` |
@@ -27,7 +29,7 @@ Check: the exact elliptic pitchfork &radic;&lambda; = 2K(sin &theta;<sub>m</sub>
 
 **Against sel:** sel publishes no timing for this example, so there is no speed comparison here, and no automated numerical comparison either. The two figures at the top are the comparison.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -36,7 +38,23 @@ Check: the exact elliptic pitchfork &radic;&lambda; = 2K(sin &theta;<sub>m</sub>
 
 <img src="elastica.png" width="760" alt="elastica">
 
-<details><summary>live-imported <code>elastica/elastica.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+**Changed from sel's `elastica/elastica.sel`.** The gallery makes it smaller or shorter so that all 70 figures build in a few minutes. The figure, the status and the time on this page are for the changed program.
+
+```diff
+- elastica via newton disc th: cheb(20) quad 48
++ b0(s) = 2.1 * sqrt(max(0.01, 1.0 - 9.8696044 / lam)) * cos(pi * s)
++ elastica via newton disc th: cheb(20) quad 48 start th: b0
+```
+
+After the solve, these lines are evaluated to sample the answer for the figure. They do not change the solve.
+
+```sel
+gth[i: 0..200] = th(i / 200)
+```
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 lam = 10.5
@@ -46,7 +64,8 @@ elastica = @[th: R -> R]
   st int[s: 0.0..1.0] sin(th(s)) = 0.0
   where thp(s) = '[s] th(s)
 
-elastica via newton disc th: cheb(20) quad 48
+b0(s) = 2.1 * sqrt(max(0.01, 1.0 - 9.8696044 / lam)) * cos(pi * s)
+elastica via newton disc th: cheb(20) quad 48 start th: b0
 
 -- xaxis: arc length s
 picture[i: 0..240] = th(i / 240)

@@ -6,9 +6,9 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/teapot/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/teapot/teapot.png" width="440" alt="teapot, drawn by sel"></a> | <img src="teapot.png" width="440" alt="teapot, drawn by sel2metal"> |
 
-**teapot** — a teapot with no mesh: distance formulas welded by a soft minimum, and the renderer is sel too.
+**teapot**, in sel's words about its own example: a teapot with no mesh: distance formulas welded by a soft minimum, and the renderer is sel too.
 
-Check: 1,500 rays against a brute-force tracer in numpy, and normals against finite differences.
+> sel2metal ran a **changed** program here, so sizes and results quoted in sel's description are sel's, not this page's.
 
 *evaluated all7 [7, 19200]  (7.98 s, cpu-accelerate-f64) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +19,8 @@ Check: 1,500 rays against a brute-force tracer in numpy, and normals against fin
 
 | | |
 |---|---|
+| program | **changed from sel's**: see [the program that ran](#the-program-that-ran) |
+| input data | sel2metal's own, not sel's: see [the program that ran](#the-program-that-ran) |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `none: evaluated` |
@@ -27,7 +29,7 @@ Check: 1,500 rays against a brute-force tracer in numpy, and normals against fin
 
 **Against sel:** sel publishes no timing for this example, so there is no speed comparison here, and no automated numerical comparison either. The two figures at the top are the comparison.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -36,7 +38,22 @@ Check: 1,500 rays against a brute-force tracer in numpy, and normals against fin
 
 <img src="teapot.png" width="760" alt="teapot">
 
-<details><summary>live-imported <code>teapot/teapot.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+**Changed from sel's `teapot/teapot.sel`.** The gallery makes it smaller or shorter so that all 70 figures build in a few minutes. The figure, the status and the time on this page are for the changed program.
+
+```diff
++ 
++ nrm_r = hit * (0.5 + 0.5 * nx) + (1 - hit) * 0.06
++ nrm_g = hit * (0.5 + 0.5 * ny) + (1 - hit) * 0.06
++ nrm_b = hit * (0.5 + 0.5 * nz) + (1 - hit) * 0.06
++ occ_m = hit * shadow * ao + (1 - hit) * 0.08
++ all7 = [red, green, blue, nrm_r, nrm_g, nrm_b, occ_m]
+```
+
+**Input data:** `teapot/teapot.npz`, made by sel2metal's own generator (`tools/gen_example_data.mm`), not by sel's script for this example. It can differ from sel's data in size and in content, so the two figures at the top need not be of the same inputs.
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 clamp(t, lo, hi) = max(lo, min(hi, t))
@@ -158,6 +175,12 @@ green = tone(channel(0.45, 0.11, 0.46, 0.09, 0.18))
 blue  = tone(channel(0.24, 0.13, 0.62, 0.14, 0.27))
 
 picture[i: 0..rows-1, j: 0..cols-1] = green[cols * (rows - 1 - i) + j]
+
+nrm_r = hit * (0.5 + 0.5 * nx) + (1 - hit) * 0.06
+nrm_g = hit * (0.5 + 0.5 * ny) + (1 - hit) * 0.06
+nrm_b = hit * (0.5 + 0.5 * nz) + (1 - hit) * 0.06
+occ_m = hit * shadow * ao + (1 - hit) * 0.08
+all7 = [red, green, blue, nrm_r, nrm_g, nrm_b, occ_m]
 ```
 
 </details>

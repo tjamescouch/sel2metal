@@ -6,9 +6,7 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/nls3d/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/nls3d/nls3d.png" width="440" alt="nls3d, drawn by sel"></a> | <img src="nls3d.png" width="440" alt="nls3d, drawn by sel2metal"> |
 
-**nls3d** — 3D supercritical NLS collapse: the complex profile and both nonlinear eigenvalues in one selection, three branches from three starts.
-
-Check: each branch is confirmed by independent RK45 shooting (to 2.8e-8).
+**nls3d**, in sel's words about its own example: 3D supercritical NLS collapse: the complex profile and both nonlinear eigenvalues in one selection, three branches from three starts.
 
 *argmin nls3d: objective 4.69278e-06 via newton(30), stationary, ||grad||_inf 3.2e-10  (0.15 s) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +17,8 @@ Check: each branch is confirmed by independent RK45 shooting (to 2.8e-8).
 
 | | |
 |---|---|
+| program | sel's, unchanged |
+| input data | none: the program is self-contained |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `newton(30)` |
@@ -27,7 +27,7 @@ Check: each branch is confirmed by independent RK45 shooting (to 2.8e-8).
 
 **Against sel:** sel publishes no timing for this example, so there is no speed comparison here, and no automated numerical comparison either. The two figures at the top are the comparison.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -36,7 +36,23 @@ Check: each branch is confirmed by independent RK45 shooting (to 2.8e-8).
 
 <img src="nls3d.png" width="760" alt="nls3d">
 
-<details><summary>live-imported <code>nls3d/nls3d.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+sel's `nls3d/nls3d.sel`, unchanged.
+
+After the solve, these lines are evaluated to sample the answer for the figure. They do not change the solve.
+
+```sel
+nu(y) = A / (1 + d * min(y, L)^2 / 4) + (min(y, L) / L)^2 * f(min(y, L))
+nw(y) = (min(y, L) / L)^2 * g(min(y, L))
+nr[i: 0..200] = 0.05 + 9.95 * i / 200
+nq_abs[i: 0..200] = sqrt(nu(0.05 + 9.95 * i / 200)^2 + nw(0.05 + 9.95 * i / 200)^2)
+nq_re[i: 0..200] = nu(0.05 + 9.95 * i / 200)
+nq_im[i: 0..200] = nw(0.05 + 9.95 * i / 200)
+nmap[it: 0..80, ir: 0..80] = log(1 + sqrt(nu((0.01 + 2.99 * ir / 80) / sqrt(1 - 0.995 * it / 80))^2 + nw((0.01 + 2.99 * ir / 80) / sqrt(1 - 0.995 * it / 80))^2) / sqrt(1 - 0.995 * it / 80))
+```
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 L  = 10.0

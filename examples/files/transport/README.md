@@ -6,9 +6,7 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/transport/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/transport/transport.png" width="440" alt="transport, drawn by sel"></a> | <img src="transport.png" width="440" alt="transport, drawn by sel2metal"> |
 
-**transport** — entropic optimal transport by its concave dual: 4,000 duals against a 3.96-million-entry kernel in ~2 s.
-
-Check: matches a log-domain Sinkhorn fixed point entrywise.
+**transport**, in sel's words about its own example: entropic optimal transport by its concave dual: 4,000 duals against a 3.96-million-entry kernel in ~2 s.
 
 *argmax plan: objective 0.157408 via lbfgs(2500), stationary, ||grad||_inf 1.2e-10  (1.43 s) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +17,8 @@ Check: matches a log-domain Sinkhorn fixed point entrywise.
 
 | | |
 |---|---|
+| program | sel's, unchanged |
+| input data | sel2metal's own, not sel's: see [the program that ran](#the-program-that-ran) |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `lbfgs(2500)` |
@@ -30,8 +30,8 @@ Check: matches a log-domain Sinkhorn fixed point entrywise.
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `metal-df64 (Apple M3 Ultra)` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **5.14 s** | 2.82 s | 35.4 s |
-| warm | **5.11 s** (one repetition) | 0.99 s | 34.8 s |
+| cold | **5.28 s** | 2.82 s | 35.4 s |
+| warm | **5.09 s** (one repetition) | 0.99 s | 34.8 s |
 | sel's time over sel2metal's | cold 0.5x, warm 0.2x | | |
 
 - **Agreement:** `PASS: largest difference 4.3e-10, tolerance 1e-07`, against a C++ reference in `tools/make_gallery.mm`, on sel2metal's own inputs.
@@ -44,7 +44,7 @@ Check: matches a log-domain Sinkhorn fixed point entrywise.
   - sel2metal's warm time is a single repetition, because its cold run took over 4 s.
   - Some or all of this solve ran on the GPU (`metal-df64 (Apple M3 Ultra)`); sel ran on the CPU. So this row also compares two processors.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -53,7 +53,19 @@ Check: matches a log-domain Sinkhorn fixed point entrywise.
 
 <img src="transport.png" width="760" alt="transport">
 
-<details><summary>live-imported <code>transport/transport.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+sel's `transport/transport.sel`, unchanged.
+
+**Input data:** `transport/transport.npz`, made by sel2metal's own generator (`tools/gen_example_data.mm`), not by sel's script for this example. It can differ from sel's data in size and in content, so the two figures at the top need not be of the same inputs.
+
+After the solve, these lines are evaluated to sample the answer for the figure. They do not change the solve.
+
+```sel
+to[i: 0..n-1, d: 0..1] = (+[j: 0..m-1] P[i, j] Y[j, d]) / (+[j: 0..m-1] P[i, j])
+```
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 cost[i, j] = ||X[i] - Y[j]||^2

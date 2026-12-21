@@ -1020,9 +1020,37 @@ void test_published_pages_say_how_they_ran() {
                page.find("sel publishes no timing for this example") != std::string::npos);
     if (!ok) std::cerr << "    examples/files/" << nm << "/README.md: no complete How it ran block\n";
     CHECK(ok);
-    CHECK(index.find("| [" + nm + "](files/" + nm + "/README.md) | `") != std::string::npos);
+    CHECK(index.find("| [" + nm + "](files/" + nm + "/README.md) | ") != std::string::npos);
   }
   CHECK(pages == 70);
+
+  // each page prints the program that ran, and says where it is not sel's
+  const std::string manifest = read_file_str("examples/manifest.json");
+  int changed_pages = 0;
+  for (const auto& dir : fs::directory_iterator("examples/files")) {
+    const std::string nm = dir.path().filename().string();
+    if (!dir.is_directory() || nm == "benchmark") continue;
+    const std::string page = read_file_str(dir.path() / "README.md");
+    const bool says_changed = page.find("**Changed from sel's `") != std::string::npos;
+    const bool says_same = page.find("`, unchanged.") != std::string::npos;
+    bool ok = count(page, "## The program that ran") == 1 && says_changed != says_same &&
+              page.find("the program as it ran") != std::string::npos &&
+              page.find("live-imported") == std::string::npos &&
+              // the KPI row and the section agree
+              (page.find("| program | **changed from sel's**") != std::string::npos) == says_changed &&
+              // sel's check ran in sel: it is not repeated as if it ran here
+              page.find("Check: ") == std::string::npos;
+    if (!ok) std::cerr << "    examples/files/" << nm << "/README.md: what ran is not stated\n";
+    CHECK(ok);
+    changed_pages += says_changed;
+  }
+  CHECK(changed_pages == count(manifest, "\"program_changed\": true"));
+  CHECK(changed_pages + count(manifest, "\"program_changed\": false") == 70);
+  CHECK(index.find("Check: ") == std::string::npos);
+  CHECK(index.find("live-imported program") == std::string::npos);
+  // one known change, so a diff that goes quiet is noticed
+  const std::string heavy = read_file_str("examples/files/heavyfilm/README.md");
+  CHECK(heavy.find("+ k = 1.9") != std::string::npos);
 
   // an answer that differs is said to differ, on the summary pages and on its own page
   const std::string bench_page = read_file_str("examples/files/benchmark/README.md");

@@ -6,9 +6,9 @@
 |---|---|
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/overdrive/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/overdrive/overdrive.png" width="440" alt="overdrive, drawn by sel"></a> | <img src="overdrive.png" width="440" alt="overdrive, drawn by sel2metal"> |
 
-**overdrive** — a Tube Screamer-style op-amp diode clipper, the whole cycle as one KCL least-squares selection with a periodicity constraint, rendered to a playable note (<a href="files/overdrive/overdrive.wav">overdrive.wav</a>).
+**overdrive**, in sel's words about its own example: a Tube Screamer-style op-amp diode clipper, the whole cycle as one KCL least-squares selection with a periodicity constraint, rendered to a playable note (<a href="files/overdrive/overdrive.wav">overdrive.wav</a>).
 
-Check: the waveform matches scipy's integration of the same ODE to its periodic steady state (~2e-5), the clean gain lands on the RC closed form to 1%, THD climbs 9.4% → 17.9% with drive, and every even harmonic sits at the −100 dB floor.
+> sel2metal ran a **changed** program here, so sizes and results quoted in sel's description are sel's, not this page's.
 
 *argmin overdrive: objective 1.44467e-12 via AL[lbfgs(250) >> newton(30)], stationary, ||grad||_inf 3.6e-15, violation 5.6e-16  (0.13 s) · backend `cpu-accelerate-f64`*
 
@@ -19,6 +19,8 @@ Check: the waveform matches scipy's integration of the same ODE to its periodic 
 
 | | |
 |---|---|
+| program | **changed from sel's**: see [the program that ran](#the-program-that-ran) |
+| input data | none: the program is self-contained |
 | backend | `cpu-accelerate-f64` |
 | machine | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 |
 | solver | `AL[lbfgs(250) >> newton(30)]` |
@@ -31,8 +33,8 @@ Check: the waveform matches scipy's integration of the same ODE to its periodic 
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
 | cold | **0.50 s** | 10.0 s | 0.29 s |
-| warm | **0.49 s** (best of 3) | 7.93 s | 68.1 ms |
-| sel's time over sel2metal's | cold 20.0x, warm 16.1x | | |
+| warm | **0.48 s** (best of 3) | 7.93 s | 68.1 ms |
+| sel's time over sel2metal's | cold 19.9x, warm 16.6x | | |
 
 - **Agreement:** `PASS: largest difference 1.6e-15, tolerance 1e-03`, against sel's published answer for the same inputs.
 - **What the solver said:** overdrive: stationary, 1406 iterations, max gradient 4.9e-16, constraint violation 4.4e-16.
@@ -40,9 +42,10 @@ Check: the waveform matches scipy's integration of the same ODE to its periodic 
 - **Caveats:**
   - The two cold times do not start at the same place. sel's starts at its process's first import, so it includes loading Python and JAX and compiling with XLA. sel2metal's starts at the first solve in a fresh process: reading the `.sel` file, parsing, lowering, differentiating, compiling Metal pipelines where it uses them, and solving. It leaves out starting the process and loading the input data.
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
+  - The timed case runs sel's program as written. The figure above is of the changed, smaller program, so the two solves on this page are not the same.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
 
-*sel2metal `ad0de55`, sel `e7667ba`, benchmark run 2026-12-21T14:06Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
@@ -51,7 +54,24 @@ Check: the waveform matches scipy's integration of the same ODE to its periodic 
 
 <img src="overdrive.png" width="760" alt="overdrive">
 
-<details><summary>live-imported <code>overdrive/overdrive.sel</code> (from <code>$SEL_REPO</code>)</summary>
+## The program that ran
+
+**Changed from sel's `overdrive/overdrive.sel`.** The gallery makes it smaller or shorter so that all 70 figures build in a few minutes. The figure, the status and the time on this page are for the changed program.
+
+```diff
+- overdrive via lbfgs(600) >> newton disc u: cheb(128) quad 320
++ overdrive via lbfgs(250) >> newton disc u: cheb(96) quad 220
+```
+
+After the solve, these lines are evaluated to sample the answer for the figure. They do not change the solve.
+
+```sel
+gt[i: 0..300] = i / 300
+gvin[i: 0..300] = vin(i / 300)
+gvout[i: 0..300] = vout(i / 300)
+```
+
+<details><summary>the program as it ran</summary>
 
 ```sel
 Vin   = 0.25
@@ -78,7 +98,7 @@ overdrive = @[u: R -> R]
         vd(t)   = vout(t) - u(t) / A
         dvdf(t) = '[t] vd(t)
 
-overdrive via lbfgs(600) >> newton disc u: cheb(128) quad 320
+overdrive via lbfgs(250) >> newton disc u: cheb(96) quad 220
 ```
 
 </details>
