@@ -10,7 +10,7 @@
 
 Check: eight Coulomb states land on −1/(2n²) (degenerate to 1e-7); every screened level matches a Richardson-extrapolated FD eigensolver; E(3s)&lt;E(3p)&lt;E(3d) and E(4s)&lt;E(3d) — the aufbau inversion — with every witness certified; twelve rungs solve via eigen (the global optimum, no start), and the three the eigen witness refuses to certify stay iterative — on 3d the refusal is earned, a 2e-4 gap pinned as a check.
 
-*argmin z3d: objective -0.0768565 via AL[newton(30)], stationary, ||grad||_inf 8.8e-13, violation 1.9e-14  (0.67 s) · backend `cpu-accelerate-f64`*
+*argmin z3d: objective -0.0768565 via AL[newton(30)], stationary, ||grad||_inf 8.8e-13, violation 1.9e-14  (0.66 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

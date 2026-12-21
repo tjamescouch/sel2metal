@@ -10,7 +10,7 @@
 
 Check: the quadratic two match exact DCT closed forms, the nonlinear three match scipy.
 
-*argmin l1_tv: objective 236.393 via lbfgs(2500), stationary, ||grad||_inf 2.1e-08  (0.42 s) · backend `cpu-accelerate-f64`*
+*argmin l1_tv: objective 236.393 via lbfgs(2500), stationary, ||grad||_inf 6.1e-07  (0.71 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ## performance vs published `sel`
 

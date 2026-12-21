@@ -10,7 +10,7 @@
 
 The whole problem is three lines:
 
-*argmin area: objective 1.16242 via lbfgs(100) >> newton(30), stationary, ||grad||_inf 5.9e-17  (0.14 s) · backend `cpu-accelerate-f64`*
+*argmin area: objective 1.16242 via lbfgs(100) >> newton(30), stationary, ||grad||_inf 1.3e-15  (0.90 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ## performance vs published `sel`
 

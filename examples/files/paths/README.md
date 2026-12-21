@@ -10,7 +10,7 @@
 
 Check: the recurrence, Dijkstra, scipy's LP solver and A* all agree to 0.0; the argmax lands 5e-5 away.
 
-*argmax field: objective 62.0168 via AL[lbfgs(2500)], stationary, ||grad||_inf 7.1e-08, violation 5.0e-09  (3.49 s) · backend `cpu-accelerate-f64`*
+*argmax field: objective 62.0168 via AL[lbfgs(2500)], stationary, ||grad||_inf 7.1e-08, violation 5.0e-09  (3.53 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

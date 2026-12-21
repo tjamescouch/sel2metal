@@ -10,7 +10,7 @@
 
 Check: the shipped numpy decoder matches SEL's forward pass to 2e-15, and the VAE beats PCA at the same bit budget by 1.0 dB — while the README's accounting keeps the losses: JPEG wins at every size tried, PCA wins on smooth photographic content, and bit allocation wins nothing because the KL already whitened the latents.
 
-*argmin elbo: objective 996.778 via adam(lr=0.003, steps=1200), converged, ||grad||_inf 62  (6.09 s) · backend `cpu-accelerate-f64`*
+*argmin elbo: objective 996.778 via adam(lr=0.003, steps=1200), converged, ||grad||_inf 62  (4.14 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ```math
 \min_{\theta,\phi}\ \mathbb E_{x,\,\varepsilon}\Big[\tfrac{1}{2\sigma^2}\big\|g_\theta(z)-x\big\|^2+\sum_i\mathrm{KL}\big(\mathcal N(\mu_i,\sigma_i)\,\big\|\,\mathcal N(0,1)\big)\Big],\qquad z=\mu_\phi(x)+\sigma_\phi(x)\,\varepsilon

@@ -10,7 +10,7 @@
 
 Check: the matrix written out by hand, and numpy's eigenvalues to 1e-12.
 
-*argmin ground: objective -0.879142 via eigen, eigen, ||grad||_inf 2.2e-15  (0.62 ms) · backend `cpu-accelerate-f64`*
+*argmin ground: objective -0.879142 via eigen, eigen, ||grad||_inf 1.3e-15, violation 1.2e-15  (23.2 ms) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ## performance vs published `sel`
 

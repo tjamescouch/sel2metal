@@ -10,7 +10,7 @@
 
 Check: the SEL sgd rule reproduces <code>via sgd</code> exactly.
 
-*argmin fit: objective 7.44071e-10 via rule(500), converged, ||grad||_inf 0.0011  (4.4 ms) · backend `cpu-accelerate-f64`*
+*argmin fit: objective 7.44071e-10 via rule(500), converged, ||grad||_inf 0.0011  (1.47 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ## performance vs published `sel`
 

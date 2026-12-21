@@ -10,7 +10,7 @@
 
 Check: 26 compositions match the equilibrium-constant route to 5e-5 mol, and the atoms balance to 1e-6.
 
-*argmin eq: objective -205.979 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.5e-13, violation 9.5e-10  (2.8 ms) · backend `cpu-accelerate-f64`*
+*argmin eq: objective -205.979 via AL[lbfgs(2500)], stationary, ||grad||_inf 7.2e-10, violation 3.7e-11  (0.53 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ## performance vs published `sel`
 

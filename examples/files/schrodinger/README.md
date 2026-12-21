@@ -10,7 +10,7 @@
 
 Check: harmonic well exact to 4e-12; the double-well tunnelling pair matches an independent eigensolver.
 
-*argmin w1: objective 0.948253 via AL[newton(30)], stationary, ||grad||_inf 4.6e-14, violation 4.0e-15  (35.7 ms) · backend `cpu-accelerate-f64`*
+*argmin w1: objective 0.948253 via AL[newton(30)], stationary, ||grad||_inf 4.6e-14, violation 4.0e-15  (36.0 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

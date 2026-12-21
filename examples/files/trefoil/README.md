@@ -10,7 +10,7 @@
 
 Check: a DST spectral solve.
 
-*argmin field: objective -2.49032e-06 via newton(30), stationary, ||grad||_inf 6.3e-11  (1.61 s) · backend `cpu-accelerate-f64`*
+*argmin field: objective -2.49032e-06 via newton(30), stationary, ||grad||_inf 1.7e-10  (1.36 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ## performance vs published `sel`
 

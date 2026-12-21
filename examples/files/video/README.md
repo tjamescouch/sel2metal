@@ -10,7 +10,7 @@
 
 Check: SEL matches an independent CG solve to 2.5e-4 px, the flow recovers the true pan to 0.13 px, prediction is worth 19 dB — and the accounting shows dense motion costing more than it saves, while block motion brings the clip to 35% of all-intra.
 
-*argmin flow: objective 0.00294718 via lbfgs(2500), stationary, ||grad||_inf 6.5e-11  (6.26 s) · backend `cpu-accelerate-f64`*
+*argmin flow: objective 0.00294718 via lbfgs(2500), stationary, ||grad||_inf 6.0e-10  (5.37 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ## performance vs published `sel`
 

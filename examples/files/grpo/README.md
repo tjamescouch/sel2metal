@@ -10,7 +10,7 @@
 
 Check: the surrogate's gradient matches the policy-gradient formula to 1e-12.
 
-*argmax th: objective 0.0123534 via adam(lr=0.05, steps=4), converged, ||grad||_inf 0.0078  (0.10 s) · backend `cpu-accelerate-f64`*
+*argmax th: objective 0.0125372 via adam(lr=0.05, steps=4), converged, ||grad||_inf 0.0078  (1.10 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ```math
 \theta_k=\arg\max_{W}\ \mathbb E_c\Big[\tfrac1G\sum_g\min\big(\rho_gA_g,\ \mathrm{clip}(\rho_g,1 \pm \epsilon)\,A_g\big)\Big]-\beta\,\mathrm{KL}\big(\pi_W\|\pi_{W_0}\big),\quad\rho_g=\tfrac{\pi_W(s_g|c)}{\pi_{\theta_{k-1}}(s_g|c)},\ A_g=\tfrac{R_g-\bar R}{\mathrm{std}(R)}

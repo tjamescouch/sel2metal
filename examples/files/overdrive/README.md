@@ -10,7 +10,7 @@
 
 Check: the waveform matches scipy's integration of the same ODE to its periodic steady state (~2e-5), the clean gain lands on the RC closed form to 1%, THD climbs 9.4% → 17.9% with drive, and every even harmonic sits at the −100 dB floor.
 
-*argmin overdrive: objective 1.44467e-12 via AL[lbfgs(250) >> newton(30)], stationary, ||grad||_inf 3.6e-15, violation 5.6e-16  (0.13 s) · backend `cpu-accelerate-f64`*
+*argmin overdrive: objective 1.44467e-12 via AL[lbfgs(250) >> newton(30)], stationary, ||grad||_inf 5.0e-14, violation 1.2e-14  (5.37 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ## performance vs published `sel`
 

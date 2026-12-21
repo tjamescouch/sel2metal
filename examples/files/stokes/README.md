@@ -10,7 +10,7 @@
 
 Check: exact to 2e-9.
 
-*argmin stokes: objective -0.00413757 via AL[newton(30)], stationary, ||grad||_inf 2.9e-12, violation 4.5e-10  (1.32 s) · backend `cpu-accelerate-f64`*
+*argmin stokes: objective -0.00413757 via AL[newton(30)], stationary, ||grad||_inf 3.0e-12, violation 4.5e-10  (5.78 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ```math
 \min_{u}\ \int_0^1\int_0^1\Big(\tfrac12\,\lVert\nabla u\rVert^2 - f\cdot u\Big)\,dx\,dy\quad\text{s.t.}\quad \nabla\cdot u = 0

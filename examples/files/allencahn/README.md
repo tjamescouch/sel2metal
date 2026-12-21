@@ -10,7 +10,7 @@
 
 Check: the conjugate program agrees to 1e-12, and the wall matches the 1D tanh profile within 10%.
 
-*argmin ac: objective 0.495513 via lbfgs(200) >> newton(30), stationary, ||grad||_inf 1.7e-16  (61.7 ms) · backend `cpu-accelerate-f64`*
+*argmin ac: objective 0.495513 via lbfgs(200) >> newton(30), stationary, ||grad||_inf 8.4e-12  (0.47 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ```math
 \min_{v}\ \int_{-1}^{1}\int_{-1}^{1}\Big(\tfrac{\varepsilon^2}{2}|\nabla u|^2 + \tfrac14\,(u^2-1)^2\Big)\,dx\,dy,\qquad u = (x^2{-}y^2) + (1{-}x^2)(1{-}y^2)\,v

@@ -10,7 +10,7 @@
 
 Check: closed forms throughout, and scipy's scalar search lands on the same λ.
 
-*argmin tune: objective 149.748 via lbfgs(2500), stationary, ||grad||_inf 3.0e-13  (8.6 ms) · backend `cpu-accelerate-f64`*
+*argmin tune: objective 149.748 via lbfgs(2500), stationary, ||grad||_inf 3.0e-13  (3.42 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ```math
 \min_{\lambda\ge 0}\ \big\|y_{\mathrm{va}}-X_{\mathrm{va}}\,w^*(\lambda)\big\|^2,\qquad w^*(\lambda)=\arg\min_{w}\ \|y_{\mathrm{tr}}-X_{\mathrm{tr}}\,w\|^2+\lambda\|w\|^2

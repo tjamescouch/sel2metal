@@ -10,7 +10,7 @@
 
 Fourier coefficients as unknowns; Newton, integrated without sel, keeps the bodies on the curve to 2e-6.
 
-*argmin orbit: objective 3.87898 via lbfgs(2500), stationary, ||grad||_inf 2.0e-13  (2.6 ms) · backend `cpu-accelerate-f64`*
+*argmin orbit: objective 3.87898 via lbfgs(2500), stationary, ||grad||_inf 2.0e-13  (29.9 ms) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ```math
 \min_{A,B}\ \tfrac{n}{2}\,\overline{|\dot q|^2}+\tfrac{n}{2}\sum_{d=1}^{n-1}\overline{\big\|q(t)-q(t+\tfrac{2\pi d}{n})\big\|^{-1}},\qquad q(t)=\Big(\sum_k A_k\cos\,(k{+}1)t,\ \sum_k B_k\sin\,(k{+}1)t\Big)

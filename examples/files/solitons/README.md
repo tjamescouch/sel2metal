@@ -10,7 +10,7 @@
 
 Check: the first three equal their exact energies 2√2/3, π and 4π to 5e-9, and the Skyrmion matches a scipy boundary-value solve.
 
-*argmin skyrmion: objective 1.23145 via lbfgs(400) >> newton(30), stationary, ||grad||_inf 8.8e-11  (0.55 s) · backend `cpu-accelerate-f64`*
+*argmin skyrmion: objective 1.23145 via lbfgs(400) >> newton(30), stationary, ||grad||_inf 8.8e-11  (0.56 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
