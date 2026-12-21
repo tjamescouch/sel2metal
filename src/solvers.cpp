@@ -232,13 +232,15 @@ struct FlatParamLayout {
                        (static_cast<uint64_t>(p + 1) * 0x94D049BB133111EBULL);
         std::mt19937_64 rng(s64);
         if (ps.init_kind == "glorot") {
-          double fan_in = ps.shape.size() >= 2
-                              ? static_cast<double>(ps.shape[1])
-                              : (ps.shape.size() == 1 ? static_cast<double>(ps.shape[0]) : 1.0);
-          double fan_out = ps.shape.size() >= 1 ? static_cast<double>(ps.shape[0]) : 1.0;
-          double limit = std::sqrt(6.0 / (fan_in + fan_out));
-          std::uniform_real_distribution<double> dist(-limit, limit);
-          for (size_t k = 0; k < sz; ++k) x[off + k] = dist(rng);
+          // sel's rule: normal / sqrt(last dimension), and zeros for a vector
+          if (ps.shape.size() >= 2) {
+            std::normal_distribution<double> dist(
+                0.0, 1.0 / std::sqrt(static_cast<double>(ps.shape.back())));
+            for (size_t k = 0; k < sz; ++k) x[off + k] = dist(rng);
+          } else {
+            std::fill(x.begin() + static_cast<ptrdiff_t>(off),
+                      x.begin() + static_cast<ptrdiff_t>(off + sz), 0.0);
+          }
         } else {
           std::normal_distribution<double> dist(0.0, 1.0);
           for (size_t k = 0; k < sz; ++k) x[off + k] = dist(rng);
@@ -1022,7 +1024,9 @@ int run_first_order_stage(GraphRunner& runner,
     if (inp.is_minibatch_index && inp.dataset_rows > 0) mb_specs.push_back(&inp);
   }
 
-  std::mt19937_64 rng(0xD1B54A32D192ED03ULL ^ (static_cast<uint64_t>(seed + 17) * 1315423911ULL));
+  // the batches follow the program's seed as the start does (sel: one seed for both)
+  std::mt19937_64 rng(0xD1B54A32D192ED03ULL ^ (static_cast<uint64_t>(seed + 17) * 1315423911ULL) ^
+                      (static_cast<uint64_t>(strat.program_seed) * 0x9FB21C651E98DF25ULL));
 
   for (int t = 1; t <= steps; ++t) {
     double lr = scheduled_lr(base_lr, t, steps, strat.warmup_steps, strat.cosine_decay);
@@ -1270,7 +1274,8 @@ int run_rule_stage(GraphRunner& runner,
   for (const auto& inp : runner.graph.inputs) {
     if (inp.is_minibatch_index && inp.dataset_rows > 0) mb_specs.push_back(&inp);
   }
-  std::mt19937_64 rng(0x9E3779B97F4A7C15ULL ^ (static_cast<uint64_t>(seed + 29) * 2654435761ULL));
+  std::mt19937_64 rng(0x9E3779B97F4A7C15ULL ^ (static_cast<uint64_t>(seed + 29) * 2654435761ULL) ^
+                      (static_cast<uint64_t>(target.strategy.program_seed) * 0x9FB21C651E98DF25ULL));
 
   for (int t = 1; t <= steps; ++t) {
     std::unordered_map<std::string, std::vector<double>> mb_in;
@@ -2202,7 +2207,8 @@ TargetResult solve_saddle_target(const CompiledTarget& target, const RunOptions&
 
   int seed = target.strategy.has_seeds ? target.strategy.seed_lo : 0;
   std::vector<double> z = layout.init_for_seed(g.params, target.strategy.has_seeds, seed);
-  std::mt19937_64 rng(0xB5297A4D594F6E6DULL ^ static_cast<uint64_t>(seed + 13));
+  std::mt19937_64 rng(0xB5297A4D594F6E6DULL ^ static_cast<uint64_t>(seed + 13) ^
+                      (static_cast<uint64_t>(target.strategy.program_seed) * 0x9FB21C651E98DF25ULL));
 
   auto sample_mb = [&]() {
     std::unordered_map<std::string, std::vector<double>> mb_in;
