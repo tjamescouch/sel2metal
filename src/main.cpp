@@ -91,9 +91,9 @@ void print_usage(std::ostream& os) {
   os << "sel2metal — native Selection Calculus (.sel) to Metal Shading Language (.metal) compiler\n"
      << "Zero Python, zero JAX, zero external runtime dependencies.\n\n"
      << "Usage:\n"
-     << "  sel2metal run   <file.sel> [target] [--data in.npz] [--data-dir dir] [--backend auto|metal-df64|metal-f32|cpu] [--out out.npz]\n"
-     << "  sel2metal emit  <file.sel> [target] [-o out.metal] [--precision df64|f32] [--data in.npz] [--data-dir dir]\n"
-     << "  sel2metal ir    <file.sel> [target] [--data in.npz] [--data-dir dir]\n"
+     << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cpu] [--out out.npz]\n"
+     << "  sel2metal emit  <file.sel> [target] [-o out.metal] [--precision df64|f32] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
+     << "  sel2metal ir    <file.sel> [target] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal parse <file.sel> [--unicode]\n"
      << "  sel2metal info\n";
 }
@@ -145,6 +145,8 @@ int main(int argc, char** argv) {
     std::string out_path;
     std::string backend_str = "auto";
     std::string prec_str = "df64";
+    std::vector<std::string> via_overrides;
+    int seed_val = 0;
     bool unicode = false;
     bool require_gpu = false;
     if (const char* env_req = std::getenv("SEL2METAL_REQUIRE_GPU")) {
@@ -164,6 +166,10 @@ int main(int argc, char** argv) {
         backend_str = argv[++i];
       } else if (a == "--precision" && i + 1 < argc) {
         prec_str = argv[++i];
+      } else if (a == "--via" && i + 1 < argc) {
+        via_overrides.push_back(argv[++i]);
+      } else if (a == "--seed" && i + 1 < argc) {
+        seed_val = std::stoi(argv[++i]);
       } else if (a == "--unicode" || a == "-u") {
         unicode = true;
       } else if (a == "--require-gpu") {
@@ -179,12 +185,31 @@ int main(int argc, char** argv) {
       throw std::runtime_error("missing <file.sel> path for '" + cmd + "'");
     }
     sel_file = pos[0];
-    if (pos.size() >= 2) target_name = pos[1];
-    if (pos.size() > 2) {
-      throw std::runtime_error("unexpected extra positional argument '" + pos[2] + "'");
+    std::vector<std::string> multi_targets;
+    if (pos.size() == 2) {
+      target_name = pos[1];
+    } else if (pos.size() > 2) {
+      if (cmd == "run") {
+        multi_targets.assign(pos.begin() + 1, pos.end());
+      } else {
+        throw std::runtime_error("unexpected extra positional argument '" + pos[2] + "'");
+      }
     }
 
     std::string src = read_text_file(sel_file);
+    for (const auto& vspec : via_overrides) {
+      std::string line = vspec;
+      if (line.find(" via ") == std::string::npos) {
+        std::string def_tgt =
+            !target_name.empty() ? target_name : (!multi_targets.empty() ? multi_targets[0] : "");
+        if (def_tgt.empty()) {
+          throw std::runtime_error(
+              "--via without '<target> via ...' requires an explicit target argument");
+        }
+        line = def_tgt + " via " + line;
+      }
+      src += "\n" + line + "\n";
+    }
 
     if (cmd == "parse") {
       auto stmts = parse_program(src);
@@ -204,6 +229,8 @@ int main(int argc, char** argv) {
 
     LowerOptions lopts;
     lopts.target_name = target_name;
+    lopts.target_names = multi_targets;
+    lopts.seed = seed_val;
     lopts.base_dir = fs::path(sel_file).parent_path().string();
     lopts.fallback_dir = fallback_dir;
 

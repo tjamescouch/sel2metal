@@ -349,6 +349,15 @@ class ParserImpl {
     return SDef{std::move(lhs.name), std::move(lhs.params), std::move(lhs.index), expr(0), {}};
   }
 
+  size_t match_option_target(size_t k) const {
+    if (peek(k).kind != "NAME") return 0;
+    size_t pos = k + 1;
+    while (peek(pos).is_op({"."}) && peek(pos + 1).kind == "NAME") {
+      pos += 2;
+    }
+    return peek(pos).is_op({":"}) ? (pos + 1 - k) : 0;
+  }
+
   StmtPtr strategy() {
     std::string target = advance().value;
     advance();  // via
@@ -362,16 +371,20 @@ class ParserImpl {
     while (true) {
       if (peek().kind == "NAME") {
         key = advance().value;
-      } else if (!key.empty() && peek().is_op({","}) && peek(1).kind == "NAME" &&
-                 peek(2).is_op({":"})) {
+      } else if (!key.empty() && peek().is_op({","}) && match_option_target(1) > 0) {
         advance();
       } else {
         break;
       }
       std::optional<std::string> tgt;
-      if (peek().kind == "NAME" && peek(1).is_op({":"})) {
-        tgt = advance().value;
-        advance();
+      if (match_option_target(0) > 0) {
+        std::string s = advance().value;
+        while (peek().is_op({"."})) {
+          advance();
+          s += "." + advance().value;
+        }
+        expect_op(":");
+        tgt = std::move(s);
       }
       opts.push_back(SOption{key, std::move(tgt), strat_value()});
     }
