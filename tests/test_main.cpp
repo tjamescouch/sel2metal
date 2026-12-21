@@ -265,6 +265,35 @@ void test_npz_roundtrip() {
   CHECK(res.value_shape == (Shape{2}));
   CHECK_NEAR(res.value[0], 0.66, 1e-14);
   CHECK_NEAR(res.value[1], -1.305, 1e-14);
+
+  // Dotted module parameter `start mod0.W: ...` AST round-trip & `p::` checkpoint evaluation bypass
+  const char* mod_ckpt_src = R"(
+lin(n, m) ? W[m, n], b[m] = \x. W x + b
+net = lin(2, 2)
+D = data([[1.0, 2.0], [3.0, -1.0]], [0, 1])
+fit = @ E[(x, y) ~ D] xent(net x, y)
+fit via adam(0.1, 200) start lin0.W: W0, lin0.b: b0
+held = E[(x, y) ~ D] ||net x||^2
+)";
+  auto m_stmts = parse_program(mod_ckpt_src);
+  CHECK(program_equal(parse_program(to_ascii(m_stmts)), m_stmts));
+  CHECK(program_equal(parse_program(to_unicode(m_stmts)), m_stmts));
+
+  const char* mod_pre_src = R"(
+lin(n, m) ? W[m, n], b[m] = \x. W x + b
+net = lin(2, 2)
+D = data([[1.0, 2.0]], [0])
+fit = @ E[(x, y) ~ D] xent(net x, y)
+fit via adam(0.5, 50)
+out_y = net ([1.0, 2.0])
+)";
+  DataMap ckpt_dm;
+  ckpt_dm["p::lin0.W"] = TensorData{{2, 2}, {2.0, -1.0, 0.5, 3.0}};
+  ckpt_dm["p::lin0.b"] = TensorData{{2}, {0.25, -0.75}};
+  auto r_out = execute_sel_program(mod_pre_src, ckpt_dm, target_opts("out_y"), cpu_run_opts());
+  CHECK(r_out.size() == 1);
+  CHECK_NEAR(r_out[0].value[0], 0.25, 1e-14);
+  CHECK_NEAR(r_out[0].value[1], 5.75, 1e-14);
 }
 
 void test_vjp_against_finite_differences() {

@@ -801,6 +801,7 @@ class Lowerer {
   std::unordered_map<const Expr*, std::vector<SDef>> expr_where_map;
 
   Lowerer(const DataMap& d, LowerOptions o) : ext_data(d), opts(std::move(o)) {
+    param_seed_counter = 1001 + static_cast<uint64_t>(opts.seed) * 10007ULL;
     draw_seed_counter = 7001 + static_cast<uint64_t>(opts.seed) * 9973ULL;
   }
 
@@ -5889,6 +5890,7 @@ class Lowerer {
     std::vector<std::shared_ptr<SlotDef>> decision_slots;
     std::unordered_map<std::string, ChebFnVal> cheb_fns; // var_name -> ChebFnVal
     std::vector<std::string> outer_var_names; // top-level named vars/funs (excluding inner saddle)
+    bool all_preloaded_from_data = false;
   };
 
   bool check_is_saddle(const EBinder& outer, const LEnvPtr& env) {
@@ -6371,6 +6373,37 @@ class Lowerer {
                         "' has no decision variables (use ?w, @[w: ...], or a parameterized module)");
     }
 
+    // Auto-populate explicit_start from external .npz data when supplied under
+    // `<target>.<slot>`, `p::<slot>` (checkpoint archive prefix), or dotted `<mod>.<param>`.
+    size_t preloaded_from_ext_count = 0;
+    for (const auto& s : decision_slots) {
+      const TensorData* found_td = nullptr;
+      std::string k1 = name + "." + s->name;
+      std::string k2 = "p::" + s->name;
+      if (auto it1 = ext_data.find(k1); it1 != ext_data.end()) {
+        found_td = &it1->second;
+      } else if (auto it2 = ext_data.find(k2); it2 != ext_data.end()) {
+        found_td = &it2->second;
+      } else if (s->name.find('.') != std::string::npos) {
+        if (auto it3 = ext_data.find(s->name); it3 != ext_data.end()) {
+          found_td = &it3->second;
+        }
+      }
+      if (found_td != nullptr) {
+        if (found_td->shape != *s->shape) {
+          throw RefuseError("external start data for '" + s->name + "' has shape " +
+                            format_shape(found_td->shape) + ", expected " +
+                            format_shape(*s->shape));
+        }
+        if (!s->explicit_start.has_value()) {
+          s->explicit_start = found_td->values;
+        }
+        ++preloaded_from_ext_count;
+      }
+    }
+    bool all_slots_preloaded =
+        !decision_slots.empty() && (preloaded_from_ext_count == decision_slots.size());
+
     // Apply optional warm-start vector (used by iterated selection recurrences `th[k]`)
     if (warm_start_vec.has_value()) {
       size_t total = 0;
@@ -6437,6 +6470,7 @@ class Lowerer {
       out_meta->decision_slots = decision_slots;
       out_meta->cheb_fns = cheb_fns;
       out_meta->outer_var_names = outer_var_names;
+      out_meta->all_preloaded_from_data = all_slots_preloaded;
     }
 
     active_decision_set.clear();
@@ -6901,7 +6935,8 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
   auto env = lw.make_root_env();
   ProgramPlan plan = setup_program_env(lw, env, stmts);
 
-  auto solve_and_publish_sel = [&](const std::string& nm) -> TargetResult {
+  auto solve_and_publish_sel = [&](const std::string& nm,
+                                   bool allow_preloaded_bypass = false) -> TargetResult {
     IRGraph pg;
     lw.reset_graph_context(&pg);
     LVal val = lw.lookup(env, nm);
@@ -6911,6 +6946,17 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
     const auto& sv = std::get<SelectionVal>(val.v);
     Lowerer::SelectionMeta meta;
     CompiledTarget ct = lw.compile_selection(nm, sv, &meta);
+    if (allow_preloaded_bypass && meta.all_preloaded_from_data) {
+      TargetResult pre;
+      pre.name = nm;
+      pre.kind = ct.kind;
+      pre.status = "preloaded";
+      for (const auto& ps : ct.val_grad_graph.params) {
+        pre.params.push_back(ParamResult{ps.name, ps.shape, ps.init_values});
+      }
+      lw.publish_selection_solution(env, nm, sv, meta, pre.params, 0.0);
+      return pre;
+    }
     TargetResult res = run_target(ct, ropts);
     lw.publish_selection_solution(env, nm, sv, meta, res.params, res.objective);
     return res;
@@ -7019,7 +7065,7 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
                     std::holds_alternative<IteratedSelectionVal>(v.v);
       if (req_set.count(nm)) {
         if (is_sel) {
-          solved_map[nm] = solve_and_publish_sel(nm);
+          solved_map[nm] = solve_and_publish_sel(nm, /*allow_preloaded_bypass=*/false);
         } else if (is_non_runnable_meta_val(v)) {
           throw RefuseError("'" + nm +
                             "' is a function/module or dataset, not a runnable tensor or selection");
@@ -7028,7 +7074,7 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
         }
         if (--remaining_req == 0) break;
       } else if (is_sel) {
-        (void)solve_and_publish_sel(nm);
+        (void)solve_and_publish_sel(nm, /*allow_preloaded_bypass=*/true);
       }
     }
 
