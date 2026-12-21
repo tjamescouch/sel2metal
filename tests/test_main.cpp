@@ -3,6 +3,7 @@
 #include "data_loader.hpp"
 #include "exec_cpu.hpp"
 #include "ir.hpp"
+#include "ir_ops.hpp"
 #include "lexer.hpp"
 #include "lower.hpp"
 #include "metal_runtime.hpp"
@@ -1251,6 +1252,141 @@ void test_weight_applied_across_a_batch_is_not_copied() {
   for (int k = 0; k < 6; ++k) CHECK_NEAR(rs[0].value[static_cast<size_t>(k)], want[k], 1e-14);
 }
 
+// The CPU executor's Permute and Broadcast walk runs of values, and a matrix
+// product reads a transposed operand through a BLAS flag in place of a copy.
+// Each is checked here against the index formula, written out the slow way.
+void test_cpu_permute_broadcast_and_transposed_products() {
+  uint64_t state = 0x2545F4914F6CDD1DULL;
+  auto next = [&]() {
+    state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+    return static_cast<double>((state >> 11) % 2000001) / 1e6 - 1.0;
+  };
+  auto filled = [&](const Shape& sh) {
+    std::vector<double> v(static_cast<size_t>(shape_numel(sh)));
+    for (double& q : v) q = next();
+    return v;
+  };
+  auto strides_of = [](const Shape& sh) {
+    std::vector<int64_t> st(sh.size(), 1);
+    for (int i = static_cast<int>(sh.size()) - 2; i >= 0; --i) {
+      st[static_cast<size_t>(i)] = st[static_cast<size_t>(i + 1)] * sh[static_cast<size_t>(i + 1)];
+    }
+    return st;
+  };
+
+  // permutations: every order of a rank-3 and several of a rank-4 and rank-5 shape
+  const std::vector<std::pair<Shape, std::vector<int>>> perms = {
+      {{2, 3, 4}, {0, 1, 2}}, {{2, 3, 4}, {0, 2, 1}}, {{2, 3, 4}, {1, 0, 2}}, {{2, 3, 4}, {1, 2, 0}},
+      {{2, 3, 4}, {2, 0, 1}}, {{2, 3, 4}, {2, 1, 0}}, {{5, 7}, {1, 0}},       {{6}, {0}},
+      {{2, 3, 4, 5}, {2, 3, 0, 1}}, {{2, 3, 4, 5}, {1, 0, 2, 3}}, {{2, 3, 4, 5}, {0, 3, 1, 2}},
+      {{3, 1, 4, 2}, {3, 2, 1, 0}}, {{2, 3, 2, 3, 2}, {4, 0, 3, 1, 2}}, {{2, 3, 2, 3, 2}, {1, 0, 2, 3, 4}}};
+  int permutes = 0;
+  for (const auto& [sh, perm] : perms) {
+    IRGraph g;
+    const auto x = filled(sh);
+    ValueId p = ir_permute(g, g.add_const(sh, x), perm);
+    g.outputs = {p};
+    const auto got = execute_ir_cpu(g, {})[0];
+    const Shape so = g.node(p).shape;
+    const auto si = strides_of(sh), st = strides_of(so);
+    for (size_t lin = 0; lin < got.size(); ++lin) {
+      int64_t rem = static_cast<int64_t>(lin), off = 0;
+      for (size_t d = 0; d < so.size(); ++d) {
+        off += (rem / st[d]) * si[static_cast<size_t>(perm[d])];
+        rem %= st[d];
+      }
+      CHECK(got[lin] == x[static_cast<size_t>(off)]);
+    }
+    ++permutes;
+  }
+
+  // broadcasts: stretched dimensions at the front, the back, the middle, and mixed
+  const std::vector<std::pair<Shape, Shape>> casts = {
+      {{1, 4}, {3, 4}},       {{3, 1}, {3, 4}},       {{1, 1, 5}, {2, 3, 5}}, {{2, 1, 1}, {2, 3, 5}},
+      {{1, 3, 1}, {2, 3, 5}}, {{2, 1, 5}, {2, 3, 5}}, {{1, 3, 1, 2}, {4, 3, 5, 2}},
+      {{4, 1, 5, 1}, {4, 3, 5, 2}}, {{2, 3}, {2, 3}}, {{1, 1}, {3, 2}}, {{1, 2, 1, 2, 1}, {3, 2, 3, 2, 3}}};
+  int broadcasts = 0;
+  for (const auto& [sh, target] : casts) {
+    IRGraph g;
+    const auto x = filled(sh);
+    ValueId b = ir_broadcast(g, g.add_const(sh, x), target);
+    g.outputs = {b};
+    const auto got = execute_ir_cpu(g, {})[0];
+    const auto si = strides_of(sh), st = strides_of(target);
+    CHECK(static_cast<int64_t>(got.size()) == shape_numel(target));
+    for (size_t lin = 0; lin < got.size(); ++lin) {
+      int64_t rem = static_cast<int64_t>(lin), off = 0;
+      for (size_t d = 0; d < target.size(); ++d) {
+        if (sh[d] > 1) off += (rem / st[d]) * si[d];
+        rem %= st[d];
+      }
+      CHECK(got[lin] == x[static_cast<size_t>(off)]);
+    }
+    ++broadcasts;
+  }
+
+  // products with a transposed left operand, right operand, and both; the
+  // transposes are read by nothing else, so none of them is written out
+  auto naive = [](const std::vector<double>& a, const std::vector<double>& b, int m, int k, int n) {
+    std::vector<double> c(static_cast<size_t>(m * n), 0.0);
+    for (int i = 0; i < m; ++i) {
+      for (int j = 0; j < n; ++j) {
+        for (int q = 0; q < k; ++q) {
+          c[static_cast<size_t>(i * n + j)] += a[static_cast<size_t>(i * k + q)] * b[static_cast<size_t>(q * n + j)];
+        }
+      }
+    }
+    return c;
+  };
+  auto transposed = [](const std::vector<double>& a, int rows, int cols) {
+    std::vector<double> t(a.size());
+    for (int i = 0; i < rows; ++i) {
+      for (int j = 0; j < cols; ++j) t[static_cast<size_t>(j * rows + i)] = a[static_cast<size_t>(i * cols + j)];
+    }
+    return t;
+  };
+  const int M = 3, K = 5, N = 4;
+  for (int which = 0; which < 4; ++which) {
+    const bool ta = which & 1, tb = which & 2;
+    IRGraph g;
+    const auto a = filled(ta ? Shape{K, M} : Shape{M, K});     // as stored
+    const auto b = filled(tb ? Shape{N, K} : Shape{K, N});
+    ValueId av = g.add_const(ta ? Shape{K, M} : Shape{M, K}, a);
+    ValueId bv = g.add_const(tb ? Shape{N, K} : Shape{K, N}, b);
+    if (ta) av = ir_permute(g, av, {1, 0});
+    if (tb) bv = ir_permute(g, bv, {1, 0});
+    g.outputs = {ir_matmul(g, av, bv)};
+    const auto got = execute_ir_cpu(g, {})[0];
+    const auto want = naive(ta ? transposed(a, K, M) : a, tb ? transposed(b, N, K) : b, M, K, N);
+    for (size_t i = 0; i < want.size(); ++i) CHECK_NEAR(got[i], want[i], 1e-14);
+
+    // batched, two of them, and here the transpose is also returned, so it must be written
+    IRGraph gb;
+    const auto a2 = filled(ta ? Shape{2, K, M} : Shape{2, M, K});
+    const auto b2 = filled(tb ? Shape{2, N, K} : Shape{2, K, N});
+    ValueId a2v = gb.add_const(ta ? Shape{2, K, M} : Shape{2, M, K}, a2);
+    ValueId b2v = gb.add_const(tb ? Shape{2, N, K} : Shape{2, K, N}, b2);
+    if (ta) a2v = ir_permute(gb, a2v, {0, 2, 1});
+    if (tb) b2v = ir_permute(gb, b2v, {0, 2, 1});
+    gb.outputs = {ir_bmm(gb, a2v, b2v), a2v};
+    const auto outs = execute_ir_cpu(gb, {});
+    for (int s2 = 0; s2 < 2; ++s2) {
+      std::vector<double> as(a2.begin() + s2 * M * K, a2.begin() + (s2 + 1) * M * K);
+      std::vector<double> bs(b2.begin() + s2 * K * N, b2.begin() + (s2 + 1) * K * N);
+      const auto w2 = naive(ta ? transposed(as, K, M) : as, tb ? transposed(bs, N, K) : bs, M, K, N);
+      for (size_t i = 0; i < w2.size(); ++i) {
+        CHECK_NEAR(outs[0][static_cast<size_t>(s2 * M * N) + i], w2[i], 1e-14);
+      }
+      const auto at = ta ? transposed(as, K, M) : as;
+      for (size_t i = 0; i < at.size(); ++i) {
+        CHECK(outs[1][static_cast<size_t>(s2 * M * K) + i] == at[i]);
+      }
+    }
+  }
+  std::cout << "    " << permutes << " permutations, " << broadcasts
+            << " broadcasts, 4 plain and 4 batched products against the index formula\n";
+}
+
 void test_certification_fuzz() {
   // the oracle first, on a problem whose answers are known: the double well
   // x^4 - 2 x^2 in [-2, 2] has minima at +-1 and a maximum at 0
@@ -1398,6 +1534,8 @@ int main() {
              test_force_gpu_build_has_no_route_to_the_cpu);
     run_test("A weight applied across a batch is one product, not a copy per position",
              test_weight_applied_across_a_batch_is_not_copied);
+    run_test("CPU executor: permutes, broadcasts and transposed products match the index formula",
+             test_cpu_permute_broadcast_and_transposed_products);
     run_test("Starting weights and minibatches follow sel's rules",
              test_start_and_batches_follow_sels_rules);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
