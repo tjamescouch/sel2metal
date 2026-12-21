@@ -10,13 +10,13 @@
 
 Check: every mode matches RK45 shooting (the bell to 7e-13).
 
-*argmin mode1: objective 2.03180e-20 via newton(30), stationary, ||grad||_inf 3.2e-13  (18.6 ms) · backend `cpu-accelerate-f64`*
+*argmin mode1: objective 2.03180e-20 via newton(30), stationary, ||grad||_inf 3.2e-13  (18.5 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `blowup` | second mode of a nonlinear eigenvalue BVP (Bratu-type) | **36.1 ms** | 5.65 s | **156.60x** | **14.6 ms** | 3.50 s (`238.80x`) | 24.8 ms | `PASS 0.0e+00 <= 1e-08` |
+| `blowup` | second mode of a nonlinear eigenvalue BVP (Bratu-type) | **32.4 ms** | 5.65 s | **174.40x** | **13.8 ms** | 3.50 s (`253.20x`) | 24.8 ms | `PASS 0.0e+00 <= 1e-08` |
 
 ```math
 \min_{F,\,\lambda}\ \int_0^{L}\big(F''(y)-\tfrac{y}{2}F'(y)-\lambda F(y)+F(y)^3\big)^2\,dy\qquad\text{(three branches, selected by constraints on }\lambda\text{ and }F\text{)}

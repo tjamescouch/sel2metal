@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
 
+#include "tsp_case.hpp"
 #include "ast.hpp"
 #include "data_loader.hpp"
 #include "ir.hpp"
@@ -2692,8 +2693,6 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     }
     dm["p_seed"] = TensorData{{T_sw + 1, N_sw, 2}, std::move(p_seed)};
     src = "p_seed : [T1, N, 2]\n" + src + "\ntraj via lbfgs(420) start p: p_seed\n";
-  } else if (nm == "tsp") {
-    lopts.extra_eval_targets = {"C"};
   } else if (nm == "optimizers") {
     lopts.post_solve_sel =
         "rosen[i: 0..80, j: 0..80] = log(1 + lo([-2.0 + 3.5 * j / 80, -0.6 + 2.7 * i / 80]))\n";
@@ -3622,50 +3621,21 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
                         "pitchfork buckling onset at pi^2 = 9.87", "compressive load lambda",
                         "tip angle (deg)");
   } else if (nm == "tsp") {
-    const auto& C = by_name.at("C")->value;
-    const int n = static_cast<int>(C.size() / 2), M = 100;
-    double cx = 0.0, cy = 0.0;
-    for (int i = 0; i < n; ++i) { cx += C[static_cast<size_t>(2 * i)] / n; cy += C[static_cast<size_t>(2 * i + 1)] / n; }
-    std::vector<double> y(static_cast<size_t>(M * 2));
-    for (int j = 0; j < M; ++j) {
-      y[static_cast<size_t>(2 * j)] = cx + 0.1 * std::cos(2.0 * kPi * j / M);
-      y[static_cast<size_t>(2 * j + 1)] = cy + 0.1 * std::sin(2.0 * kPi * j / M);
-    }
-    const std::string anneal_sel =
-        "n = 40\nM = 100\na = 1.0\nb = 2.0\nk : R\nC : [40, 2]\ny0 : [100, 2]\n"
-        "net = @[y: [M, 2]] b * mean(seg) - a * mean(att)\n"
-        "  where D[i: 0..n-1, j: 0..M-1] = (C[i, 0] - y[j, 0])^2 + (C[i, 1] - y[j, 1])^2\n"
-        "        att[i: 0..n-1] = logsumexp(-D[i, :] / (2 k^2))\n"
-        "        seg[j: 0..M-1] = (y[mod(j + 1, M), 0] - y[j, 0])^2 + (y[mod(j + 1, M), 1] - y[j, 1])^2\n"
-        "net via lbfgs start y: y0\n";
-    LowerOptions lo_t;
-    lo_t.target_name = "net";
-    for (int s = 0; s < 22; ++s) {
-      DataMap dms;
-      dms["k"] = TensorData{{}, {0.2 * std::pow(0.85, static_cast<double>(s))}};
-      dms["C"] = TensorData{{n, 2}, C};
-      dms["y0"] = TensorData{{M, 2}, y};
-      auto rt = sel2metal::execute_sel_program(anneal_sel, dms, lo_t, eff_ropts);
-      y = rt[0].params[0].values;
-    }
-    std::vector<std::pair<int, int>> ord(static_cast<size_t>(n));
-    for (int i = 0; i < n; ++i) {
-      int bj = 0; double bd = 1e300;
-      for (int j = 0; j < M; ++j) {
-        double dx = C[static_cast<size_t>(2 * i)] - y[static_cast<size_t>(2 * j)];
-        double dy = C[static_cast<size_t>(2 * i + 1)] - y[static_cast<size_t>(2 * j + 1)];
-        if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; bj = j; }
-      }
-      ord[static_cast<size_t>(i)] = {bj, i};
-    }
-    std::sort(ord.begin(), ord.end());
+    // sel's figure is of its 40 cities (run.py: default_rng(3)), annealed
+    // through 25 temperatures: the same case the benchmark runs. tsp.sel's
+    // own C is a different, self-contained instance.
+    const std::vector<double> C = tsp_case::make_cities(40, 3);
+    const int n = 40, M = 100;
+    const std::vector<double> y = tsp_case::anneal(C, n, M, eff_ropts);
+    auto [tour_order, tour_distinct] = tsp_case::read_tour(C, y);
+    tsp_case::require_tour(tour_order, n, tour_distinct);
     LineSeries ring, tour;
     ring.color = kPalette[1]; ring.width = 2.2; ring.closed = true;
     for (int j = 0; j < M; ++j) { ring.x.push_back(y[static_cast<size_t>(2 * j)]); ring.y.push_back(y[static_cast<size_t>(2 * j + 1)]); }
     tour.color = kPalette[0]; tour.width = 2.3; tour.closed = true;
     double tlen = 0.0;
     for (int k = 0; k < n; ++k) {
-      int i0 = ord[static_cast<size_t>(k)].second, i1 = ord[static_cast<size_t>((k + 1) % n)].second;
+      int i0 = tour_order[static_cast<size_t>(k)], i1 = tour_order[static_cast<size_t>((k + 1) % n)];
       tour.x.push_back(C[static_cast<size_t>(2 * i0)]);
       tour.y.push_back(C[static_cast<size_t>(2 * i0 + 1)]);
       tlen += std::hypot(C[static_cast<size_t>(2 * i1)] - C[static_cast<size_t>(2 * i0)],
@@ -5671,7 +5641,8 @@ const std::vector<BenchCaseDef>& all_bench_cases() {
       {"fano", "caveat", "max", 2e-4, false},
       {"aufbau", "caveat", "max", 2e-4, false},
       {"maxwell", "caveat", "rel", 2.5e-2, false},
-      {"tsp", "caveat", "rel", 2e-2, true},
+      // sel's cities and sel's tolerance: the tour against sel's published tour
+      {"tsp", "caveat", "rel", 1e-2, false},
       {"pendulum", "caveat", "max", 1e-3, false},
       {"double-well", "caveat", "max", 1e-4, false},
       {"trefoil", "caveat", "rel", 2e-2, false},
@@ -5882,50 +5853,6 @@ std::vector<double> cpp_ref_video_cg(const DataMap& dm) {
     rr = rr_new;
   }
   return x;
-}
-
-double cpp_ref_tsp_2opt(const std::vector<double>& C, int n) {
-  auto dist = [&](int a, int b) {
-    return std::hypot(C[static_cast<size_t>(2 * a)] - C[static_cast<size_t>(2 * b)],
-                      C[static_cast<size_t>(2 * a + 1)] - C[static_cast<size_t>(2 * b + 1)]);
-  };
-  double best_L = 1e300;
-  for (int start = 0; start < std::min(n, 20); ++start) {
-    std::vector<int> o = {start};
-    std::vector<bool> used(static_cast<size_t>(n), false);
-    used[static_cast<size_t>(start)] = true;
-    while (static_cast<int>(o.size()) < n) {
-      int last = o.back(), pick = -1;
-      double bd = 1e300;
-      for (int j = 0; j < n; ++j) {
-        if (!used[static_cast<size_t>(j)] && dist(last, j) < bd) {
-          bd = dist(last, j);
-          pick = j;
-        }
-      }
-      used[static_cast<size_t>(pick)] = true;
-      o.push_back(pick);
-    }
-    bool improved = true;
-    while (improved) {
-      improved = false;
-      for (int i = 0; i < n - 1; ++i) {
-        for (int j = i + 2; j < n; ++j) {
-          if (i == 0 && j == n - 1) continue;
-          int a = o[static_cast<size_t>(i)], b = o[static_cast<size_t>(i + 1)];
-          int c = o[static_cast<size_t>(j)], d = o[static_cast<size_t>((j + 1) % n)];
-          if (dist(a, c) + dist(b, d) < dist(a, b) + dist(c, d) - 1e-12) {
-            std::reverse(o.begin() + i + 1, o.begin() + j + 1);
-            improved = true;
-          }
-        }
-      }
-    }
-    double L = 0.0;
-    for (int i = 0; i < n; ++i) L += dist(o[static_cast<size_t>(i)], o[static_cast<size_t>((i + 1) % n)]);
-    best_L = std::min(best_L, L);
-  }
-  return best_L;
 }
 
 std::vector<double> cpp_ref_frontier_long(const DataMap& dm, const std::vector<double>& rts) {
@@ -6147,12 +6074,8 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
   } else if (case_name == "fano") {
     base_dm = sel2metal::load_data_file((data_root / "tline" / "fano.npz").string());
   } else if (case_name == "tsp") {
-    tsp_cities.resize(80);
-    std::mt19937_64 rng_tsp(3);
-    std::uniform_real_distribution<double> u01(0.0, 1.0);
-    for (int i = 0; i < 80; ++i) {
-      tsp_cities[static_cast<size_t>(i)] = u01(rng_tsp);
-    }
+    // sel's own 40 cities (run.py: N, SEED = 40, 3), drawn as numpy draws them
+    tsp_cities = tsp_case::make_cities(40, 3);
   }
 
   std::string active_backend;
@@ -6398,63 +6321,11 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       return out;
     }
     if (case_name == "tsp") {
-      const int n = 40, M = 100;
-      double cx = 0.0, cy = 0.0;
-      for (int i = 0; i < n; ++i) {
-        cx += tsp_cities[static_cast<size_t>(2 * i)] / n;
-        cy += tsp_cities[static_cast<size_t>(2 * i + 1)] / n;
-      }
-      std::vector<double> y(static_cast<size_t>(M * 2));
-      for (int j = 0; j < M; ++j) {
-        y[static_cast<size_t>(2 * j)] = cx + 0.1 * std::cos(2.0 * kPi * j / M);
-        y[static_cast<size_t>(2 * j + 1)] = cy + 0.1 * std::sin(2.0 * kPi * j / M);
-      }
-      const std::string anneal_sel =
-          "n = 40\nM = 100\na = 1.0\nb = 2.0\n"
-          "k : R\nC : [40, 2]\ny0 : [100, 2]\n"
-          "net = @[y: [M, 2]] b * mean(seg) - a * mean(att)\n"
-          "  where D[i: 0..n-1, j: 0..M-1] = (C[i, 0] - y[j, 0])^2 + (C[i, 1] - y[j, 1])^2\n"
-          "        att[i: 0..n-1] = logsumexp(-D[i, :] / (2 k^2))\n"
-          "        seg[j: 0..M-1] = (y[mod(j + 1, M), 0] - y[j, 0])^2 + (y[mod(j + 1, M), 1] - y[j, 1])^2\n"
-          "net via lbfgs start y: y0\n";
-      lo.target_name = "net";
-      for (int s = 0; s < 25; ++s) {
-        double k = 0.2 * std::pow(0.85, static_cast<double>(s));
-        DataMap dms;
-        dms["k"] = TensorData{{}, {k}};
-        dms["C"] = TensorData{{40, 2}, tsp_cities};
-        dms["y0"] = TensorData{{100, 2}, y};
-        auto res = sel2metal::execute_sel_program(anneal_sel, dms, lo, ropts);
-        active_backend = res[0].active_backend;
-        y = res[0].params[0].values;
-      }
-      std::vector<std::pair<int, int>> claims(n);
-      for (int i = 0; i < n; ++i) {
-        int best_j = 0;
-        double bd = 1e300;
-        for (int j = 0; j < M; ++j) {
-          double d = (tsp_cities[static_cast<size_t>(2 * i)] - y[static_cast<size_t>(2 * j)]) *
-                         (tsp_cities[static_cast<size_t>(2 * i)] - y[static_cast<size_t>(2 * j)]) +
-                     (tsp_cities[static_cast<size_t>(2 * i + 1)] - y[static_cast<size_t>(2 * j + 1)]) *
-                         (tsp_cities[static_cast<size_t>(2 * i + 1)] - y[static_cast<size_t>(2 * j + 1)]);
-          if (d < bd) {
-            bd = d;
-            best_j = j;
-          }
-        }
-        claims[static_cast<size_t>(i)] = {best_j, i};
-      }
-      std::stable_sort(claims.begin(), claims.end(),
-                       [](const auto& a, const auto& b) { return a.first < b.first; });
-      double L = 0.0;
-      for (int i = 0; i < n; ++i) {
-        int a = claims[static_cast<size_t>(i)].second;
-        int b = claims[static_cast<size_t>((i + 1) % n)].second;
-        L += std::hypot(tsp_cities[static_cast<size_t>(2 * a)] - tsp_cities[static_cast<size_t>(2 * b)],
-                        tsp_cities[static_cast<size_t>(2 * a + 1)] -
-                            tsp_cities[static_cast<size_t>(2 * b + 1)]);
-      }
-      return {L};
+      const int n = 40;
+      std::vector<double> y = tsp_case::anneal(tsp_cities, n, 100, ropts, &active_backend);
+      auto [order, distinct] = tsp_case::read_tour(tsp_cities, y);
+      tsp_case::require_tour(order, n, distinct);
+      return {tsp_case::tour_length(tsp_cities, order)};
     }
     if (case_name == "pendulum") {
       std::string src = read_text_file(files / "pendulum" / "pendulum.sel");
@@ -6527,8 +6398,6 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       int gi = static_cast<int>(base_dm.at("gi").values[0]);
       int gj = static_cast<int>(base_dm.at("gj").values[0]);
       ref_vec = cpp_ref_dijkstra(base_dm.at("c").values, n, gi, gj);
-    } else if (case_name == "tsp") {
-      ref_vec = {cpp_ref_tsp_2opt(tsp_cities, 40)};
     }
   }
 

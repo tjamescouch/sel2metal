@@ -16,7 +16,7 @@ Check: the scan matches a numpy loop to 4e-15, and the feed/kill rates are recov
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `turing` | Gray-Scott reaction-diffusion, 128x128, 400 explicit steps | **0.35 s** | 2.54 s | **7.17x** | **0.32 s** | 1.53 s (`4.72x`) | 52.7 ms | `PASS 2.4e-15 <= 1e-11` |
+| `turing` | Gray-Scott reaction-diffusion, 128x128, 400 explicit steps | **0.35 s** | 2.54 s | **7.29x** | **0.32 s** | 1.53 s (`4.82x`) | 52.7 ms | `PASS 2.4e-15 <= 1e-11` |
 
 ```math
 u_t=D_u\Delta u-uv^2+f(1-u),\quad v_t=D_v\Delta v+uv^2-(f{+}k)v;\qquad\min_{f,k\ge0}\ \sum_{ij}\big(u^{f,k}-u\big)^2+\big(v^{f,k}-v\big)^2\ \ \text{at }t=T_0{+}W

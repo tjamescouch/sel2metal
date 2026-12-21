@@ -27,6 +27,8 @@
 #include <string>
 #include <vector>
 
+#include "../tools/tsp_case.hpp"
+
 using namespace sel2metal;
 namespace fs = std::filesystem;
 
@@ -833,6 +835,74 @@ mut = @[ab: [2], w: [4]] (
 
 }  // namespace
 
+// The `tsp` benchmark case (tools/tsp_case.hpp). Until 2026-12-22 the
+// benchmark drew its 40 cities from std::mt19937_64(3), a different instance
+// from sel's np.random.default_rng(3), and reported the elastic net 16% from
+// 2-opt there. On sel's own cities the tour is sel's tour.
+void test_tsp_case_is_sels_instance_and_tour() {
+  // 1. numpy's generator, draw for draw. These are
+  //    np.random.default_rng(seed).random(n) printed by numpy 2.4.6.
+  numpy_rng::Pcg64 g3(3), g0(0), gbig(123456);
+  const double want3[6] = {0.08564916714362436, 0.2368105065960997,  0.8012744652063969,
+                           0.5821620360643678,  0.09412864224039919, 0.4331269402364738};
+  for (double w : want3) CHECK(g3.random() == w);
+  CHECK(g0.random() == 0.6369616873214543);
+  CHECK(g0.random() == 0.2697867137638703);
+  CHECK(gbig.random() == 0.6365137498589308);
+
+  // 2. the program the case solves says what the live tsp.sel says
+  std::string sel_repo = discover_sel_repo();
+  if (sel_repo.empty()) {
+    std::cout << "    (sel checkout not present; tsp.sel drift check skipped)\n";
+  } else {
+    std::string live = read_file_str(fs::path(sel_repo) / "examples" / "files" / "tsp" / "tsp.sel");
+    CHECK(live.find(tsp_case::objective_lines()) != std::string::npos);
+  }
+
+  // 3. sel's 40 cities: a real tour, and sel's tour. 5.2172728990007995 is
+  //    the answer sel publishes for this case (examples/files/benchmark/
+  //    results.json, cases["tsp"]["sel"]["answer"], sel 78544e3).
+  RunOptions ropts;
+  const std::vector<double> C = tsp_case::make_cities(40, 3);
+  auto [order, distinct] = tsp_case::read_tour(C, tsp_case::anneal(C, 40, 100, ropts));
+  tsp_case::require_tour(order, 40, distinct);
+  const double L = tsp_case::tour_length(C, order);
+  CHECK_NEAR(L, 5.2172728990007995, 1e-9);
+  // heuristic against heuristic: sel holds the net within 1% of its own
+  // 2-opt (5.195646835955879); this 2-opt starts elsewhere and is longer
+  const double L2 = tsp_case::two_opt(C, 20);
+  CHECK(L / 5.195646835955879 < 1.01);
+  CHECK(L / L2 < 1.01);
+  std::cout << "    tsp, 40 cities: net " << L << " (sel publishes 5.21727, differs by "
+            << std::abs(L - 5.2172728990007995) << "); 2-opt here " << L2
+            << ", sel's 2-opt 5.19565\n";
+
+  // 4. the validator refuses what is not a tour
+  CHECK_THROWS(std::runtime_error, tsp_case::require_tour({0, 1, 1}, 3, 3));
+  CHECK_THROWS(std::runtime_error, tsp_case::require_tour({0, 1, 2}, 3, 2));
+
+  // 5. against brute force where it can be enumerated: ten 8-city instances,
+  //    sel's own bounds (run.py: at least 4 exact, mean gap under 5%, worst
+  //    under 25%). A measured property of the relaxation, not a promise.
+  CHECK_NEAR(tsp_case::exact(tsp_case::make_cities(8, 0)), 3.2044711681423457, 1e-12);
+  int hits = 0;
+  double sum = 0.0, worst = 0.0;
+  for (uint32_t seed = 0; seed < 10; ++seed) {
+    const std::vector<double> Cs = tsp_case::make_cities(8, seed);
+    auto [os, ds] = tsp_case::read_tour(Cs, tsp_case::anneal(Cs, 8, 20, ropts));
+    tsp_case::require_tour(os, 8, ds);
+    const double gap = tsp_case::tour_length(Cs, os) / tsp_case::exact(Cs) - 1.0;
+    hits += gap < 1e-9;
+    sum += gap;
+    worst = std::max(worst, gap);
+  }
+  CHECK(hits >= 4);
+  CHECK(sum / 10 < 0.05);
+  CHECK(worst < 0.25);
+  std::cout << "    tsp, ten 8-city instances vs brute force: " << hits << " exact, mean gap "
+            << 100 * sum / 10 << "%, worst " << 100 * worst << "%\n";
+}
+
 int main() {
   std::cout << "=== sel2metal verification suite ===\n";
   bool require_gpu = false;
@@ -872,6 +942,8 @@ int main() {
              test_attention_kmeans_mlp_and_eigen);
     run_test("Stage 2: Chebyshev BVP & QHO eigen, AugLag, Saddle, bilevel Scan, mutual recurrence",
              test_stage2_cheb_constrained_saddle_bilevel_and_mutual_scan);
+    run_test("Benchmark case tsp: sel's instance, sel's tour, brute force on 8 cities",
+             test_tsp_case_is_sels_instance_and_tour);
     run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",
              test_explicit_named_refusals);
     run_test("T4: planted-bug falsifiability (VJP sign, softmax temp, scan lag, MSL const bias)",

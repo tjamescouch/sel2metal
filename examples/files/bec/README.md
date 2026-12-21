@@ -10,7 +10,7 @@
 
 Check: the norm and energy re-measured by trapezoid rule, the walls carry no density (the check that catches a truncating box), and the phase circulation around every core is +1.0000 exactly.
 
-*argmin bec: objective 2.62633 via AL[lbfgs(360)], converged, ||grad||_inf 0.36, violation 3.3e-11  (28.9 s) · backend `cpu-accelerate-f64`*
+*argmin bec: objective 2.62633 via AL[lbfgs(360)], converged, ||grad||_inf 0.36, violation 3.3e-11  (28.7 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{\psi=u+iv}\ \int_{[-6,6]^2}\Big(\tfrac12|\nabla\psi|^2+\tfrac12 r^2|\psi|^2+\tfrac{g}{2}|\psi|^4-\Omega\,\mathrm{Re}\,\psi^{*}L_z\psi\Big)\,dA\quad\text{s.t.}\quad\int|\psi|^2=1,\qquad L_z=-i(x\,\partial_y-y\,\partial_x)

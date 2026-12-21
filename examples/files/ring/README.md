@@ -10,13 +10,13 @@
 
 Check: the matrix written out by hand, and numpy's eigenvalues to 1e-12.
 
-*argmin ground: objective -0.879142 via eigen, eigen, ||grad||_inf 2.2e-15  (0.69 ms) · backend `cpu-accelerate-f64`*
+*argmin ground: objective -0.879142 via eigen, eigen, ||grad||_inf 2.2e-15  (0.70 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `ring` | 16 energy levels of a tight-binding ring (16x16 eigenproblem) | **19.2 ms** | 1.95 s | **101.81x** | **0.62 ms** | 38.8 ms (`63.05x`) | 0.06 ms | `PASS 2.2e-15 <= 1e-12` |
+| `ring` | 16 energy levels of a tight-binding ring (16x16 eigenproblem) | **20.2 ms** | 1.95 s | **96.72x** | **0.62 ms** | 38.8 ms (`62.92x`) | 0.06 ms | `PASS 2.2e-15 <= 1e-12` |
 
 ```math
 \min_{v}\ v^\top K v\quad\text{s.t.}\quad v^\top v = 1

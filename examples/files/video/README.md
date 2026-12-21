@@ -10,13 +10,13 @@
 
 Check: SEL matches an independent CG solve to 2.5e-4 px, the flow recovers the true pan to 0.13 px, prediction is worth 19 dB — and the accounting shows dense motion costing more than it saves, while block motion brings the clip to 35% of all-intra.
 
-*argmin flow: objective 0.00294718 via lbfgs(2500), stationary, ||grad||_inf 6.5e-11  (5.83 s) · backend `cpu-accelerate-f64`*
+*argmin flow: objective 0.00294718 via lbfgs(2500), stationary, ||grad||_inf 6.5e-11  (5.65 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `video` | Horn-Schunck optical flow, one frame pair (73,728 unknowns) | **28.5 s** | 3.83 s | **0.13x** | **28.3 s** | 2.96 s (`0.10x`) | 0.22 s | `PASS 1.1e-04 <= 2e-03` |
+| `video` | Horn-Schunck optical flow, one frame pair (73,728 unknowns) | **27.6 s** | 3.83 s | **0.14x** | **27.7 s** | 2.96 s (`0.11x`) | 0.22 s | `PASS 1.1e-04 <= 2e-03` |
 
 ```math
 \min_{u,v}\ \overline{\big(I_x\,u+I_y\,v-I_t\big)^2}+\lambda\,\Big(\overline{|\nabla u|^2}+\overline{|\nabla v|^2}\Big)\qquad\text{(Horn--Schunck optical flow)}

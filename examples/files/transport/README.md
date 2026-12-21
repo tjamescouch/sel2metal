@@ -16,7 +16,7 @@ Check: matches a log-domain Sinkhorn fixed point entrywise.
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `transport` | entropic optimal transport, 2200 x 1800 points | **2.31 s** | 2.82 s | **1.22x** | **1.93 s** | 0.99 s (`0.51x`) | 34.8 s | `PASS 4.3e-10 <= 1e-05` |
+| `transport` | entropic optimal transport, 2200 x 1800 points | **2.14 s** | 2.82 s | **1.32x** | **1.92 s** | 0.99 s (`0.52x`) | 34.8 s | `PASS 4.3e-10 <= 1e-05` |
 
 ```math
 \max_{f,\,g}\ f^{ \top}a+g^{ \top}b-\epsilon\sum_{i,j}a_i\,b_j\,e^{(f_i+g_j-c_{ij})/\epsilon},\qquad c_{ij}=\|X_i-Y_j\|^2\quad\text{(entropic optimal transport, dual)}

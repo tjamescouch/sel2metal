@@ -10,13 +10,13 @@
 
 Check: RK45 dots on every curve.
 
-*argmin swing: objective 1.47931e-07 via AL[newton(30)], stationary, ||grad||_inf 6.7e-13, violation 1.4e-14  (22.6 ms) · backend `cpu-accelerate-f64`*
+*argmin swing: objective 1.47931e-07 via AL[newton(30)], stationary, ||grad||_inf 6.7e-13, violation 1.4e-14  (21.9 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `pendulum` | a damped pendulum's swing from 2.4 rad over 20 s | **38.1 ms** | 6.16 s | **162.00x** | **19.3 ms** | 3.83 s (`198.80x`) | 7.5 ms | `PASS 2.2e-15 <= 1e-03` |
+| `pendulum` | a damped pendulum's swing from 2.4 rad over 20 s | **46.0 ms** | 6.16 s | **133.90x** | **18.9 ms** | 3.83 s (`203.30x`) | 7.5 ms | `PASS 2.2e-15 <= 1e-03` |
 
 ```math
 \min_{\theta}\ \int_0^{20}\big(\theta''(t) + c\,\theta'(t) + \sin\theta(t)\big)^2\,dt,\qquad \theta(0)=\theta_0,\ \ \theta'(0)=0

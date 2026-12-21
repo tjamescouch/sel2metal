@@ -16,7 +16,7 @@ Check: 26 compositions match the equilibrium-constant route to 5e-5 mol, and the
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `reforming` | steam-reforming equilibrium, 13 temperatures x 2 pressures | **84.7 ms** | 13.1 s | **154.30x** | **64.8 ms** | 11.4 s (`176.20x`) | 6.8 ms | `PASS 2.0e-09 <= 5e-05` |
+| `reforming` | steam-reforming equilibrium, 13 temperatures x 2 pressures | **80.6 ms** | 13.1 s | **162.00x** | **61.2 ms** | 11.4 s (`186.60x`) | 6.8 ms | `PASS 2.0e-09 <= 5e-05` |
 
 ```math
 \min_{n\ge0}\ \sum_i n_i\Big(\frac{\mu_i(T)}{RT}+\ln\frac{P\,n_i}{\sum_j n_j}\Big)\quad\text{s.t.}\quad A\,n=b

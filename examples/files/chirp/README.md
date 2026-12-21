@@ -16,7 +16,7 @@ Check: scipy's least squares to 1e-6, and a Fourier scan of what each fit leaves
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `chirp` | nonlinear least squares, 160 samples, 8 parameters | **19.6 ms** | 1.43 s | **72.91x** | **1.9 ms** | 0.49 s (`253.30x`) | 2.2 ms | `PASS 5.7e-12 <= 1e-06` |
+| `chirp` | nonlinear least squares, 160 samples, 8 parameters | **20.6 ms** | 1.43 s | **69.50x** | **1.9 ms** | 0.49 s (`260.60x`) | 2.2 ms | `PASS 5.7e-12 <= 1e-06` |
 
 ```math
 \min_{a,b,d,\omega}\ \sum_i \Big(y_i - e^{-d\,t_i}\big(a\cos\omega t_i + b\sin\omega t_i\big)\Big)^2

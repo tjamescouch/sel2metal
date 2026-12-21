@@ -16,7 +16,7 @@ Check: controls, trajectory and objective match dynamic programming to 8.7e-14 /
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `lqr` | 40-step linear-quadratic regulator, 2 states | **34.9 ms** | 1.65 s | **47.16x** | **9.5 ms** | 0.40 s (`42.65x`) | 0.41 ms | `PASS 1.3e-15 <= 1e-09` |
+| `lqr` | 40-step linear-quadratic regulator, 2 states | **28.1 ms** | 1.65 s | **58.50x** | **9.6 ms** | 0.40 s (`42.17x`) | 0.41 ms | `PASS 1.3e-15 <= 1e-09` |
 
 ```math
 \min_{u}\ \sum_{t=0}^{H-1}\big(x_{t+1}^{ \top}Q\,x_{t+1}+u_t^{ \top}R\,u_t\big)+x_H^{ \top}Q_f\,x_H\quad\text{s.t.}\quad x_{t+1}=A\,x_t+B\,u_t,\ x_0\ \text{given}

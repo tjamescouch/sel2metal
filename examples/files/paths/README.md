@@ -10,14 +10,14 @@
 
 Check: the recurrence, Dijkstra, scipy's LP solver and A* all agree to 0.0; the argmax lands 5e-5 away.
 
-*argmax field: objective 62.0168 via AL[lbfgs(2500)], stationary, ||grad||_inf 7.1e-08, violation 5.0e-09  (3.32 s) · backend `cpu-accelerate-f64`*
+*argmax field: objective 62.0168 via AL[lbfgs(2500)], stationary, ||grad||_inf 7.1e-08, violation 5.0e-09  (3.33 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `paths-lp` | shortest-path field on a 32x32 grid, as a linear program | **3.43 s** | 5.69 s | **1.66x** | **3.39 s** | 4.62 s (`1.36x`) | 21.8 ms | `PASS 2.1e-07 <= 2e-03` |
-| `paths-bellman` | the same field by value iteration, 96 sweeps | **19.2 ms** | 1.06 s | **55.24x** | **1.3 ms** | 51.9 ms (`40.24x`) | 1.3 ms | `PASS 0.0e+00 <= 1e-09` |
+| `paths-lp` | shortest-path field on a 32x32 grid, as a linear program | **3.31 s** | 5.69 s | **1.72x** | **3.27 s** | 4.62 s (`1.41x`) | 21.8 ms | `PASS 2.1e-07 <= 2e-03` |
+| `paths-bellman` | the same field by value iteration, 96 sweeps | **20.0 ms** | 1.06 s | **53.14x** | **1.3 ms** | 51.9 ms (`39.15x`) | 1.3 ms | `PASS 0.0e+00 <= 1e-09` |
 
 ```math
 V_k=\min\big(V_{k-1},\ c+\min_{\mathrm{nbrs}}V_{k-1}\big)\qquad\qquad\max_{v}\ \bar v\quad\text{s.t.}\quad v_i-v_j\le c\ \ (j\sim i)
