@@ -27,7 +27,7 @@
 
 **Against sel:** sel publishes no timing for this example, so there is no speed comparison here, and no automated numerical comparison either. The two figures at the top are the comparison.
 
-*sel2metal `58900e2`, sel `e7667ba`, benchmark run 2026-12-21T16:10Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `e63d6a2`, sel `7861e3e`, benchmark run 2026-12-21T17:35Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

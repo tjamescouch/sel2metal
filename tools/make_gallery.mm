@@ -6276,6 +6276,8 @@ const std::vector<BenchCaseDef>& all_bench_cases() {
       {"pendulum", "caveat", "max", 1e-3, false},
       {"double-well", "caveat", "max", 1e-4, false},
       {"trefoil", "caveat", "rel", 2e-2, false},
+      // sel's program with T = 500, as sel's case edits it: the vorticity at t = 5
+      {"flow", "caveat", "rel", 1e-3, false},
   };
   return cases;
 }
@@ -6862,6 +6864,13 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
     if (case_name == "turing") {
       std::string src = read_text_file(files / "turing" / "turing.sel");
       lo.target_name = "picture";
+      auto res = sel2metal::execute_sel_program(src, base_dm, lo, ropts);
+      note(res);
+      return res[0].value;
+    }
+    if (case_name == "flow") {
+      std::string src = edit_sel_def(read_text_file(files / "flow" / "flow.sel"), "T", "T  = 500");
+      lo.target_name = "picture";      // picture = vort(T)
       auto res = sel2metal::execute_sel_program(src, base_dm, lo, ropts);
       note(res);
       return res[0].value;
