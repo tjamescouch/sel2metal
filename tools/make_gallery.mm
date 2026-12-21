@@ -5707,8 +5707,15 @@ lower and the objective falls all the way to it. It also asks that the gradient
 be small beside the objective's own variation over that neighbourhood, not only
 below a fixed number. This is sel's last check (`solvers/probe.py`), with sel's
 constants. It costs a few hundred evaluations, which is most of the time of a
-solve that takes milliseconds. It is not run where there are equality
-constraints, or for stochastic objectives.
+solve that takes milliseconds. It is not run for stochastic objectives.
+
+**Equality constraints get a curvature check instead.** There a random step
+leaves the constraints, so sel2metal computes the Hessian of the Lagrangian on
+the constraints' tangent space. Negative curvature means a saddle: the solver
+goes back to its start and minimises, and if what it then returns is still a
+saddle the status is `refuted`. This is done for problems of up to 512
+unknowns with no bounds. Before it, `qbounce` returned states 1, 3 and 5 of
+the bouncing neutron as its three lowest, each `stationary`.
 
 **`stationary` is still weaker than sel's *certified*.** sel also computes a
 curvature verdict. The search here refutes; it does not prove. `make fuzz`

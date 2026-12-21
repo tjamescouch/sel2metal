@@ -25,16 +25,16 @@
 | what the solver said | `stationary`, max gradient 3.7e-12 |
 | time | 0.12 s to solve and draw |
 
-<details><summary>Against sel, case <code>tsp</code>: sel's time over sel2metal's is 20.8x cold and 19.1x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>tsp</code>: sel's time over sel2metal's is 19.5x cold and 18.6x warm; the answers agree</summary>
 
 **Against sel: `tsp`** (travelling salesman, 40 cities: tour length)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **0.48 s** | 9.98 s | 0.50 s |
-| warm | **0.46 s** (best of 3) | 8.79 s | 0.26 s |
-| sel's time over sel2metal's | cold 20.8x, warm 19.1x | | |
+| cold | **0.51 s** | 9.98 s | 0.50 s |
+| warm | **0.47 s** (best of 3) | 8.79 s | 0.26 s |
+| sel's time over sel2metal's | cold 19.5x, warm 18.6x | | |
 
 - **Agreement:** `PASS: relative difference 0.0e+00, tolerance 1e-02`, against sel's published answer for the same inputs.
 - **What the solver said:** 25 warm-started solves at shrinking temperature; the last is the answer.
@@ -46,7 +46,7 @@
 
 </details>
 
-*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `41be0d4`, sel `e7667ba`, benchmark run 2026-12-21T15:20Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

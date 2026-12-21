@@ -1064,6 +1064,44 @@ void test_published_pages_say_how_they_ran() {
   if (differ.empty()) CHECK(index.find("**answers differ**") == std::string::npos);
 }
 
+// A KKT point is not a minimum. sel's qbounce asks, three times, for the lowest
+// state orthogonal to the ones before; until 2026-12-22 sel2metal returned
+// states 1, 3 and 5, each an exact eigenstate and each reported `stationary`,
+// because Newton on the KKT system stops at saddles as readily as at minima.
+// The energies are a_k / 2^(1/3), with -a_k the zeros of the Airy function:
+// numbers from a table, not from this code.
+void test_constrained_answers_are_minima_not_saddles() {
+  const std::string src = read_file_str(fs::path(discover_sel_repo()) / "examples" / "files" /
+                                        "qbounce" / "qbounce.sel");
+  CHECK(!src.empty());
+  LowerOptions lo;
+  lo.target_names = {"n1", "n2", "n3"};
+  auto res = execute_sel_program(src, {}, lo, cpu_run_opts());
+  const double airy[3] = {2.33810741, 4.08794944, 5.52055983};
+  CHECK(res.size() >= 3);
+  for (int k = 0; k < 3; ++k) {
+    const double exact = airy[k] / std::cbrt(2.0);
+    std::cout << "    qbounce n" << (k + 1) << ": " << res[static_cast<size_t>(k)].objective
+              << " (state " << (k + 1) << " is " << exact << "), "
+              << res[static_cast<size_t>(k)].status << "\n";
+    CHECK_NEAR(res[static_cast<size_t>(k)].objective, exact, 1e-6);
+    CHECK(res[static_cast<size_t>(k)].status == "stationary");
+  }
+
+  // and a saddle that is handed back is said to be one: on the unit circle,
+  // x*y has minima at (1,-1)/sqrt2 and (-1,1)/sqrt2 and maxima at the other
+  // two diagonal points. Started on a maximum, a minimiser must not report it
+  // as stationary.
+  const std::string circle =
+      "f = @[p: [2]] p[0] * p[1] st p[0]^2 + p[1]^2 = 1\n"
+      "f via newton start p: [0.7071067811865476, 0.7071067811865476]\n";
+  auto rc = execute_sel_program(circle, {}, target_opts("f"), cpu_run_opts());
+  const bool at_a_minimum = std::abs(rc[0].objective + 0.5) < 1e-8;
+  std::cout << "    x*y on the circle, started on a maximum: objective " << rc[0].objective << ", "
+            << rc[0].status << "\n";
+  CHECK(at_a_minimum || rc[0].status != "stationary");
+}
+
 void test_certification_fuzz() {
   // the oracle first, on a problem whose answers are known: the double well
   // x^4 - 2 x^2 in [-2, 2] has minima at +-1 and a maximum at 0
@@ -1160,6 +1198,8 @@ int main() {
              test_certification_fuzz);
     run_test("Published pages: every example says where it ran, what the solver said, and how it compares",
              test_published_pages_say_how_they_ran);
+    run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
+             test_constrained_answers_are_minima_not_saddles);
     run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",
              test_explicit_named_refusals);
     run_test("T4: planted-bug falsifiability (VJP sign, softmax temp, scan lag, MSL const bias)",

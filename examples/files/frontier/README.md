@@ -25,16 +25,16 @@
 | what the solver said | `stationary`, max gradient 1.1e-13, constraint violation 3.4e-10 |
 | time | 1.1 ms to solve and draw |
 
-<details><summary>Against sel, case <code>frontier</code>: sel's time over sel2metal's is 98.4x cold and 112.3x warm; the answers agree; own inputs, not sel's</summary>
+<details><summary>Against sel, case <code>frontier</code>: sel's time over sel2metal's is 92.1x cold and 108.9x warm; the answers agree; own inputs, not sel's</summary>
 
 **Against sel: `frontier`** (long-only mean-variance frontier, 8 assets, 12 target returns)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **45.0 ms** | 4.43 s | 0.25 s |
-| warm | **18.4 ms** (best of 3) | 2.06 s | 24.6 ms |
-| sel's time over sel2metal's | cold 98.4x, warm 112.3x | | |
+| cold | **48.1 ms** | 4.43 s | 0.25 s |
+| warm | **18.9 ms** (best of 3) | 2.06 s | 24.6 ms |
+| sel's time over sel2metal's | cold 92.1x, warm 108.9x | | |
 
 - **Agreement:** `PASS: largest difference 8.2e-09, tolerance 1e-05`, against a C++ reference in `tools/make_gallery.mm`, on sel2metal's own inputs.
 - **What the solver said:** long: stationary, 110 iterations, max gradient 5.8e-14, constraint violation 1.2e-10.
@@ -47,7 +47,7 @@
 
 </details>
 
-*sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `41be0d4`, sel `e7667ba`, benchmark run 2026-12-21T15:20Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
