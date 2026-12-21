@@ -6,6 +6,15 @@ LDFLAGS  := -framework Foundation -framework Metal -framework Accelerate -framew
 
 BUILD    := build
 
+# make FORCE_GPU=1 <target>: a build in which no graph is ever sent to the CPU
+# (see built_to_force_gpu in src/solvers.hpp). It has its own build directory,
+# and its bench and gallery write to examples-gpu/, not over examples/.
+ifeq ($(FORCE_GPU),1)
+CXXFLAGS    += -DFORCE_GPU_COMPUTATION
+OBJCXXFLAGS += -DFORCE_GPU_COMPUTATION
+BUILD       := build-gpu
+endif
+
 CORE_CPP := \
 	src/lexer.cpp \
 	src/parser.cpp \
@@ -85,13 +94,13 @@ test: $(BIN) $(TEST_BIN) data check-closed
 	./$(TEST_BIN)
 
 gallery: $(GALLERY_BIN) data check-closed
-	sh scripts/make_gallery.sh
+	BUILD=$(BUILD) FORCE_GPU=$(FORCE_GPU) sh scripts/make_gallery.sh
 
 bench: $(GALLERY_BIN) data check-closed
-	sh scripts/run_benchmark.sh
+	BUILD=$(BUILD) FORCE_GPU=$(FORCE_GPU) sh scripts/run_benchmark.sh
 
 clean:
-	rm -rf $(BUILD) out
+	rm -rf build build-gpu out
 
 clean-all: clean
 	rm -rf examples/files examples/manifest.json examples/benchmark.json

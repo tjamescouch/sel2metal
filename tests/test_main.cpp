@@ -1235,7 +1235,54 @@ void test_certification_fuzz() {
             << open.size() << ")\n";
 }
 
+// The FORCE_GPU_COMPUTATION contract, checked in both builds: a tiny problem
+// that `auto` would send to the CPU, and a request for the CPU itself.
+void test_force_gpu_build_has_no_route_to_the_cpu() {
+  const char* src = "f = @[x] (x - 3)^2 + 1\n";
+  auto prog = compile_sel_source(src);
+  std::cout << "    built_to_force_gpu() = " << (built_to_force_gpu() ? "true" : "false") << "\n";
+  if (!built_to_force_gpu()) {
+    // the ordinary build: small graphs go to the CPU, and the CPU can be asked for
+    if (metal_gpu_available()) {
+      CHECK(run_target(prog.targets[0]).active_backend == "cpu-accelerate-f64");
+    }
+    CHECK(run_target(prog.targets[0], cpu_run_opts()).active_backend == "cpu-accelerate-f64");
+    return;
+  }
+  auto r = run_target(prog.targets[0]);
+  std::cout << "    auto, one unknown: " << r.active_backend << ", x = " << r.params[0].values[0]
+            << "\n";
+  CHECK(r.active_backend.rfind("metal-df64", 0) == 0);
+  CHECK_NEAR(r.params[0].values[0], 3.0, 1e-6);
+  RunOptions f32;
+  f32.backend = EvalBackend::MetalF32;
+  CHECK(run_target(prog.targets[0], f32).active_backend.rfind("metal-f32", 0) == 0);
+  bool refused = false;
+  try {
+    run_target(prog.targets[0], cpu_run_opts());
+  } catch (const std::exception& e) {
+    refused = std::string(e.what()).find("FORCE_GPU_COMPUTATION") != std::string::npos;
+    std::cout << "    asked for the CPU: " << e.what() << "\n";
+  }
+  CHECK(refused);
+}
+
 int main() {
+#ifdef FORCE_GPU_COMPUTATION
+  // The rest of the suite asks for the CPU reference by name throughout, which
+  // this build refuses; it is run by the ordinary build.
+  std::cout << "=== sel2metal verification suite, FORCE_GPU_COMPUTATION build ===\n";
+  try {
+    run_test("FORCE_GPU_COMPUTATION: no route to the CPU",
+             test_force_gpu_build_has_no_route_to_the_cpu);
+  } catch (const std::exception& e) {
+    std::cerr << "\n[FAIL] " << e.what() << "\n";
+    return 1;
+  }
+  std::cout << "\nFORCE_GPU_COMPUTATION SUITE PASSED (" << g_assertions
+            << " assertions verified).\n";
+  return 0;
+#endif
   std::cout << "=== sel2metal verification suite ===\n";
   bool require_gpu = false;
   if (const char* env_req = std::getenv("SEL2METAL_REQUIRE_GPU")) {
@@ -1280,6 +1327,8 @@ int main() {
              test_certification_fuzz);
     run_test("Published pages: every example says where it ran, what the solver said, and how it compares",
              test_published_pages_say_how_they_ran);
+    run_test("Ordinary build: small graphs go to the CPU (FORCE_GPU_COMPUTATION off)",
+             test_force_gpu_build_has_no_route_to_the_cpu);
     run_test("Starting weights and minibatches follow sel's rules",
              test_start_and_batches_follow_sels_rules);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",

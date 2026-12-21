@@ -44,6 +44,31 @@ make -j8
 SEL2METAL_REQUIRE_GPU=1 make -j8 test
 ```
 
+### Benchmarking the GPU alone: `FORCE_GPU_COMPUTATION`
+
+An ordinary build chooses a backend for each graph: small ones run on the CPU
+(Accelerate, float64) because a GPU dispatch costs more than they do, and the
+gallery sends a few named examples there too. That is the right default and
+the wrong thing to benchmark a GPU with. A build made with
+`-DFORCE_GPU_COMPUTATION` has no route to the CPU:
+
+```sh
+make FORCE_GPU=1 test     # the flag's own test
+make FORCE_GPU=1 bench    # writes examples-gpu/, never examples/
+make FORCE_GPU=1 gallery
+```
+
+- `auto` always resolves to Metal double-float; `--backend metal-f32` still
+  selects float32.
+- `--backend cpu`, or a machine with no GPU, is an error, not a fallback.
+- It builds into `build-gpu/`, so the two builds do not share objects.
+- What still runs on the host in any build: the solver's own loop, its dense
+  linear algebra (LAPACK: Newton and KKT solves, eigenproblems), and the
+  compiler's evaluation of constants. The flag covers every evaluation of a
+  program's graph: objective, gradient, constraints and forward values.
+- The rest of the test suite asks for the CPU reference by name, so it runs
+  in the ordinary build only.
+
 `make data` (invoked automatically by `make test`, `make bench`, and
 `make gallery`) builds and runs `tools/gen_example_data.mm` to deterministically
 synthesize all gitignored `.npz`, text, and PNG example fixtures into
