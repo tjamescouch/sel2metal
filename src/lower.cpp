@@ -2588,24 +2588,108 @@ class Lowerer {
       return out;
     }
 
-    std::vector<int> ub = union_batch_axes(f.batch_axes, x.batch_axes);
-    BatchedTensor fa = align_batch_axes(*g, f, ub, axes);
-    BatchedTensor xa = align_batch_axes(*g, x, ub, axes);
-    int64_t S = 1;
-    Shape out_s;
-    for (int a : ub) {
-      int64_t d = axes.size(a);
-      S *= d;
-      out_s.push_back(d);
+    // The general case: f and x each carry batch axes. An axis they share is a
+    // true batch (one product per index). An axis only one of them has is not:
+    // it folds into that operand's side of the product. So
+    //     f [shared, f-only, a_dims, K]  ->  [S, F*M, K]
+    //     x [shared, x-only, K, b_dims]  ->  [S, X, K] (b_dims empty), or [S, K, X*N]
+    // and one product per shared index does all of it. Nothing is broadcast:
+    // a weight applied at every position of a batch stays one copy of itself.
+    // (Aligning both to the union of the axes first made a copy of f for every
+    // x-only index: for an attention weight, one per row and position.)
+    std::vector<int> shared, f_only, x_only;
+    for (int ax : f.batch_axes) {
+      if (std::find(x.batch_axes.begin(), x.batch_axes.end(), ax) != x.batch_axes.end()) {
+        shared.push_back(ax);
+      } else {
+        f_only.push_back(ax);
+      }
     }
-    out_s.insert(out_s.end(), a_dims.begin(), a_dims.end());
-    out_s.insert(out_s.end(), b_dims.begin(), b_dims.end());
-    ValueId f3 = ir_reshape(*g, fa.val, {S, M, K});
-    ValueId x3 = ir_reshape(*g, xa.val, {S, K, N});
-    ValueId y3 = ir_bmm(*g, f3, x3);
+    for (int ax : x.batch_axes) {
+      if (std::find(shared.begin(), shared.end(), ax) == shared.end()) x_only.push_back(ax);
+    }
+    std::vector<int> ord_f = shared;
+    ord_f.insert(ord_f.end(), f_only.begin(), f_only.end());
+    std::vector<int> ord_x = shared;
+    ord_x.insert(ord_x.end(), x_only.begin(), x_only.end());
+    BatchedTensor fa = align_batch_axes(*g, f, ord_f, axes);   // a permutation at most
+    BatchedTensor xa = align_batch_axes(*g, x, ord_x, axes);
+
+    int64_t S = 1, F = 1, X = 1;
+    Shape shared_s, f_only_s, x_only_s;
+    for (int ax : shared) {
+      S *= axes.size(ax);
+      shared_s.push_back(axes.size(ax));
+    }
+    for (int ax : f_only) {
+      F *= axes.size(ax);
+      f_only_s.push_back(axes.size(ax));
+    }
+    for (int ax : x_only) {
+      X *= axes.size(ax);
+      x_only_s.push_back(axes.size(ax));
+    }
+    auto product = [&](ValueId lhs, ValueId rhs, int64_t rows, int64_t inner, int64_t cols) {
+      if (S == 1) {
+        return ir_matmul(*g, ir_reshape(*g, lhs, {rows, inner}), ir_reshape(*g, rhs, {inner, cols}));
+      }
+      return ir_bmm(*g, ir_reshape(*g, lhs, {S, rows, inner}),
+                    ir_reshape(*g, rhs, {S, inner, cols}));
+    };
+
     BatchedTensor out;
-    out.val = ir_reshape(*g, y3, out_s);
-    out.batch_axes = ub;
+    Shape laid = shared_s;        // the layout the product comes out in
+    if (N == 1) {
+      // y^T = x^T f^T: the small operand (the weight) is the one transposed
+      ValueId f3 = ir_reshape(*g, fa.val, {S, F * M, K});
+      ValueId ft = ir_permute(*g, f3, {0, 2, 1});                       // [S, K, F*M]
+      ValueId y = product(xa.val, ft, X, K, F * M);                      // [S, X, F*M]
+      laid.insert(laid.end(), x_only_s.begin(), x_only_s.end());
+      laid.insert(laid.end(), f_only_s.begin(), f_only_s.end());
+      laid.insert(laid.end(), a_dims.begin(), a_dims.end());
+      laid.insert(laid.end(), b_dims.begin(), b_dims.end());
+      out.val = ir_reshape(*g, y, laid);
+      out.batch_axes = shared;
+      out.batch_axes.insert(out.batch_axes.end(), x_only.begin(), x_only.end());
+      out.batch_axes.insert(out.batch_axes.end(), f_only.begin(), f_only.end());
+      return out;
+    }
+
+    // x's own batch axes move behind K, so that they sit on the column side
+    ValueId xk = xa.val;
+    if (!x_only.empty()) {
+      std::vector<int> perm;
+      const int ns = static_cast<int>(shared.size());
+      const int nx = static_cast<int>(x_only.size());
+      const int nb = static_cast<int>(b_dims.size());
+      for (int i = 0; i < ns; ++i) perm.push_back(i);
+      perm.push_back(ns + nx);                                           // K
+      for (int i = 0; i < nx; ++i) perm.push_back(ns + i);
+      for (int i = 0; i < nb; ++i) perm.push_back(ns + nx + 1 + i);
+      xk = ir_permute(*g, xk, perm);
+    }
+    ValueId y = product(fa.val, xk, F * M, K, X * N);                    // [S, F*M, X*N]
+    laid.insert(laid.end(), f_only_s.begin(), f_only_s.end());
+    laid.insert(laid.end(), a_dims.begin(), a_dims.end());
+    laid.insert(laid.end(), x_only_s.begin(), x_only_s.end());
+    laid.insert(laid.end(), b_dims.begin(), b_dims.end());
+    ValueId yl = ir_reshape(*g, y, laid);
+    if (!x_only.empty() && !a_dims.empty()) {
+      // [shared, f-only, a_dims, x-only, b_dims] -> [shared, f-only, x-only, a_dims, b_dims]
+      std::vector<int> perm;
+      const int ns = static_cast<int>(shared.size()), nf = static_cast<int>(f_only.size());
+      const int na = static_cast<int>(a_dims.size()), nx = static_cast<int>(x_only.size());
+      const int nb = static_cast<int>(b_dims.size());
+      for (int i = 0; i < ns + nf; ++i) perm.push_back(i);
+      for (int i = 0; i < nx; ++i) perm.push_back(ns + nf + na + i);
+      for (int i = 0; i < na; ++i) perm.push_back(ns + nf + i);
+      for (int i = 0; i < nb; ++i) perm.push_back(ns + nf + na + nx + i);
+      yl = ir_permute(*g, yl, perm);
+    }
+    out.val = yl;
+    out.batch_axes = shared;
+    out.batch_axes.insert(out.batch_axes.end(), f_only.begin(), f_only.end());
+    out.batch_axes.insert(out.batch_axes.end(), x_only.begin(), x_only.end());
     return out;
   }
 

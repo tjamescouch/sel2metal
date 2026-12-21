@@ -1184,6 +1184,73 @@ f via adam(0.05, 6) batch 1
   CHECK(w_of[0] != w_of[2]);
 }
 
+// A weight applied at every position of a batch is one matrix product, and
+// the weight stays one copy of itself. Until 2026-12-22 the lowering aligned
+// both operands to the union of their batch axes first, which made a copy of
+// the weight for every row and position: on bigbabytalk's 111k-weight model,
+// 4.9 GB of intermediates an evaluation, and 742 ms a step on the CPU.
+void test_weight_applied_across_a_batch_is_not_copied() {
+  // W[h] is a 3x5 matrix for each of 4 heads; X[i] a 5-vector for each of 6 positions
+  std::ostringstream src;
+  std::vector<double> w0(4 * 3 * 5), x(6 * 5);
+  for (size_t k = 0; k < w0.size(); ++k) w0[k] = std::sin(0.7 * static_cast<double>(k) + 0.3);
+  for (size_t k = 0; k < x.size(); ++k) x[k] = std::cos(1.3 * static_cast<double>(k) - 0.2);
+  src << "X = [";
+  for (int i = 0; i < 6; ++i) {
+    src << (i ? ", [" : "[");
+    for (int c = 0; c < 5; ++c) src << (c ? ", " : "") << std::setprecision(17) << x[static_cast<size_t>(i * 5 + c)];
+    src << "]";
+  }
+  src << "]\nT = [";
+  for (int h = 0; h < 4; ++h) {
+    src << (h ? ", [" : "[");
+    for (int i = 0; i < 6; ++i) {
+      src << (i ? ", [" : "[");
+      for (int r = 0; r < 3; ++r) {
+        double acc = 0.0;
+        for (int c = 0; c < 5; ++c) {
+          acc += w0[static_cast<size_t>((h * 3 + r) * 5 + c)] * x[static_cast<size_t>(i * 5 + c)];
+        }
+        src << (r ? ", " : "") << std::setprecision(17) << acc;
+      }
+      src << "]";
+    }
+    src << "]";
+  }
+  src << "]\n"
+      << "f = @[W: [4, 3, 5]] +[h: 0..3] +[i: 0..5] sum((W[h] X[i] - T[h, i])^2)\n"
+      << "f via lbfgs\n";
+  auto prog = compile_sel_source(src.str());
+  const auto& graph = prog.targets[0].val_grad_graph;
+  int64_t largest = 0;
+  int batched = 0;
+  for (const auto& node : graph.nodes) {
+    largest = std::max(largest, shape_numel(node.shape));
+    if (node.op == OpKind::BatchedMatMul) ++batched;
+  }
+  std::cout << "    largest value in the graph: " << largest
+            << " elements (the weight copied to every position would be 360); "
+            << batched << " batched products\n";
+  CHECK(largest < 360);      // the answer is 72 elements, the weight 60
+  CHECK(batched == 0);       // no axis is shared, so it is one product
+
+  // and it is still the right function: the gradient, and the solve
+  std::vector<double> at(60);
+  for (size_t k = 0; k < at.size(); ++k) at[k] = 0.1 * std::cos(static_cast<double>(k));
+  CHECK(max_vjp_fd_error(prog.targets[0], at) < 1e-7);
+  auto res = run_target(prog.targets[0], cpu_run_opts());
+  CHECK(res.objective < 1e-12);
+
+  // a shared axis is still a true batch: A[h] applied to v[h], per h
+  const char* shared_src =
+      "A = [[[1, 2], [3, 4]], [[0, 1], [1, 0]], [[2, 0], [0, 2]]]\n"
+      "v = [[1, 1], [5, 7], [0.5, -1]]\n"
+      "y[h: 0..2] = A[h] v[h]\n";
+  auto rs = execute_sel_program(shared_src, {}, target_opts("y"), cpu_run_opts());
+  const double want[6] = {3, 7, 7, 5, 1, -2};
+  for (int k = 0; k < 6; ++k) CHECK_NEAR(rs[0].value[static_cast<size_t>(k)], want[k], 1e-14);
+}
+
 void test_certification_fuzz() {
   // the oracle first, on a problem whose answers are known: the double well
   // x^4 - 2 x^2 in [-2, 2] has minima at +-1 and a maximum at 0
@@ -1329,6 +1396,8 @@ int main() {
              test_published_pages_say_how_they_ran);
     run_test("Ordinary build: small graphs go to the CPU (FORCE_GPU_COMPUTATION off)",
              test_force_gpu_build_has_no_route_to_the_cpu);
+    run_test("A weight applied across a batch is one product, not a copy per position",
+             test_weight_applied_across_a_batch_is_not_copied);
     run_test("Starting weights and minibatches follow sel's rules",
              test_start_and_batches_follow_sels_rules);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
