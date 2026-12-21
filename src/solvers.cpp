@@ -1506,6 +1506,86 @@ int run_kkt_newton_polish(GraphRunner& runner,
   return iters;
 }
 
+std::vector<double> compute_null_space(const std::vector<std::vector<double>>& rows, size_t N,
+                                       size_t& out_k);
+
+// The curvature of an equality-constrained point: the lowest eigenvalue of the
+// Lagrangian's Hessian on the constraints' tangent space, over the largest in
+// size. A KKT point is a minimum only if this is not negative; Newton on the
+// KKT system converges to saddles as readily as to minima, so the gradient and
+// the residuals being zero does not tell them apart. NaN where it cannot be
+// computed (too large, or bounds present).
+double tangent_curvature(GraphRunner& runner, const FlatParamLayout& layout,
+                         const std::vector<double>& x, const std::vector<double>& lam,
+                         size_t m_eq) {
+  const size_t D = layout.total_dim;
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  if (D > 512 || m_eq == 0 || m_eq > 256 || m_eq >= D || layout.any_bounds) return nan;
+
+  ALContext lag;                       // the pure Lagrangian: F(x) + lam . c(x)
+  lag.active = true;
+  lag.scale = 1.0;
+  lag.rho = 0.0;
+  lag.lam = lam;
+
+  std::vector<double> J = eval_eq_jacobian(runner, layout, x, m_eq, 0);
+  std::vector<double> H(D * D, 0.0);
+  const double base_h = runner.fd_step_for_hessian();
+  std::vector<double> xp = x;
+  for (size_t j = 0; j < D; ++j) {
+    const double h = base_h * std::max(1.0, std::abs(x[j]));
+    xp[j] = x[j] + h;
+    ValGrad up = eval_full_dataset_val_grad(runner, layout, xp, &lag, true, false);
+    xp[j] = x[j] - h;
+    ValGrad dn = eval_full_dataset_val_grad(runner, layout, xp, &lag, true, false);
+    xp[j] = x[j];
+    for (size_t i = 0; i < D; ++i) H[i * D + j] = (up.grad[i] - dn.grad[i]) / (2.0 * h);
+  }
+  for (double v : H) {
+    if (!std::isfinite(v)) return nan;
+  }
+
+  std::vector<std::vector<double>> rows(m_eq, std::vector<double>(D));
+  for (size_t r = 0; r < m_eq; ++r) {
+    for (size_t j = 0; j < D; ++j) rows[r][j] = J[r * D + j];
+  }
+  size_t K = 0;
+  std::vector<double> Z = compute_null_space(rows, D, K);     // column k at k * D + row
+  if (K == 0) return nan;                                      // the constraints pin the point
+
+  // R = Z^T (H + H^T)/2 Z, K x K
+  std::vector<double> HZ(D * K, 0.0), R(K * K, 0.0);
+  for (size_t k = 0; k < K; ++k) {
+    for (size_t i = 0; i < D; ++i) {
+      double acc = 0.0;
+      for (size_t j = 0; j < D; ++j) acc += 0.5 * (H[i * D + j] + H[j * D + i]) * Z[k * D + j];
+      HZ[k * D + i] = acc;
+    }
+  }
+  for (size_t a = 0; a < K; ++a) {
+    for (size_t b = 0; b < K; ++b) {
+      double acc = 0.0;
+      for (size_t i = 0; i < D; ++i) acc += Z[a * D + i] * HZ[b * D + i];
+      R[b * K + a] = acc;
+    }
+  }
+  __LAPACK_int n = static_cast<__LAPACK_int>(K), lwork = -1, info = 0;
+  std::vector<double> w(K, 0.0);
+  char jobz = 'N', uplo = 'U';
+  double wq = 0.0;
+  dsyev_(&jobz, &uplo, &n, R.data(), &n, w.data(), &wq, &lwork, &info);
+  lwork = std::max<__LAPACK_int>(1, static_cast<__LAPACK_int>(wq));
+  std::vector<double> work(static_cast<size_t>(lwork), 0.0);
+  dsyev_(&jobz, &uplo, &n, R.data(), &n, w.data(), work.data(), &lwork, &info);
+  if (info != 0) return nan;
+  const double largest = std::max(std::abs(w.front()), std::abs(w.back()));
+  return largest > 0.0 ? w.front() / largest : 0.0;
+}
+
+// Clearly negative curvature, by sel's threshold (its curvature_verdict): the
+// band down to -1e-5 is left alone, because a symmetry's zero mode sits there.
+bool is_constrained_saddle(double curvature) { return curvature < -1e-5; }
+
 int run_augmented_lagrangian(GraphRunner& runner,
                              const CompiledTarget& target,
                              const RunOptions& opts,
@@ -1514,7 +1594,9 @@ int run_augmented_lagrangian(GraphRunner& runner,
                              std::vector<double>& x,
                              ValGrad& vg_out,
                              double tol,
-                             int seed) {
+                             int seed,
+                             bool* not_minimum = nullptr) {
+  if (not_minimum) *not_minimum = false;
   const size_t m_eq = static_cast<size_t>(target.num_eq);
   const size_t m_ineq = static_cast<size_t>(target.num_ineq);
   const bool has_eq = m_eq > 0;
@@ -1567,11 +1649,18 @@ int run_augmented_lagrangian(GraphRunner& runner,
   if (has_eq && !has_ineq && !layout.any_bounds && layout.total_dim <= 512 && m_eq <= 256 &&
       wants_direct_newton) {
     std::vector<double> lam = al.lam;
+    const std::vector<double> x_start = x;
     ValGrad vgk;
     int kkt_it = run_kkt_newton_polish(runner, layout, x, lam, vgk, m_eq, tol);
     if (std::max(max_abs_vec(vgk.grad), max_abs_vec(vgk.eq_res)) <= std::max(1e-8, tol * 100.0)) {
-      vg_out = std::move(vgk);
-      return kkt_it;
+      // Newton on the KKT system stops at saddles too. Keep its answer only if
+      // the curvature on the constraints is not negative; otherwise go back to
+      // the start and minimise.
+      if (!is_constrained_saddle(tangent_curvature(runner, layout, x, lam, m_eq))) {
+        vg_out = std::move(vgk);
+        return kkt_it;
+      }
+      x = x_start;
     }
   }
 
@@ -1673,6 +1762,10 @@ int run_augmented_lagrangian(GraphRunner& runner,
       al.lam = std::move(lam_pol);
       vg_out = std::move(vg_pol);
       total_iters += pit;
+    }
+    // what is returned is judged where it stands
+    if (not_minimum && opts.probe_lower_point) {
+      *not_minimum = is_constrained_saddle(tangent_curvature(runner, layout, x, al.lam, m_eq));
     }
   } else {
     // Evaluate pure Lagrangian gradient (rho = 0) at final (x, lam, mu) for accurate KKT witness!
@@ -2495,6 +2588,7 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   std::vector<double> best_x;
   ValGrad best_vg;
   int best_seed = seed_lo;
+  bool best_not_minimum = false;       // negative curvature on the constraints at the answer
   int total_iters = 0;
 
   for (int seed = seed_lo; seed <= seed_hi; ++seed) {
@@ -2543,8 +2637,10 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
     }
     ValGrad vg;
 
+    bool seed_not_minimum = false;
     if (is_constrained) {
-      total_iters += run_augmented_lagrangian(runner, target, opts, layout, stages, x, vg, tol, seed);
+      total_iters += run_augmented_lagrangian(runner, target, opts, layout, stages, x, vg, tol,
+                                              seed, &seed_not_minimum);
     } else {
       total_iters += dispatch_stage_list(runner, target, opts, layout, stages, x, vg, tol, seed);
     }
@@ -2558,6 +2654,7 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
       best_x = x;
       best_vg = vg;
       best_seed = seed;
+      best_not_minimum = seed_not_minimum;
     }
   }
 
@@ -2582,6 +2679,7 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   // the answer: one is there when the tolerance does not suit the objective's
   // scale, and at an inflection. Not for stochastic objectives, whose value
   // changes from one evaluation to the next.
+  if (res.status == "stationary" && best_not_minimum) res.status = "refuted";
   if (res.status == "stationary" && opts.probe_lower_point && target.strategy.batch_size == 0) {
     Probe found = probe_around(runner, target, layout, best_x, best_vg, pg_inf);
     if (found == Probe::lower_point) res.status = "refuted";
