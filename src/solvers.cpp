@@ -361,7 +361,7 @@ int run_lbfgs_stage(GraphRunner& runner,
                     bool has_eq = false,
                     bool has_ineq = false) {
   const size_t D = layout.total_dim;
-  const size_t m_hist = 12;
+  const size_t m_hist = 24;
   struct Pair {
     std::vector<double> s;
     std::vector<double> y;
@@ -389,22 +389,43 @@ int run_lbfgs_stage(GraphRunner& runner,
       if (active[i]) q[i] = 0.0;
     }
 
+    std::vector<double> rho_h(hist.size(), 0.0);
+    for (size_t j = 0; j < hist.size(); ++j) {
+      const auto& pr = hist[j];
+      double sy_f = 0.0, ss_f = 0.0, yy_f = 0.0;
+      for (size_t i = 0; i < D; ++i) {
+        if (!active[i]) {
+          sy_f += pr.s[i] * pr.y[i];
+          ss_f += pr.s[i] * pr.s[i];
+          yy_f += pr.y[i] * pr.y[i];
+        }
+      }
+      if (sy_f > 1e-4 * std::sqrt(ss_f * yy_f)) {
+        rho_h[j] = 1.0 / sy_f;
+      }
+    }
+
     std::vector<double> alpha_h(hist.size(), 0.0);
     for (int j = static_cast<int>(hist.size()) - 1; j >= 0; --j) {
-      const auto& pr = hist[static_cast<size_t>(j)];
+      size_t uj = static_cast<size_t>(j);
+      if (rho_h[uj] == 0.0) continue;
+      const auto& pr = hist[uj];
       double sq = 0.0;
       for (size_t i = 0; i < D; ++i) {
         if (!active[i]) sq += pr.s[i] * q[i];
       }
-      alpha_h[static_cast<size_t>(j)] = pr.rho * sq;
+      alpha_h[uj] = rho_h[uj] * sq;
       for (size_t i = 0; i < D; ++i) {
-        if (!active[i]) q[i] -= alpha_h[static_cast<size_t>(j)] * pr.y[i];
+        if (!active[i]) q[i] -= alpha_h[uj] * pr.y[i];
       }
     }
 
     double gamma = 1.0;
-    if (!hist.empty()) {
-      const auto& last = hist.back();
+    bool have_gamma = false;
+    for (int j = static_cast<int>(hist.size()) - 1; j >= 0; --j) {
+      size_t uj = static_cast<size_t>(j);
+      if (rho_h[uj] == 0.0) continue;
+      const auto& last = hist[uj];
       double sy = 0.0, yy = 0.0;
       for (size_t i = 0; i < D; ++i) {
         if (!active[i]) {
@@ -412,7 +433,20 @@ int run_lbfgs_stage(GraphRunner& runner,
           yy += last.y[i] * last.y[i];
         }
       }
-      if (sy > 1e-14 && yy > 1e-14) gamma = sy / yy;
+      if (sy > 1e-14 && yy > 1e-14) {
+        double hi_cap = (hist.size() <= 3) ? 10.0 : 1e6;
+        gamma = std::clamp(sy / yy, 1e-6, hi_cap);
+        have_gamma = true;
+        break;
+      }
+    }
+    if (!have_gamma) {
+      double qq = 0.0;
+      for (size_t i = 0; i < D; ++i) {
+        if (!active[i]) qq += q[i] * q[i];
+      }
+      double qn = std::sqrt(qq);
+      if (qn > 1.0) gamma = 1.0 / qn;
     }
 
     std::vector<double> r(D, 0.0);
@@ -421,12 +455,13 @@ int run_lbfgs_stage(GraphRunner& runner,
     }
 
     for (size_t j = 0; j < hist.size(); ++j) {
+      if (rho_h[j] == 0.0) continue;
       const auto& pr = hist[j];
       double yr = 0.0;
       for (size_t i = 0; i < D; ++i) {
         if (!active[i]) yr += pr.y[i] * r[i];
       }
-      double beta = pr.rho * yr;
+      double beta = rho_h[j] * yr;
       for (size_t i = 0; i < D; ++i) {
         if (!active[i]) r[i] += pr.s[i] * (alpha_h[j] - beta);
       }
@@ -440,45 +475,139 @@ int run_lbfgs_stage(GraphRunner& runner,
     double g_dot_d = dot_vec(vg.grad, dir);
     if (!(g_dot_d < -1e-15 * norm2_vec(vg.grad) * norm2_vec(dir))) {
       hist.clear();
+      double dn2 = 0.0;
       for (size_t i = 0; i < D; ++i) {
         dir[i] = active[i] ? 0.0 : -vg.grad[i];
+        dn2 += dir[i] * dir[i];
+      }
+      double dn = std::sqrt(dn2);
+      if (dn > 1.0) {
+        for (double& v : dir) v /= dn;
       }
       g_dot_d = dot_vec(vg.grad, dir);
       if (!(g_dot_d < 0.0)) break;
     }
 
+    // Cap early quasi-Newton step length before curvature history matures
+    if (hist.size() <= 3) {
+      double dn = norm2_vec(dir);
+      double max_early = 1.0 + norm2_vec(x);
+      if (dn > max_early) {
+        double sc = max_early / dn;
+        for (double& v : dir) v *= sc;
+      }
+    }
+
     double step = 1.0;
     const double c1 = 1e-4;
+    const double c2 = 0.9;
     bool accepted = false;
     std::vector<double> x_cand(D);
     ValGrad vg_cand;
 
-    for (int ls = 0; ls < 45; ++ls) {
-      for (size_t i = 0; i < D; ++i) x_cand[i] = x[i] + step * dir[i];
-      layout.project(x_cand);
-
-      double directional = 0.0;
-      double step_norm = 0.0;
+    // Projected Strong-Wolfe + Armijo line search
+    auto eval_step = [&](double alpha, std::vector<double>& xc, ValGrad& vgc,
+                         double& dir_deriv, double& cand_slope, double& sn2) {
+      for (size_t i = 0; i < D; ++i) xc[i] = x[i] + alpha * dir[i];
+      layout.project(xc);
+      dir_deriv = 0.0;
+      sn2 = 0.0;
       for (size_t i = 0; i < D; ++i) {
-        double dx = x_cand[i] - x[i];
-        directional += vg.grad[i] * dx;
-        step_norm += dx * dx;
+        double dx = xc[i] - x[i];
+        dir_deriv += vg.grad[i] * dx;
+        sn2 += dx * dx;
       }
-      if (step_norm == 0.0) {
-        step *= 0.5;
-        continue;
+      if (sn2 == 0.0) return false;
+      vgc = eval_full_dataset_val_grad(runner, layout, xc, al, has_eq, has_ineq);
+      cand_slope = 0.0;
+      for (size_t i = 0; i < D; ++i) {
+        cand_slope += vgc.grad[i] * (xc[i] - x[i]);
       }
+      return std::isfinite(vgc.loss);
+    };
 
-      vg_cand = eval_full_dataset_val_grad(runner, layout, x_cand, al, has_eq, has_ineq);
-      double ulp_tol = runner.line_search_ulp_tol() * (1.0 + std::abs(vg.loss));
+    double ulp_tol = runner.line_search_ulp_tol() * (1.0 + std::abs(vg.loss));
+    double best_armijo_loss = std::numeric_limits<double>::infinity();
+    std::vector<double> best_armijo_x;
+    ValGrad best_armijo_vg;
+
+    double alo = 0.0, flo = vg.loss;
+    double ahi = 0.0;
+    bool have_bracket = false;
+
+    for (int ls = 0; ls < 12; ++ls) {
+      double directional = 0.0, cand_slope = 0.0, sn2 = 0.0;
+      if (!eval_step(step, x_cand, vg_cand, directional, cand_slope, sn2)) {
+        ahi = step;
+        have_bracket = true;
+        break;
+      }
       double cand_pg = layout.projected_grad_inf(x_cand, vg_cand.grad);
-      if (std::isfinite(vg_cand.loss) &&
-          (vg_cand.loss <= vg.loss + c1 * directional ||
-           (vg_cand.loss <= vg.loss + ulp_tol && cand_pg < 0.9 * pg_inf))) {
+      bool armijo_ok = (vg_cand.loss <= vg.loss + c1 * directional) ||
+                       (vg_cand.loss <= vg.loss + ulp_tol && cand_pg < 0.9 * pg_inf);
+      if (armijo_ok && vg_cand.loss < best_armijo_loss) {
+        best_armijo_loss = vg_cand.loss;
+        best_armijo_x = x_cand;
+        best_armijo_vg = vg_cand;
+      }
+      if (!armijo_ok || (ls > 0 && vg_cand.loss >= flo)) {
+        ahi = step;
+        have_bracket = true;
+        break;
+      }
+      if (std::abs(cand_slope) <= c2 * std::abs(directional)) {
         accepted = true;
         break;
       }
-      step *= 0.5;
+      if (cand_slope >= 0.0) {
+        ahi = alo;
+        alo = step;
+        flo = vg_cand.loss;
+        have_bracket = true;
+        break;
+      }
+      alo = step;
+      flo = vg_cand.loss;
+      step *= 2.0;
+    }
+
+    if (!accepted && have_bracket) {
+      for (int zm = 0; zm < 24; ++zm) {
+        double aj = 0.5 * (alo + ahi);
+        if (std::abs(ahi - alo) <= 1e-14 * (1.0 + aj)) break;
+        double directional = 0.0, cand_slope = 0.0, sn2 = 0.0;
+        if (!eval_step(aj, x_cand, vg_cand, directional, cand_slope, sn2)) {
+          ahi = aj;
+          continue;
+        }
+        double cand_pg = layout.projected_grad_inf(x_cand, vg_cand.grad);
+        bool armijo_ok = (vg_cand.loss <= vg.loss + c1 * directional) ||
+                         (vg_cand.loss <= vg.loss + ulp_tol && cand_pg < 0.9 * pg_inf);
+        if (armijo_ok && vg_cand.loss < best_armijo_loss) {
+          best_armijo_loss = vg_cand.loss;
+          best_armijo_x = x_cand;
+          best_armijo_vg = vg_cand;
+        }
+        if (!armijo_ok || vg_cand.loss >= flo) {
+          ahi = aj;
+        } else {
+          if (std::abs(cand_slope) <= c2 * std::abs(directional)) {
+            accepted = true;
+            break;
+          }
+          if (cand_slope * (ahi - alo) >= 0.0) {
+            ahi = alo;
+          }
+          alo = aj;
+          flo = vg_cand.loss;
+        }
+      }
+    }
+
+    if (!accepted && !best_armijo_x.empty()) {
+      x_cand = std::move(best_armijo_x);
+      vg_cand = std::move(best_armijo_vg);
+      accepted = true;
     }
 
     if (!accepted) {
@@ -503,7 +632,7 @@ int run_lbfgs_stage(GraphRunner& runner,
     x = std::move(x_cand);
     vg = std::move(vg_cand);
 
-    if (sy > 1e-12 * sn * yn) {
+    if (sy > 1e-6 * sn * yn) {
       if (hist.size() >= m_hist) hist.pop_front();
       hist.push_back(Pair{std::move(s_vec), std::move(y_vec), 1.0 / sy});
     }
@@ -529,7 +658,42 @@ int run_newton_cg_stage(GraphRunner& runner,
   int iters_used = 0;
   const double base_h = runner.fd_step_for_hessian();
 
-  for (int it = 0; it < max_iters; ++it) {
+  // Probe whether objective Hessian is constant (quadratic least-squares / PDE energy)
+  bool is_quadratic = false;
+  if (!layout.any_bounds && !has_ineq && runner.resolved != EvalBackend::MetalF32) {
+    std::vector<double> vp(D), x1(D), x2(D);
+    double vn2 = 0.0;
+    for (size_t i = 0; i < D; ++i) {
+      vp[i] = std::sin(0.73 * static_cast<double>(i + 1));
+      vn2 += vp[i] * vp[i];
+    }
+    double sc = 1.0 / std::max(1e-12, std::sqrt(vn2));
+    for (size_t i = 0; i < D; ++i) {
+      vp[i] *= sc;
+      x1[i] = x[i] + vp[i];
+      x2[i] = x[i] + 2.0 * vp[i];
+    }
+    ValGrad vg1 = eval_full_dataset_val_grad(runner, layout, x1, al, has_eq, has_ineq);
+    ValGrad vg2 = eval_full_dataset_val_grad(runner, layout, x2, al, has_eq, has_ineq);
+    double max_h1 = 0.0, max_diff = 0.0;
+    bool fin = true;
+    for (size_t i = 0; i < D; ++i) {
+      double h1 = vg1.grad[i] - vg.grad[i];
+      double h2 = 0.5 * (vg2.grad[i] - vg.grad[i]);
+      if (!std::isfinite(h1) || !std::isfinite(h2)) {
+        fin = false;
+        break;
+      }
+      max_h1 = std::max(max_h1, std::abs(h1));
+      max_diff = std::max(max_diff, std::abs(h1 - h2));
+    }
+    if (fin && max_diff <= 1e-8 * (max_h1 + 1e-12)) {
+      is_quadratic = true;
+    }
+  }
+
+  int eff_max_iters = is_quadratic ? std::min(max_iters, 2) : max_iters;
+  for (int it = 0; it < eff_max_iters; ++it) {
     double pg_inf = layout.projected_grad_inf(x, vg.grad);
     if (pg_inf <= tol) break;
     ++iters_used;
@@ -545,27 +709,47 @@ int run_newton_cg_stage(GraphRunner& runner,
     std::vector<double> dir(D, 0.0);
     double rr = dot_vec(r, r);
     double r0_norm = std::sqrt(rr);
-    double cg_tol = std::min(0.1, std::sqrt(r0_norm)) * r0_norm;
-    int max_cg = static_cast<int>(std::min<size_t>(D, 50));
+    double cg_tol = is_quadratic ? std::max(tol * 0.1, 1e-10 * r0_norm)
+                                 : (std::min(0.1, std::sqrt(r0_norm)) * r0_norm);
+    int max_cg = is_quadratic
+                     ? static_cast<int>(std::min<size_t>(D, (it == 0) ? 1200 : 600))
+                     : static_cast<int>(std::min<size_t>(D, 60));
 
     std::vector<double> xp(D), xm(D);
     for (int cg = 0; cg < max_cg; ++cg) {
       double pn = norm2_vec(p);
       if (pn <= 1e-30) break;
-      double h = base_h * (1.0 + norm2_vec(x)) / pn;
-      for (size_t i = 0; i < D; ++i) {
-        xp[i] = x[i] + h * p[i];
-        xm[i] = x[i] - h * p[i];
-      }
-      ValGrad vgp = eval_full_dataset_val_grad(runner, layout, xp, al, has_eq, has_ineq);
-      ValGrad vgm = eval_full_dataset_val_grad(runner, layout, xm, al, has_eq, has_ineq);
       std::vector<double> Hp(D, 0.0);
-      double inv_2h = 1.0 / (2.0 * h);
-      for (size_t i = 0; i < D; ++i) {
-        if (!active[i]) Hp[i] = (vgp.grad[i] - vgm.grad[i]) * inv_2h + 1e-8 * p[i];
+      if (is_quadratic) {
+        double h = 1.0 / pn;
+        for (size_t i = 0; i < D; ++i) xp[i] = x[i] + h * p[i];
+        ValGrad vgp = eval_full_dataset_val_grad(runner, layout, xp, al, has_eq, has_ineq);
+        for (size_t i = 0; i < D; ++i) {
+          if (!active[i]) Hp[i] = (vgp.grad[i] - vg.grad[i]) * pn;
+        }
+      } else if (runner.resolved != EvalBackend::MetalF32) {
+        double h = 1e-7 * (1.0 + norm2_vec(x)) / pn;
+        for (size_t i = 0; i < D; ++i) xp[i] = x[i] + h * p[i];
+        ValGrad vgp = eval_full_dataset_val_grad(runner, layout, xp, al, has_eq, has_ineq);
+        double inv_h = 1.0 / h;
+        for (size_t i = 0; i < D; ++i) {
+          if (!active[i]) Hp[i] = (vgp.grad[i] - vg.grad[i]) * inv_h + 1e-8 * p[i];
+        }
+      } else {
+        double h = base_h * (1.0 + norm2_vec(x)) / pn;
+        for (size_t i = 0; i < D; ++i) {
+          xp[i] = x[i] + h * p[i];
+          xm[i] = x[i] - h * p[i];
+        }
+        ValGrad vgp = eval_full_dataset_val_grad(runner, layout, xp, al, has_eq, has_ineq);
+        ValGrad vgm = eval_full_dataset_val_grad(runner, layout, xm, al, has_eq, has_ineq);
+        double inv_2h = 1.0 / (2.0 * h);
+        for (size_t i = 0; i < D; ++i) {
+          if (!active[i]) Hp[i] = (vgp.grad[i] - vgm.grad[i]) * inv_2h + 1e-8 * p[i];
+        }
       }
       double pHp = dot_vec(p, Hp);
-      if (pHp <= 1e-14 * pn * pn) {
+      if (pHp <= 1e-18 * pn * pn) {
         if (cg == 0) dir = r;
         break;
       }
@@ -1359,8 +1543,8 @@ int run_augmented_lagrangian(GraphRunner& runner,
   double prev_viol = std::numeric_limits<double>::infinity();
   const double c_tol = (runner.resolved == EvalBackend::MetalF32) ? 1e-4 : 1e-9;
 
-  for (int outer = 0; outer < 12; ++outer) {
-    double inner_tol = std::max(tol, 1e-3 * std::pow(0.2, static_cast<double>(outer)));
+  for (int outer = 0; outer < 25; ++outer) {
+    double inner_tol = std::max(tol, 1e-7 * std::pow(0.2, static_cast<double>(outer)));
     total_iters += dispatch_stage_list(runner, target, opts, layout, al_stages, x, vg_out,
                                        inner_tol, seed, &al, has_eq, has_ineq);
 
@@ -1382,6 +1566,54 @@ int run_augmented_lagrangian(GraphRunner& runner,
       al.rho = std::min(1e9, al.rho * 10.0);
     }
     prev_viol = viol;
+  }
+
+  if (has_ineq) {
+    auto compute_slack_gap = [&](double rho_val) {
+      double gap = 0.0;
+      for (size_t i = 0; i < m_ineq; ++i) {
+        double m_eff = std::max(0.0, al.mu[i] + rho_val * vg_out.ineq_res[i]);
+        gap += m_eff * std::max(0.0, -vg_out.ineq_res[i]);
+      }
+      return gap;
+    };
+    auto slack_met = [&](double gap) {
+      double bar = std::max(1e-9, std::min(1e-6 * (1.0 + std::abs(vg_out.raw_obj)), 1e-2));
+      return gap <= ((runner.resolved == EvalBackend::MetalF32) ? 1e-3 : bar);
+    };
+
+    ALContext pol_al = al;
+    pol_al.rho = 10.0;
+    total_iters += dispatch_stage_list(runner, target, opts, layout, al_stages, x, vg_out,
+                                       tol, seed, &pol_al, has_eq, has_ineq);
+    double viol = max_constraint_viol(vg_out);
+    if (viol > std::max(c_tol, 1e-7)) {
+      total_iters += dispatch_stage_list(runner, target, opts, layout, al_stages, x, vg_out,
+                                         tol, seed, &al, has_eq, has_ineq);
+      viol = max_constraint_viol(vg_out);
+    }
+    double rho3 = 10.0;
+    double gap = compute_slack_gap(rho3);
+    if (!slack_met(gap)) {
+      double prev_gap = gap;
+      for (int k = 0; k < 20; ++k) {
+        for (size_t i = 0; i < m_eq; ++i) al.lam[i] += rho3 * vg_out.eq_res[i];
+        for (size_t i = 0; i < m_ineq; ++i) {
+          al.mu[i] = std::max(0.0, al.mu[i] + rho3 * vg_out.ineq_res[i]);
+        }
+        if (k > 0 && gap > 0.25 * prev_gap) {
+          rho3 = std::min(1e4, rho3 * 10.0);
+        }
+        prev_gap = gap;
+        ALContext cs_al = al;
+        cs_al.rho = rho3;
+        total_iters += dispatch_stage_list(runner, target, opts, layout, al_stages, x, vg_out,
+                                           tol, seed, &cs_al, has_eq, has_ineq);
+        viol = max_constraint_viol(vg_out);
+        gap = compute_slack_gap(rho3);
+        if (viol <= std::max(c_tol, 1e-7) && slack_met(gap)) break;
+      }
+    }
   }
 
   // Final KKT Newton polish when equality-only, unbounded, and D <= 512
@@ -1990,7 +2222,7 @@ std::vector<SolverStageSpec> resolve_stages(const CompiledTarget& target, size_t
           if (p.has_bounds()) any_bounds = true;
         }
         if (target.non_smooth || any_bounds || total_dim > 96 || target.num_ineq > 0) {
-          out.push_back(SolverStageSpec{"lbfgs", 1.0, 300});
+          out.push_back(SolverStageSpec{"lbfgs", 1.0, 1500});
         } else {
           out.push_back(SolverStageSpec{"lbfgs", 1.0, 100});
           out.push_back(SolverStageSpec{"newton", 1.0, 25});
@@ -1999,7 +2231,7 @@ std::vector<SolverStageSpec> resolve_stages(const CompiledTarget& target, size_t
     } else {
       SolverStageSpec copy = st;
       if (copy.steps <= 0) {
-        if (copy.method == "lbfgs") copy.steps = 300;
+        if (copy.method == "lbfgs") copy.steps = 2500;
         else if (copy.method == "newton" || copy.method == "lsq") copy.steps = 30;
         else if (copy.method == "nelder") copy.steps = static_cast<int>(500 * std::max<size_t>(1, total_dim));
         else if (copy.method == "rule") copy.steps = target.strategy.rule_steps > 0 ? target.strategy.rule_steps : 1000;

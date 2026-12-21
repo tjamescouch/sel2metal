@@ -314,8 +314,12 @@ struct MetalCompiledGraph::Impl {
           }
           encode_plan(enc, *st.sub_plan, sub_rt);
           encode_copy_slice(enc, sub_out, 0, outer_ys, s * D, D);
-          encode_shift_carry(enc, sub_carry, sub_out, srt.scratch_carry, K, D);
-          encode_copy_slice(enc, srt.scratch_carry, 0, sub_carry, 0, K * D);
+          if (K == 1) {
+            encode_copy_slice(enc, sub_out, 0, sub_carry, 0, D);
+          } else {
+            encode_shift_carry(enc, sub_carry, sub_out, srt.scratch_carry, K, D);
+            encode_copy_slice(enc, srt.scratch_carry, 0, sub_carry, 0, K * D);
+          }
         }
       } else if (st.kind == MetalStep::Kind::ScanBwd) {
         const uint32_t S = static_cast<uint32_t>(st.scan_steps);
@@ -369,8 +373,12 @@ struct MetalCompiledGraph::Impl {
 
           encode_plan(enc, *st.sub_plan, sub_rt);
 
-          encode_bwd_shift_adj(enc, sub_d_carry, srt.adj_carry, srt.next_adj, K, D);
-          encode_copy_slice(enc, srt.next_adj, 0, srt.adj_carry, 0, K * D);
+          if (K == 1) {
+            encode_copy_slice(enc, sub_d_carry, 0, srt.adj_carry, 0, D);
+          } else {
+            encode_bwd_shift_adj(enc, sub_d_carry, srt.adj_carry, srt.next_adj, K, D);
+            encode_copy_slice(enc, srt.next_adj, 0, srt.adj_carry, 0, K * D);
+          }
 
           for (size_t m = 0; m < st.outer_seq_bufs.size(); ++m) {
             uint32_t esz = static_cast<uint32_t>(st.seq_elem_sizes[m]);

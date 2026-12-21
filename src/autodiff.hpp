@@ -1,5 +1,6 @@
 #pragma once
 #include "ir.hpp"
+#include <optional>
 #include <vector>
 
 namespace sel2metal {
@@ -11,6 +12,14 @@ namespace sel2metal {
 std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotangent,
                                const std::vector<ValueId>& wrt_ids,
                                double vjp_sign_scale = 1.0);
+
+// Forward-mode tangent propagation (JVP) for scalar/pointwise differentiation:
+// returns the tangent of `target_id` when `wrt_id` is seeded with `tangent_id`,
+// preserving 1D tensor-product separability without broadcasting `wrt_id` across
+// independent batch axes. Returns std::nullopt if an active node on the path
+// uses an op without a JVP rule (such as Scan), allowing seamless VJP fallback.
+std::optional<ValueId> build_jvp(IRGraph& g, ValueId wrt_id, ValueId tangent_id,
+                                 ValueId target_id, double jvp_sign_scale = 1.0);
 
 // Eliminates unreachable SSA nodes (dead folded constants and unused cotangents w.r.t. constants)
 // while preserving all declared `params`, `inputs`, `outputs`, and optional `tracked_ids`.

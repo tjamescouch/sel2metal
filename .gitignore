@@ -8,9 +8,6 @@ out/
 *.metal
 *.dSYM/
 
-# Generated example gallery images, HTML/Markdown sheets, and benchmark reports
-gallery/
-
 # Cache, editors, and OS metadata
 .cache/
 .vscode/

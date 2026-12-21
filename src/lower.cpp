@@ -3189,6 +3189,16 @@ class Lowerer {
             BatchedTensor ybt;
             if (is_poison(run_d(xbt, z_id, ybt))) return PoisonVal{};
             std::vector<int> ub = union_batch_axes(xbt.batch_axes, ybt.batch_axes);
+            ValueId tan_seed = ir_ones(*g, g->node(z_id).shape);
+            if (auto jvp_id = build_jvp(*g, z_id, tan_seed, ybt.val, opts.vjp_sign_scale)) {
+              BatchedTensor dbt;
+              dbt.val = *jvp_id;
+              dbt.batch_axes = ybt.batch_axes;
+              if (dbt.batch_axes != ub) {
+                dbt = align_batch_axes(*g, dbt, ub, axes);
+              }
+              return dbt;
+            }
             if (ub != xbt.batch_axes) {
               BatchedTensor x_ub = align_batch_axes(*g, xbt, ub, axes);
               if (is_poison(run_d(x_ub, z_id, ybt))) return PoisonVal{};
@@ -4617,10 +4627,39 @@ class Lowerer {
         continue;
       }
 
-      // Case 4: Both `cur` and `ibt` are batched (diagonal `A[i, i]` or `r[c, s[g]]`)
+      // Case 4: Both `cur` and `ibt` are batched (disjoint `W[i, f(j)]`, diagonal `A[i, i]`, or `r[c, s[g]]`)
       if (!ibt.item_shape(*g).empty()) {
         throw RefuseError("batched multi-dimensional tensor indexing is not supported");
       }
+
+      // Fast O(N^2) gather path when `cur.batch_axes` and `ibt.batch_axes` are disjoint!
+      if (axes_disjoint(cur.batch_axes, ibt.batch_axes)) {
+        Shape is_b = g->node(ibt.val).shape;
+        ValueId zero_i = ir_zeros(*g, is_b);
+        ValueId neg_m = ir_binary(*g, OpKind::CmpLt, ibt.val, zero_i);
+        ValueId wrapped = ir_where(
+            *g, neg_m,
+            ir_binary(*g, OpKind::Add, ibt.val, ir_full(*g, is_b, static_cast<double>(axis_len))),
+            ibt.val);
+        ValueId gathered = ir_gather(*g, cur.val, wrapped, ir_ax);
+        int nb_cur = static_cast<int>(cur.batch_axes.size());
+        int nb_idx = static_cast<int>(ibt.batch_axes.size());
+        if (item_pos > 0 && nb_idx > 0) {
+          int rank = static_cast<int>(g->node(gathered).shape.size());
+          std::vector<int> perm;
+          for (int b = 0; b < nb_cur; ++b) perm.push_back(b);
+          for (int b = 0; b < nb_idx; ++b) perm.push_back(nb_cur + item_pos + b);
+          for (int p = 0; p < item_pos; ++p) perm.push_back(nb_cur + p);
+          for (int r = nb_cur + item_pos + nb_idx; r < rank; ++r) perm.push_back(r);
+          gathered = ir_permute(*g, gathered, perm);
+        }
+        cur.val = gathered;
+        cur.batch_axes.insert(cur.batch_axes.end(), ibt.batch_axes.begin(), ibt.batch_axes.end());
+        cur.scalar_const.reset();
+        cur.host_const.reset();
+        continue;
+      }
+
       std::vector<int> ub = union_batch_axes(cur.batch_axes, ibt.batch_axes);
       cur = align_batch_axes(*g, cur, ub, axes);
       ibt = align_batch_axes(*g, ibt, ub, axes);
@@ -5304,6 +5343,18 @@ class Lowerer {
     if (is_poison(run_for_x(x0, z_id, y_bt))) return PoisonVal{};
 
     std::vector<int> ub = union_batch_axes(x0.batch_axes, y_bt.batch_axes);
+    if (x0.item_shape(*g).empty()) {
+      ValueId tan_seed = ir_ones(*g, g->node(z_id).shape);
+      if (auto jvp_id = build_jvp(*g, z_id, tan_seed, y_bt.val, opts.vjp_sign_scale)) {
+        BatchedTensor out;
+        out.val = *jvp_id;
+        out.batch_axes = y_bt.batch_axes;
+        if (out.batch_axes != ub) {
+          out = align_batch_axes(*g, out, ub, axes);
+        }
+        return out;
+      }
+    }
     if (ub != x0.batch_axes) {
       BatchedTensor x0_ub = align_batch_axes(*g, x0, ub, axes);
       if (is_poison(run_for_x(x0_ub, z_id, y_bt))) return PoisonVal{};
@@ -6906,20 +6957,35 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
       }
     }
 
-    // Also link module instances (e.g. `clf` or `net`) to earlier selections that train them!
+    // Link decision variables (and bare-selection module instances like `net` or `clf`) to
+    // the selections that solve/train them, without falsely linking read-only data/recurrences!
     std::unordered_map<std::string, std::vector<std::string>> module_trainers;
     for (const auto& d : plan.all_defs) {
       if (auto* bd = std::get_if<EBinder>(&d.body->v)) {
         if (is_selection_kind(bd->kind) && bd->kind != "soft") {
-          for (const auto& m : def_mentions[d.name]) {
-            module_trainers[m].push_back(d.name);
-          }
           for (const auto& b : bd->binds) {
             if (auto* bv = std::get_if<BindVar>(&b->v)) {
               module_trainers[bv->name].push_back(d.name);
-            }
-            if (auto* bt = std::get_if<BindType>(&b->v)) {
+            } else if (auto* bt = std::get_if<BindType>(&b->v)) {
               module_trainers[bt->name].push_back(d.name);
+            } else if (auto* br = std::get_if<BindRel>(&b->v)) {
+              module_trainers[br->name].push_back(d.name);
+            }
+          }
+          if (bd->bare || bd->binds.empty()) {
+            for (const auto& m : def_mentions[d.name]) {
+              if (!env->has(m)) continue;
+              try {
+                IRGraph probe_g;
+                lw.reset_graph_context(&probe_g);
+                LVal mv = lw.lookup(env, m);
+                if (auto* fn = std::get_if<std::shared_ptr<FnVal>>(&mv.v)) {
+                  if (!lw.collect_fn_slots(*fn).empty()) {
+                    module_trainers[m].push_back(d.name);
+                  }
+                }
+              } catch (...) {
+              }
             }
           }
         }

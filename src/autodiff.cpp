@@ -636,6 +636,460 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
   return results;
 }
 
+std::optional<ValueId> build_jvp(IRGraph& g, ValueId wrt_id, ValueId tangent_id,
+                                 ValueId target_id, double jvp_sign_scale) {
+  if (wrt_id < 0 || static_cast<size_t>(wrt_id) >= g.nodes.size() ||
+      tangent_id < 0 || static_cast<size_t>(tangent_id) >= g.nodes.size() ||
+      target_id < 0 || static_cast<size_t>(target_id) >= g.nodes.size()) {
+    throw std::runtime_error("build_jvp: invalid ValueId");
+  }
+  if (g.node(wrt_id).shape != g.node(tangent_id).shape) {
+    throw std::runtime_error("build_jvp: tangent_id shape mismatch");
+  }
+  if (target_id < wrt_id) {
+    return ir_zeros(g, g.node(target_id).shape);
+  }
+
+  std::vector<std::optional<ValueId>> tan(static_cast<size_t>(target_id + 1));
+  ValueId seed = tangent_id;
+  if (jvp_sign_scale != 1.0) {
+    ValueId sc = ir_full(g, g.node(seed).shape, jvp_sign_scale);
+    seed = ir_binary(g, OpKind::Mul, seed, sc);
+  }
+  tan[static_cast<size_t>(wrt_id)] = seed;
+
+  auto has_t = [&](ValueId v) -> bool {
+    return v >= 0 && v <= target_id && tan[static_cast<size_t>(v)].has_value();
+  };
+  auto get_t = [&](ValueId v) -> ValueId {
+    if (has_t(v)) return *tan[static_cast<size_t>(v)];
+    return ir_zeros(g, g.node(v).shape);
+  };
+
+  for (int id = wrt_id + 1; id <= target_id; ++id) {
+    IRNode n = g.node(id);
+    bool any_active = false;
+    for (ValueId inp : n.inputs) {
+      if (has_t(inp)) {
+        any_active = true;
+        break;
+      }
+    }
+    if (!any_active) continue;
+
+    switch (n.op) {
+      case OpKind::Input:
+      case OpKind::Param:
+      case OpKind::Const:
+      case OpKind::StopGrad:
+      case OpKind::OneHot:
+      case OpKind::CmpEq:
+      case OpKind::CmpNe:
+      case OpKind::CmpLt:
+      case OpKind::CmpLe:
+      case OpKind::Floor:
+      case OpKind::Sign:
+      case OpKind::Step:
+      case OpKind::ArgMax:
+        break;
+
+      case OpKind::Neg:
+        tan[static_cast<size_t>(id)] = ir_unary(g, OpKind::Neg, get_t(n.inputs[0]));
+        break;
+
+      case OpKind::Exp:
+        tan[static_cast<size_t>(id)] = ir_binary(g, OpKind::Mul, id, get_t(n.inputs[0]));
+        break;
+
+      case OpKind::Expm1:
+        tan[static_cast<size_t>(id)] =
+            ir_binary(g, OpKind::Mul, ir_unary(g, OpKind::Exp, n.inputs[0]), get_t(n.inputs[0]));
+        break;
+
+      case OpKind::Log:
+        tan[static_cast<size_t>(id)] = ir_binary(g, OpKind::Div, get_t(n.inputs[0]), n.inputs[0]);
+        break;
+
+      case OpKind::Log1p: {
+        ValueId one = ir_ones(g, n.shape);
+        tan[static_cast<size_t>(id)] =
+            ir_binary(g, OpKind::Div, get_t(n.inputs[0]),
+                      ir_binary(g, OpKind::Add, one, n.inputs[0]));
+        break;
+      }
+
+      case OpKind::Sqrt: {
+        ValueId zero = ir_zeros(g, n.shape);
+        ValueId two = ir_full(g, n.shape, 2.0);
+        ValueId pos = ir_binary(g, OpKind::CmpLt, zero, id);
+        ValueId safe_y = ir_where(g, pos, id, ir_ones(g, n.shape));
+        ValueId raw =
+            ir_binary(g, OpKind::Div, get_t(n.inputs[0]), ir_binary(g, OpKind::Mul, two, safe_y));
+        tan[static_cast<size_t>(id)] = ir_where(g, pos, raw, zero);
+        break;
+      }
+
+      case OpKind::Sin:
+        tan[static_cast<size_t>(id)] =
+            ir_binary(g, OpKind::Mul, ir_unary(g, OpKind::Cos, n.inputs[0]), get_t(n.inputs[0]));
+        break;
+
+      case OpKind::Cos:
+        tan[static_cast<size_t>(id)] = ir_unary(
+            g, OpKind::Neg,
+            ir_binary(g, OpKind::Mul, ir_unary(g, OpKind::Sin, n.inputs[0]), get_t(n.inputs[0])));
+        break;
+
+      case OpKind::Tanh: {
+        ValueId one = ir_ones(g, n.shape);
+        ValueId y2 = ir_binary(g, OpKind::Mul, id, id);
+        tan[static_cast<size_t>(id)] =
+            ir_binary(g, OpKind::Mul, ir_binary(g, OpKind::Sub, one, y2), get_t(n.inputs[0]));
+        break;
+      }
+
+      case OpKind::Erf: {
+        ValueId x = n.inputs[0];
+        ValueId x2 = ir_binary(g, OpKind::Mul, x, x);
+        ValueId c = ir_full(g, n.shape, 1.12837916709551257390);
+        ValueId d = ir_binary(g, OpKind::Mul, c,
+                              ir_unary(g, OpKind::Exp, ir_unary(g, OpKind::Neg, x2)));
+        tan[static_cast<size_t>(id)] = ir_binary(g, OpKind::Mul, d, get_t(x));
+        break;
+      }
+
+      case OpKind::Sigmoid: {
+        ValueId one = ir_ones(g, n.shape);
+        ValueId one_m_y = ir_binary(g, OpKind::Sub, one, id);
+        tan[static_cast<size_t>(id)] =
+            ir_binary(g, OpKind::Mul, ir_binary(g, OpKind::Mul, id, one_m_y), get_t(n.inputs[0]));
+        break;
+      }
+
+      case OpKind::Softplus:
+        tan[static_cast<size_t>(id)] = ir_binary(
+            g, OpKind::Mul, ir_unary(g, OpKind::Sigmoid, n.inputs[0]), get_t(n.inputs[0]));
+        break;
+
+      case OpKind::Relu:
+        tan[static_cast<size_t>(id)] =
+            ir_binary(g, OpKind::Mul, ir_unary(g, OpKind::Step, n.inputs[0]), get_t(n.inputs[0]));
+        break;
+
+      case OpKind::Abs:
+        tan[static_cast<size_t>(id)] =
+            ir_binary(g, OpKind::Mul, ir_unary(g, OpKind::Sign, n.inputs[0]), get_t(n.inputs[0]));
+        break;
+
+      case OpKind::Add: {
+        ValueId a = n.inputs[0], b = n.inputs[1];
+        if (has_t(a) && has_t(b)) {
+          tan[static_cast<size_t>(id)] = ir_binary(g, OpKind::Add, get_t(a), get_t(b));
+        } else if (has_t(a)) {
+          tan[static_cast<size_t>(id)] = get_t(a);
+        } else {
+          tan[static_cast<size_t>(id)] = get_t(b);
+        }
+        break;
+      }
+
+      case OpKind::Sub: {
+        ValueId a = n.inputs[0], b = n.inputs[1];
+        if (has_t(a) && has_t(b)) {
+          tan[static_cast<size_t>(id)] = ir_binary(g, OpKind::Sub, get_t(a), get_t(b));
+        } else if (has_t(a)) {
+          tan[static_cast<size_t>(id)] = get_t(a);
+        } else {
+          tan[static_cast<size_t>(id)] = ir_unary(g, OpKind::Neg, get_t(b));
+        }
+        break;
+      }
+
+      case OpKind::Mul: {
+        ValueId a = n.inputs[0], b = n.inputs[1];
+        if (has_t(a) && has_t(b)) {
+          tan[static_cast<size_t>(id)] =
+              ir_binary(g, OpKind::Add, ir_binary(g, OpKind::Mul, get_t(a), b),
+                        ir_binary(g, OpKind::Mul, a, get_t(b)));
+        } else if (has_t(a)) {
+          tan[static_cast<size_t>(id)] = ir_binary(g, OpKind::Mul, get_t(a), b);
+        } else {
+          tan[static_cast<size_t>(id)] = ir_binary(g, OpKind::Mul, a, get_t(b));
+        }
+        break;
+      }
+
+      case OpKind::Div: {
+        ValueId a = n.inputs[0], b = n.inputs[1];
+        if (has_t(a) && !has_t(b)) {
+          tan[static_cast<size_t>(id)] = ir_binary(g, OpKind::Div, get_t(a), b);
+        } else if (!has_t(a) && has_t(b)) {
+          ValueId b2 = ir_binary(g, OpKind::Mul, b, b);
+          tan[static_cast<size_t>(id)] =
+              ir_unary(g, OpKind::Neg,
+                       ir_binary(g, OpKind::Div, ir_binary(g, OpKind::Mul, a, get_t(b)), b2));
+        } else {
+          ValueId b2 = ir_binary(g, OpKind::Mul, b, b);
+          ValueId t1 = ir_binary(g, OpKind::Div, get_t(a), b);
+          ValueId t2 = ir_binary(g, OpKind::Div, ir_binary(g, OpKind::Mul, a, get_t(b)), b2);
+          tan[static_cast<size_t>(id)] = ir_binary(g, OpKind::Sub, t1, t2);
+        }
+        break;
+      }
+
+      case OpKind::Mod: {
+        ValueId a = n.inputs[0], b = n.inputs[1];
+        std::optional<ValueId> cur;
+        if (has_t(a)) cur = get_t(a);
+        if (has_t(b)) {
+          ValueId q = ir_unary(g, OpKind::Floor, ir_binary(g, OpKind::Div, a, b));
+          ValueId tb = ir_unary(g, OpKind::Neg, ir_binary(g, OpKind::Mul, q, get_t(b)));
+          cur = cur.has_value() ? ir_binary(g, OpKind::Add, *cur, tb) : tb;
+        }
+        tan[static_cast<size_t>(id)] = cur;
+        break;
+      }
+
+      case OpKind::Atan2: {
+        ValueId y = n.inputs[0], x = n.inputs[1];
+        ValueId r2 = ir_binary(g, OpKind::Add, ir_binary(g, OpKind::Mul, x, x),
+                               ir_binary(g, OpKind::Mul, y, y));
+        ValueId zero = ir_zeros(g, n.shape);
+        ValueId pos = ir_binary(g, OpKind::CmpLt, zero, r2);
+        ValueId safe_r2 = ir_where(g, pos, r2, ir_ones(g, n.shape));
+        ValueId num = zero;
+        if (has_t(y) && has_t(x)) {
+          num = ir_binary(g, OpKind::Sub, ir_binary(g, OpKind::Mul, x, get_t(y)),
+                          ir_binary(g, OpKind::Mul, y, get_t(x)));
+        } else if (has_t(y)) {
+          num = ir_binary(g, OpKind::Mul, x, get_t(y));
+        } else {
+          num = ir_unary(g, OpKind::Neg, ir_binary(g, OpKind::Mul, y, get_t(x)));
+        }
+        tan[static_cast<size_t>(id)] =
+            ir_where(g, pos, ir_binary(g, OpKind::Div, num, safe_r2), zero);
+        break;
+      }
+
+      case OpKind::Pow: {
+        ValueId a = n.inputs[0], b = n.inputs[1];
+        const IRNode& bn = g.node(b);
+        bool uniform_const_exp = false;
+        double p_val = 0.0;
+        if (!has_t(b)) {
+          if (bn.op == OpKind::Const && !bn.const_data.empty()) {
+            p_val = bn.const_data[0];
+            uniform_const_exp = true;
+            for (double v : bn.const_data) {
+              if (v != p_val) {
+                uniform_const_exp = false;
+                break;
+              }
+            }
+          } else if (bn.op == OpKind::Broadcast) {
+            const IRNode& inner = g.node(bn.inputs[0]);
+            if (inner.op == OpKind::Const && inner.const_data.size() == 1) {
+              p_val = inner.const_data[0];
+              uniform_const_exp = true;
+            } else if (inner.op == OpKind::Reshape) {
+              const IRNode& inner2 = g.node(inner.inputs[0]);
+              if (inner2.op == OpKind::Const && inner2.const_data.size() == 1) {
+                p_val = inner2.const_data[0];
+                uniform_const_exp = true;
+              }
+            }
+          }
+        }
+        if (uniform_const_exp) {
+          if (p_val == 0.0) {
+            // tangent is 0
+          } else if (p_val == 1.0) {
+            tan[static_cast<size_t>(id)] = get_t(a);
+          } else if (p_val == 2.0) {
+            ValueId two = ir_full(g, n.shape, 2.0);
+            tan[static_cast<size_t>(id)] =
+                ir_binary(g, OpKind::Mul, ir_binary(g, OpKind::Mul, two, a), get_t(a));
+          } else {
+            ValueId pc = ir_full(g, n.shape, p_val);
+            ValueId pm1 = ir_full(g, n.shape, p_val - 1.0);
+            ValueId ap = ir_binary(g, OpKind::Pow, a, pm1);
+            tan[static_cast<size_t>(id)] =
+                ir_binary(g, OpKind::Mul, ir_binary(g, OpKind::Mul, pc, ap), get_t(a));
+          }
+        } else {
+          std::optional<ValueId> cur;
+          if (has_t(a)) {
+            ValueId one = ir_ones(g, n.shape);
+            ValueId bm1 = ir_binary(g, OpKind::Sub, b, one);
+            ValueId ap = ir_binary(g, OpKind::Pow, a, bm1);
+            cur = ir_binary(g, OpKind::Mul, ir_binary(g, OpKind::Mul, b, ap), get_t(a));
+          }
+          if (has_t(b)) {
+            ValueId zero = ir_zeros(g, n.shape);
+            ValueId one = ir_ones(g, n.shape);
+            ValueId pos = ir_binary(g, OpKind::CmpLt, zero, a);
+            ValueId safe_a = ir_where(g, pos, a, one);
+            ValueId lna = ir_unary(g, OpKind::Log, safe_a);
+            ValueId tb = ir_binary(g, OpKind::Mul, ir_binary(g, OpKind::Mul, id, lna), get_t(b));
+            cur = cur.has_value() ? ir_binary(g, OpKind::Add, *cur, tb) : tb;
+          }
+          tan[static_cast<size_t>(id)] = cur;
+        }
+        break;
+      }
+
+      case OpKind::MaxElem: {
+        ValueId a = n.inputs[0], b = n.inputs[1];
+        ValueId gt = ir_binary(g, OpKind::CmpLt, b, a);
+        ValueId eq = ir_binary(g, OpKind::CmpEq, a, b);
+        ValueId half = ir_full(g, n.shape, 0.5);
+        ValueId one = ir_ones(g, n.shape);
+        ValueId wa = ir_binary(g, OpKind::Add, gt, ir_binary(g, OpKind::Mul, half, eq));
+        ValueId wb = ir_binary(g, OpKind::Sub, one, wa);
+        tan[static_cast<size_t>(id)] =
+            ir_binary(g, OpKind::Add, ir_binary(g, OpKind::Mul, wa, get_t(a)),
+                      ir_binary(g, OpKind::Mul, wb, get_t(b)));
+        break;
+      }
+
+      case OpKind::MinElem: {
+        ValueId a = n.inputs[0], b = n.inputs[1];
+        ValueId lt = ir_binary(g, OpKind::CmpLt, a, b);
+        ValueId eq = ir_binary(g, OpKind::CmpEq, a, b);
+        ValueId half = ir_full(g, n.shape, 0.5);
+        ValueId one = ir_ones(g, n.shape);
+        ValueId wa = ir_binary(g, OpKind::Add, lt, ir_binary(g, OpKind::Mul, half, eq));
+        ValueId wb = ir_binary(g, OpKind::Sub, one, wa);
+        tan[static_cast<size_t>(id)] =
+            ir_binary(g, OpKind::Add, ir_binary(g, OpKind::Mul, wa, get_t(a)),
+                      ir_binary(g, OpKind::Mul, wb, get_t(b)));
+        break;
+      }
+
+      case OpKind::Where: {
+        if (has_t(n.inputs[1]) || has_t(n.inputs[2])) {
+          tan[static_cast<size_t>(id)] =
+              ir_where(g, n.inputs[0], get_t(n.inputs[1]), get_t(n.inputs[2]));
+        }
+        break;
+      }
+
+      case OpKind::Reshape:
+        tan[static_cast<size_t>(id)] = ir_reshape(g, get_t(n.inputs[0]), n.shape);
+        break;
+
+      case OpKind::Broadcast:
+        tan[static_cast<size_t>(id)] = ir_broadcast(g, get_t(n.inputs[0]), n.shape);
+        break;
+
+      case OpKind::Permute:
+        tan[static_cast<size_t>(id)] = ir_permute(g, get_t(n.inputs[0]), n.perm);
+        break;
+
+      case OpKind::Slice:
+        tan[static_cast<size_t>(id)] =
+            ir_slice(g, get_t(n.inputs[0]), n.axis, n.slice_start, n.slice_end);
+        break;
+
+      case OpKind::Concat: {
+        std::vector<ValueId> parts;
+        parts.reserve(n.inputs.size());
+        for (ValueId inp : n.inputs) parts.push_back(get_t(inp));
+        tan[static_cast<size_t>(id)] = ir_concat(g, parts, n.axis);
+        break;
+      }
+
+      case OpKind::Gather:
+        if (has_t(n.inputs[0])) {
+          tan[static_cast<size_t>(id)] = ir_gather(g, get_t(n.inputs[0]), n.inputs[1], n.axis);
+        }
+        break;
+
+      case OpKind::ScatterAdd:
+        if (has_t(n.inputs[2])) {
+          tan[static_cast<size_t>(id)] =
+              ir_scatter_add(g, get_t(n.inputs[0]), n.inputs[1], get_t(n.inputs[2]), n.axis);
+        } else if (has_t(n.inputs[0])) {
+          tan[static_cast<size_t>(id)] = get_t(n.inputs[0]);
+        }
+        break;
+
+      case OpKind::MatMul: {
+        ValueId a = n.inputs[0], b = n.inputs[1];
+        if (has_t(a) && has_t(b)) {
+          tan[static_cast<size_t>(id)] =
+              ir_binary(g, OpKind::Add, ir_matmul(g, get_t(a), b), ir_matmul(g, a, get_t(b)));
+        } else if (has_t(a)) {
+          tan[static_cast<size_t>(id)] = ir_matmul(g, get_t(a), b);
+        } else {
+          tan[static_cast<size_t>(id)] = ir_matmul(g, a, get_t(b));
+        }
+        break;
+      }
+
+      case OpKind::BatchedMatMul: {
+        ValueId a = n.inputs[0], b = n.inputs[1];
+        if (has_t(a) && has_t(b)) {
+          tan[static_cast<size_t>(id)] =
+              ir_binary(g, OpKind::Add, ir_bmm(g, get_t(a), b), ir_bmm(g, a, get_t(b)));
+        } else if (has_t(a)) {
+          tan[static_cast<size_t>(id)] = ir_bmm(g, get_t(a), b);
+        } else {
+          tan[static_cast<size_t>(id)] = ir_bmm(g, a, get_t(b));
+        }
+        break;
+      }
+
+      case OpKind::ReduceSum:
+        tan[static_cast<size_t>(id)] =
+            ir_reduce(g, OpKind::ReduceSum, get_t(n.inputs[0]), n.axis, n.keepdims);
+        break;
+
+      case OpKind::ReduceMax:
+      case OpKind::ReduceMin: {
+        ValueId x = n.inputs[0];
+        Shape sx = g.node(x).shape;
+        ValueId y_exp = expand_reduced(g, id, sx, n.axis, n.keepdims);
+        ValueId mask = ir_binary(g, OpKind::CmpEq, x, y_exp);
+        ValueId cnt = ir_reduce(g, OpKind::ReduceSum, mask, n.axis, n.keepdims);
+        ValueId num = ir_reduce(g, OpKind::ReduceSum,
+                                ir_binary(g, OpKind::Mul, mask, get_t(x)), n.axis, n.keepdims);
+        tan[static_cast<size_t>(id)] = ir_binary(g, OpKind::Div, num, cnt);
+        break;
+      }
+
+      case OpKind::ReduceLse: {
+        ValueId x = n.inputs[0];
+        ValueId sm = ir_softmax(g, x, n.axis);
+        tan[static_cast<size_t>(id)] = ir_reduce(
+            g, OpKind::ReduceSum, ir_binary(g, OpKind::Mul, sm, get_t(x)), n.axis, n.keepdims);
+        break;
+      }
+
+      case OpKind::Softmax: {
+        ValueId x = n.inputs[0];
+        Shape sx = g.node(x).shape;
+        ValueId dx = get_t(x);
+        ValueId ydx = ir_binary(g, OpKind::Mul, id, dx);
+        ValueId sum_ydx = ir_broadcast(g, ir_reduce(g, OpKind::ReduceSum, ydx, n.axis, true), sx);
+        tan[static_cast<size_t>(id)] =
+            ir_binary(g, OpKind::Mul, id, ir_binary(g, OpKind::Sub, dx, sum_ydx));
+        break;
+      }
+
+      case OpKind::ReduceProd:
+      case OpKind::Scan:
+      case OpKind::ScanBwd:
+        return std::nullopt;
+    }
+  }
+
+  if (tan[static_cast<size_t>(target_id)].has_value()) {
+    return *tan[static_cast<size_t>(target_id)];
+  }
+  return ir_zeros(g, g.node(target_id).shape);
+}
+
 void prune_dead_nodes(IRGraph& g, std::vector<ValueId*> tracked_ids) {
   const size_t n_nodes = g.nodes.size();
   std::vector<bool> live(n_nodes, false);

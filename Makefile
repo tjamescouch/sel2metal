@@ -82,6 +82,6 @@ clean:
 	rm -rf $(BUILD) out
 
 clean-all: clean
-	rm -rf gallery
+	rm -rf examples/files examples/manifest.json examples/benchmark.json
 
 -include $(CORE_OBJS:.o=.d) $(BUILD)/main.d $(BUILD)/test_main.d $(BUILD)/gen_example_data.mm.d $(BUILD)/make_gallery.mm.d

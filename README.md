@@ -16,11 +16,11 @@ Links only macOS system frameworks (`Foundation`, `Metal`, `Accelerate`,
    (`?w`), discretizes function-space unknowns (`@[u: R -> R]`, `disc u: cheb(N)`)
    into Chebyshev polynomial bases, lifts indexed definitions and expectations
    (`E[...]`, `int[...]`, `map`) into batched tensor ops, fuses multi-axis
-   Einstein contractions into BLAS/Metal `MatMul` and `BatchedMatMul`, folds
-   compile-time and static `.npz`-derived constant subgraphs, lowers single and
-   mutually coupled recurrences (`x[t] = ... x[t - k]`) to structured `Scan`
-   ops, and differentiates the 51-op Ranked Tensor SSA IR directly via
-   reverse-mode AD (`build_vjp` + `ScanBwd` BPTT).
+   Einstein contractions into BLAS/Metal `MatMul` and `BatchedMatMul`, preserves
+   1D tensor-product separability across scalar derivatives via forward-mode JVP
+   (`build_jvp`), lowers single and mutually coupled recurrences (`x[t] = ... x[t - k]`)
+   to structured `Scan` ops, and differentiates the 51-op Ranked Tensor SSA IR
+   analytically via reverse-mode AD (`build_vjp` + `ScanBwd` BPTT).
 2. **Bridging Apple GPU `fp64` with hardware-FMA `df64`**: Apple GPUs lack
    native `fp64` ALUs, which causes second-order, constrained, and quasi-Newton
    solvers (`lbfgs`, `newton`, Augmented Lagrangian + KKT Newton polish) to
@@ -44,40 +44,38 @@ make -j8
 SEL2METAL_REQUIRE_GPU=1 make -j8 test
 ```
 
-`make data` (invoked automatically by `make test`, `make gallery`, and
-`make bench`) builds and runs `tools/gen_example_data.mm` to deterministically
+`make data` (invoked automatically by `make test`, `make bench`, and
+`make gallery`) builds and runs `tools/gen_example_data.mm` to deterministically
 synthesize all gitignored `.npz`, text, and PNG example fixtures into
 `build/sel_data/` using `CoreGraphics` + `ImageIO` + `libz` with zero Python.
 
-## Live `sel` Gallery (70 Figures) & 29-Case Benchmark Suite
+## [`examples/`](examples/README.md): Side-by-Side Visual & Performance Comparison vs `sel`
 
-To prevent duplicated `.sel` sources from drifting stale, `sel2metal` tracks
-only its 5 native Stage-1 smoke tests in `examples/` (`attn`, `kmeans`,
-`mlp_xor`, `ols`, `recurrence`) and imports all **90 `.sel` files / 70 gallery
-examples** live and read-only from `$SEL_REPO` (auto-discovered from
-`SEL_REPO` or sibling `../selection-calculus/sel` / `../sel`):
+Modeled after `sellab/examples`, [`examples/README.md`](examples/README.md)
+imports all **70 gallery examples** and **29 benchmark cases** live and
+read-only from `$SEL_REPO` (auto-discovered from `SEL_REPO` or sibling
+`../selection-calculus/sel` / `../sel`) so no copied `.sel` files ever drift
+stale:
 
 ```sh
-# Solve and render all 70 sel gallery examples to gallery/images/*.png + gallery/index.html
-make gallery
-open gallery/index.html
-
-# Run all 29 sel benchmark cases (cold + warm) and compare against sel's published
-# Apple M3 Ultra reference results ($SEL_REPO/examples/files/benchmark/results.json)
-# without invoking Python sel
+# 1. Run all 29 benchmark cases (cold + warm) against sel's published Apple M3 Ultra
+#    timings ($SEL_REPO/examples/files/benchmark/results.json) without invoking Python sel
 make bench
+
+# 2. Solve and render all 70 :dark comparison figures + examples/README.md
+make gallery
 ```
 
-Generated artifacts (`build/`, `out/`, `gallery/`) are gitignored:
-- `gallery/images/*.png`: 70 dark-themed `1120x760` figures rendered natively via
-  `CoreGraphics` + `CoreText` + `ImageIO`.
-- `gallery/index.html` & `gallery/README.md`: side-by-side visual comparison
-  against `$SEL_REPO/examples/files/<topic>/<topic>.png` with stationarity
-  witnesses and solve times.
-- `gallery/BENCHMARK.md` & `gallery/benchmark.json`: cold and warm timings,
-  numerical agreement checks against independent C++ reference verifiers and
-  published `sel` answers, and speedup ratios over `sel`'s published Apple M3
-  Ultra JAX timings.
+- [`examples/README.md`](examples/README.md): embeds the 29-case performance
+  comparison against `sel`, the alphabetical 6-column thumbnail grid, and all
+  70 side-by-side `| sel, by hand | sel2metal |` visual comparisons with math,
+  certified witnesses, and collapsible live-imported `.sel` programs.
+- [`examples/files/benchmark/README.md`](examples/files/benchmark/README.md) &
+  [`examples/benchmark.json`](examples/benchmark.json): full cold/warm timing
+  tables, geomean speedups, and numerical agreement checks (`29 / 29 PASS`).
+- `examples/files/<name>/<name>.png` & `examples/files/<name>/README.md`:
+  per-example pure-black `:dark` scientific renders and witness pages (zero
+  duplicated `.sel` files).
 
 ## CLI Usage
 
@@ -107,9 +105,9 @@ Generated artifacts (`build/`, `out/`, `gallery/`) are gitignored:
 | **Front-end** | `src/ast.hpp`, `src/lexer.*`, `src/parser.*`, `src/printer.*`, `src/prelude.hpp` | UTF-8 lexer, glue-sensitive Pratt parser, AST equality, ASCII/Unicode printers (100% AST round-trip across all 5 local + 90 live-imported `sel` files). |
 | **Archive & Data I/O** | `src/npz.*`, `src/data_loader.*`, `tools/gen_example_data.mm` | Zero-Python `.npy`/`.npz` reader & writer (`libz`), `$SEL_REPO` auto-discovery, native `text`/`corpus`/`windows`/`csv` loaders, `ImageIO` + `CoreGraphics` `images` loader & synthetic fixture generator. |
 | **Tensor SSA & Lowering** | `src/ir.hpp`, `src/ir_ops.hpp`, `src/lower.*` | Multi-pass `?param` shape discovery, Chebyshev `disc` bases (1D/2D/3D + exact spectral derivatives), `vmap` batch-axis lifting, multi-axis `MatMul`/`BatchedMatMul` contraction fusion, Gauss-Legendre quadrature, transitive outer-thunk capture across `Scan` recurrences, and unrolled inner bilevel solves. |
-| **Reverse-Mode AD** | `src/autodiff.*` | Tensor-level VJP across all 51 IR ops, `ScanBwd` BPTT across arbitrary lag $K$, unified Augmented-Lagrangian & equality-Jacobian VJP graphs, first-class `f'(x)` / `'[x] g`, dead-node pruning, and alias-safe compile-time constant folding. |
+| **Analytical AD (VJP + JVP)** | `src/autodiff.*` | Tensor-level reverse-mode VJP across all 51 IR ops, 1D-separability-preserving forward-mode `build_jvp` for scalar derivatives, `ScanBwd` BPTT across arbitrary lag $K$, unified Augmented-Lagrangian & equality-Jacobian VJP graphs, dead-node pruning, and alias-safe constant folding. |
 | **MSL Codegen** | `src/msl_codegen.*` | Sole closed `.metal` emitter (`f32` and `df64`), 16x16 shared-memory tiled GEMM & Batched GEMM, 256-thread parallel reductions, race-free `ScatterAdd`, and on-GPU `Scan`/`ScanBwd` utility kernels. |
-| **Runtimes, Solvers & Gallery** | `src/metal_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, `Accelerate` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, `adam`/`sgd`, custom `via rule(step)`, native 70-figure gallery renderer, and 29-case benchmark runner. |
+| **Runtimes, Solvers & Examples** | `src/metal_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, `Accelerate` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, `adam`/`sgd`, custom `via rule(step)`, native 70-figure `:dark` comparison generator, and 29-case benchmark runner. |
 
 See [`THESIS.md`](THESIS.md) for the verification criteria, planted-bug
 falsifiability checks, and design invariants.

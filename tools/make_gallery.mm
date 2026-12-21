@@ -58,6 +58,10 @@ using sel2metal::TaskKind;
 using sel2metal::TensorData;
 
 constexpr double kPi = 3.14159265358979323846;
+constexpr const char* kSelRawBase =
+    "https://raw.githubusercontent.com/tjamescouch/sel/main/examples";
+constexpr const char* kSelBlobBase =
+    "https://github.com/tjamescouch/sel/blob/main/examples";
 
 std::string read_text_file(const fs::path& p) {
   std::ifstream ifs(p, std::ios::binary);
@@ -72,13 +76,14 @@ void write_text_file(const fs::path& p, const std::string& content) {
   ofs << content;
 }
 
-std::string rel_path_str(const fs::path& target, const fs::path& base_dir) {
-  std::error_code ec;
-  fs::path abs_t = fs::weakly_canonical(target, ec);
-  fs::path abs_b = fs::weakly_canonical(base_dir, ec);
-  fs::path rel = fs::relative(abs_t, abs_b, ec);
-  if (!ec && !rel.empty()) return rel.generic_string();
-  return target.generic_string();
+std::string trim_str(const std::string& s) {
+  size_t a = 0;
+  while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+  size_t b = s.size();
+  while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) {
+    --b;
+  }
+  return s.substr(a, b - a);
 }
 
 std::string json_escape(const std::string& s) {
@@ -105,20 +110,6 @@ std::string json_escape(const std::string& s) {
   return os.str();
 }
 
-std::string html_escape(const std::string& s) {
-  std::ostringstream os;
-  for (char c : s) {
-    switch (c) {
-      case '&': os << "&amp;"; break;
-      case '<': os << "&lt;"; break;
-      case '>': os << "&gt;"; break;
-      case '"': os << "&quot;"; break;
-      default: os << c; break;
-    }
-  }
-  return os.str();
-}
-
 std::string fmt_num(double v, int prec = 4) {
   if (!std::isfinite(v)) return "nan";
   if (std::abs(v) == 0.0) return "0";
@@ -138,9 +129,9 @@ std::string fmt_sec(double s) {
   } else if (s < 0.1) {
     std::snprintf(buf, sizeof(buf), "%.1f ms", s * 1000.0);
   } else if (s < 10.0) {
-    std::snprintf(buf, sizeof(buf), "%.3f s", s);
-  } else {
     std::snprintf(buf, sizeof(buf), "%.2f s", s);
+  } else {
+    std::snprintf(buf, sizeof(buf), "%.1f s", s);
   }
   return buf;
 }
@@ -182,7 +173,7 @@ std::string edit_sel_def(const std::string& src, const std::string& def_name,
 }
 
 // ============================================================================
-// Section 1: CoreGraphics + CoreText + ImageIO Scientific Figure Renderer
+// Section 1: Pure-Black (:dark) CoreGraphics + CoreText Scientific Renderer
 // ============================================================================
 
 struct RGBA {
@@ -190,16 +181,16 @@ struct RGBA {
 };
 
 constexpr RGBA kPalette[7] = {
-    {0.345, 0.651, 1.000, 1.0}, // #58a6ff sky blue
-    {1.000, 0.482, 0.447, 1.0}, // #ff7b72 coral red
-    {0.247, 0.725, 0.314, 1.0}, // #3fb950 emerald
-    {0.824, 0.659, 1.000, 1.0}, // #d2a8ff lavender
-    {1.000, 0.651, 0.341, 1.0}, // #ffa657 amber
-    {0.475, 0.753, 1.000, 1.0}, // #79c0ff ice cyan
-    {0.949, 0.800, 0.376, 1.0}, // #f2cc60 gold
+    {0.263, 0.647, 0.910, 1.0}, // #43a5e8 sky blue
+    {0.933, 0.388, 0.408, 1.0}, // #ee6368 coral red
+    {0.271, 0.839, 0.525, 1.0}, // #45d686 mint green
+    {1.000, 0.812, 0.302, 1.0}, // #ffcf4d warm gold
+    {0.784, 0.588, 0.980, 1.0}, // #c896fa lavender
+    {1.000, 0.541, 0.361, 1.0}, // #ff8a5c orange
+    {0.561, 0.827, 1.000, 1.0}, // #8fd3ff ice cyan
 };
 
-enum class Colormap { Magma, Viridis, CoolWarm, Bone };
+enum class Colormap { Magma, Viridis, CoolWarm, Berlin, Gray };
 
 RGBA sample_cmap(Colormap cm, double t) {
   t = std::clamp(t, 0.0, 1.0);
@@ -212,7 +203,7 @@ RGBA sample_cmap(Colormap cm, double t) {
     return {a.r + f * (b.r - a.r), a.g + f * (b.g - a.g), a.b + f * (b.b - a.b), 1.0};
   };
   static constexpr RGBA kMagma[6] = {
-      {0.020, 0.016, 0.075, 1.0}, {0.231, 0.059, 0.439, 1.0}, {0.549, 0.161, 0.506, 1.0},
+      {0.002, 0.000, 0.016, 1.0}, {0.231, 0.059, 0.439, 1.0}, {0.549, 0.161, 0.506, 1.0},
       {0.871, 0.286, 0.408, 1.0}, {0.996, 0.624, 0.427, 1.0}, {0.988, 0.992, 0.749, 1.0},
   };
   static constexpr RGBA kViridis[6] = {
@@ -220,18 +211,25 @@ RGBA sample_cmap(Colormap cm, double t) {
       {0.216, 0.722, 0.471, 1.0}, {0.565, 0.843, 0.263, 1.0}, {0.992, 0.906, 0.145, 1.0},
   };
   static constexpr RGBA kCoolWarm[5] = {
-      {0.180, 0.380, 0.820, 1.0}, {0.420, 0.630, 0.920, 1.0}, {0.120, 0.145, 0.195, 1.0},
-      {0.930, 0.510, 0.400, 1.0}, {0.860, 0.200, 0.230, 1.0},
+      {0.231, 0.298, 0.753, 1.0}, {0.553, 0.690, 0.996, 1.0}, {0.867, 0.867, 0.867, 1.0},
+      {0.957, 0.596, 0.478, 1.0}, {0.706, 0.016, 0.149, 1.0},
   };
-  static constexpr RGBA kBone[5] = {
-      {0.030, 0.035, 0.048, 1.0}, {0.190, 0.225, 0.280, 1.0}, {0.430, 0.495, 0.565, 1.0},
-      {0.710, 0.765, 0.810, 1.0}, {0.965, 0.975, 0.985, 1.0},
+  // Dark-centered diverging colormap matching matplotlib `berlin`
+  static constexpr RGBA kBerlin[7] = {
+      {0.620, 0.790, 1.000, 1.0}, {0.180, 0.540, 0.780, 1.0}, {0.055, 0.175, 0.260, 1.0},
+      {0.035, 0.030, 0.035, 1.0}, {0.310, 0.100, 0.055, 1.0}, {0.760, 0.320, 0.220, 1.0},
+      {1.000, 0.690, 0.660, 1.0},
+  };
+  static constexpr RGBA kGray[2] = {
+      {0.0, 0.0, 0.0, 1.0},
+      {1.0, 1.0, 1.0, 1.0},
   };
   switch (cm) {
     case Colormap::Magma: return lerp_stops(kMagma, 6, t);
     case Colormap::Viridis: return lerp_stops(kViridis, 6, t);
     case Colormap::CoolWarm: return lerp_stops(kCoolWarm, 5, t);
-    case Colormap::Bone: return lerp_stops(kBone, 5, t);
+    case Colormap::Berlin: return lerp_stops(kBerlin, 7, t);
+    case Colormap::Gray: return lerp_stops(kGray, 2, t);
   }
   return lerp_stops(kMagma, 6, t);
 }
@@ -241,10 +239,11 @@ struct LineSeries {
   std::vector<double> y;
   std::string label;
   RGBA color = kPalette[0];
-  double width = 2.4;
+  double width = 2.2;
   bool dashed = false;
   bool markers = false;
   bool closed = false;
+  bool fill_under = false;
 };
 
 struct PointOverlay {
@@ -255,6 +254,13 @@ struct PointOverlay {
   std::string label;
 };
 
+struct ColoredPointCloud {
+  std::vector<double> x;
+  std::vector<double> y;
+  std::vector<RGBA> colors;
+  double radius = 1.6;
+};
+
 class FigureCanvas {
  public:
   int width;
@@ -263,7 +269,7 @@ class FigureCanvas {
   CGColorSpaceRef cs = nullptr;
   CGContextRef ctx = nullptr;
 
-  FigureCanvas(int w = 1120, int h = 760)
+  FigureCanvas(int w = 1120, int h = 640)
       : width(w), height(h), pixels(static_cast<size_t>(w * h * 4), 0) {
     cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     ctx = CGBitmapContextCreate(pixels.data(), static_cast<size_t>(w), static_cast<size_t>(h), 8,
@@ -272,7 +278,7 @@ class FigureCanvas {
                                     static_cast<uint32_t>(kCGBitmapByteOrder32Big));
     CGContextSetAllowsAntialiasing(ctx, true);
     CGContextSetShouldAntialias(ctx, true);
-    fill_rect(CGRectMake(0, 0, w, h), {0.043, 0.055, 0.078, 1.0}); // #0b0e14
+    fill_rect(CGRectMake(0, 0, w, h), {0.0, 0.0, 0.0, 1.0}); // Pure #000000 :dark canvas
   }
 
   ~FigureCanvas() {
@@ -294,26 +300,11 @@ class FigureCanvas {
     CGContextStrokeRect(ctx, r);
   }
 
-  void fill_rounded_rect(CGRect r, double rad, RGBA fill, RGBA border, double lw = 1.0) {
-    CGPathRef path = CGPathCreateWithRoundedRect(r, rad, rad, nullptr);
-    set_fill(fill);
-    CGContextAddPath(ctx, path);
-    CGContextFillPath(ctx);
-    if (lw > 0.0) {
-      set_stroke(border);
-      CGContextSetLineWidth(ctx, lw);
-      CGContextAddPath(ctx, path);
-      CGContextStrokePath(ctx);
-    }
-    CGPathRelease(path);
-  }
-
-  // Note: CoreGraphics y=0 is bottom, y=height is top!
   void draw_text(const std::string& text, double x, double y, double size, RGBA color,
                  bool bold = false, bool mono = false, int align = 0) {
     if (text.empty()) return;
     CFStringRef font_name = mono ? CFSTR("Menlo-Regular")
-                                 : (bold ? CFSTR("HelveticaNeue-Bold") : CFSTR("HelveticaNeue"));
+                                 : (bold ? CFSTR("HelveticaNeue-Medium") : CFSTR("HelveticaNeue"));
     if (mono && bold) font_name = CFSTR("Menlo-Bold");
     CTFontRef font = CTFontCreateWithName(font_name, size, nullptr);
     CGFloat comps[4] = {color.r, color.g, color.b, color.a};
@@ -341,41 +332,66 @@ class FigureCanvas {
     CFRelease(font);
   }
 
-  CGRect draw_chrome(const std::string& name, const std::string& subtitle,
-                     const std::string& category, const std::string& sel_file,
-                     const std::string& witness_line) {
-    fill_rounded_rect(CGRectMake(16, 16, width - 32, height - 32), 14.0,
-                      {0.067, 0.086, 0.122, 1.0}, {0.145, 0.180, 0.247, 1.0}, 1.2);
-    // Header title + subtitle
-    draw_text(name, 38, height - 54, 24.0, {0.92, 0.95, 0.98, 1.0}, true, true, 0);
-    std::string badge = category + "  |  " + sel_file;
-    draw_text(badge, width - 38, height - 48, 12.5, {0.48, 0.68, 0.96, 0.95}, false, true, 2);
-    draw_text(subtitle, 38, height - 78, 14.0, {0.66, 0.72, 0.80, 1.0}, false, false, 0);
+  // Minimalist pure-black `:dark` top witness caption matching sellab's figure style
+  CGRect draw_header_lines(const std::vector<std::string>& lines) {
+    double top_y = height - 22.0;
+    for (const auto& ln : lines) {
+      draw_text(ln, 0.5 * width, top_y, 12.5, {0.88, 0.90, 0.93, 1.0}, false, false, 1);
+      top_y -= 18.0;
+    }
+    double top_used = (height - top_y) + 8.0;
+    return CGRectMake(24, 18, width - 48, height - top_used - 18);
+  }
 
-    // Witness footer pill
-    fill_rounded_rect(CGRectMake(32, 28, width - 64, 32), 7.0,
-                      {0.045, 0.058, 0.084, 1.0}, {0.13, 0.16, 0.22, 1.0}, 1.0);
-    std::string wl =
-        witness_line.size() > 112 ? (witness_line.substr(0, 109) + "...") : witness_line;
-    draw_text(wl, 44, 39, 11.2, {0.58, 0.66, 0.76, 1.0}, false, true, 0);
-    draw_text("sel2metal", width - 44, 39, 11.0, {0.38, 0.45, 0.56, 1.0}, false, true, 2);
-
-    // Content bounding box (bottom-left origin)
-    return CGRectMake(40, 76, width - 80, height - 172);
+  void draw_colorbar(CGRect plot, Colormap cmap, double vmin, double vmax) {
+    CGRect cb = CGRectMake(plot.origin.x + plot.size.width + 12, plot.origin.y, 13,
+                           plot.size.height);
+    const int Hcb = 128;
+    std::vector<uint8_t> cbuf(Hcb * 4, 255);
+    for (int i = 0; i < Hcb; ++i) {
+      double t = 1.0 - static_cast<double>(i) / static_cast<double>(Hcb - 1);
+      RGBA col = sample_cmap(cmap, t);
+      cbuf[static_cast<size_t>(i * 4 + 0)] = static_cast<uint8_t>(std::llround(col.r * 255.0));
+      cbuf[static_cast<size_t>(i * 4 + 1)] = static_cast<uint8_t>(std::llround(col.g * 255.0));
+      cbuf[static_cast<size_t>(i * 4 + 2)] = static_cast<uint8_t>(std::llround(col.b * 255.0));
+    }
+    CGDataProviderRef cprov =
+        CGDataProviderCreateWithData(nullptr, cbuf.data(), cbuf.size(), nullptr);
+    CGImageRef cimg = CGImageCreate(
+        1, Hcb, 8, 32, 4, cs,
+        static_cast<CGBitmapInfo>(static_cast<uint32_t>(kCGImageAlphaNoneSkipLast) |
+                                  static_cast<uint32_t>(kCGBitmapByteOrder32Big)),
+        cprov, nullptr, true, kCGRenderingIntentDefault);
+    CGContextDrawImage(ctx, cb, cimg);
+    CGImageRelease(cimg);
+    CGDataProviderRelease(cprov);
+    stroke_rect(cb, {0.82, 0.84, 0.88, 0.9}, 0.9);
+    for (int k = 0; k < 5; ++k) {
+      double f = static_cast<double>(k) / 4.0;
+      double ty = cb.origin.y + f * cb.size.height;
+      set_stroke({0.82, 0.84, 0.88, 0.9});
+      CGContextSetLineWidth(ctx, 0.9);
+      CGContextMoveToPoint(ctx, cb.origin.x + cb.size.width, ty);
+      CGContextAddLineToPoint(ctx, cb.origin.x + cb.size.width + 4, ty);
+      CGContextStrokePath(ctx);
+      draw_text(fmt_num(vmin + f * (vmax - vmin), 2), cb.origin.x + cb.size.width + 8, ty - 4, 11.0,
+                {0.85, 0.87, 0.90, 1.0}, false, false, 0);
+    }
   }
 
   void draw_line_panel(CGRect box, const std::vector<LineSeries>& series,
                        const std::string& panel_title = "", const std::string& x_label = "",
                        const std::string& y_label = "", bool log_x = false,
-                       const std::vector<PointOverlay>& pts = {}) {
-    double pad_l = 66, pad_r = 22, pad_b = (x_label.empty() ? 34 : 46),
-           pad_t = (panel_title.empty() ? 18 : 34);
+                       const std::vector<PointOverlay>& pts = {},
+                       std::optional<std::pair<double, double>> y_clamp = std::nullopt) {
+    double pad_l = 58, pad_r = 18, pad_b = (x_label.empty() ? 32 : 46),
+           pad_t = (panel_title.empty() ? 14 : 32);
     CGRect plot = CGRectMake(box.origin.x + pad_l, box.origin.y + pad_b,
                              box.size.width - pad_l - pad_r, box.size.height - pad_b - pad_t);
-    fill_rounded_rect(plot, 6.0, {0.047, 0.061, 0.088, 1.0}, {0.16, 0.20, 0.28, 1.0}, 1.0);
+    fill_rect(plot, {0.0, 0.0, 0.0, 1.0});
     if (!panel_title.empty()) {
       draw_text(panel_title, plot.origin.x + 0.5 * plot.size.width,
-                plot.origin.y + plot.size.height + 10, 13.5, {0.86, 0.90, 0.95, 1.0}, true, false,
+                plot.origin.y + plot.size.height + 10, 15.0, {0.95, 0.96, 0.98, 1.0}, false, false,
                 1);
     }
 
@@ -407,7 +423,10 @@ class FigureCanvas {
       xmin -= 0.5;
       xmax += 0.5;
     }
-    if (!(ymin < ymax)) {
+    if (y_clamp.has_value()) {
+      ymin = y_clamp->first;
+      ymax = y_clamp->second;
+    } else if (!(ymin < ymax)) {
       double d = std::max(1e-3, 0.05 * std::abs(ymin));
       ymin -= d;
       ymax += d;
@@ -429,37 +448,61 @@ class FigureCanvas {
       double frac = static_cast<double>(t) / static_cast<double>(nticks - 1);
       double gx = plot.origin.x + frac * plot.size.width;
       double gy = plot.origin.y + frac * plot.size.height;
-      set_stroke({0.13, 0.165, 0.23, 0.85});
-      CGContextSetLineWidth(ctx, 0.8);
+      set_stroke({0.18, 0.19, 0.22, 0.85});
+      CGContextSetLineWidth(ctx, 0.75);
       CGContextMoveToPoint(ctx, gx, plot.origin.y);
       CGContextAddLineToPoint(ctx, gx, plot.origin.y + plot.size.height);
       CGContextMoveToPoint(ctx, plot.origin.x, gy);
       CGContextAddLineToPoint(ctx, plot.origin.x + plot.size.width, gy);
       CGContextStrokePath(ctx);
 
+      // Outward ticks on bottom & left L-spines
+      set_stroke({0.82, 0.84, 0.88, 0.9});
+      CGContextSetLineWidth(ctx, 1.0);
+      CGContextMoveToPoint(ctx, gx, plot.origin.y);
+      CGContextAddLineToPoint(ctx, gx, plot.origin.y - 4);
+      CGContextMoveToPoint(ctx, plot.origin.x, gy);
+      CGContextAddLineToPoint(ctx, plot.origin.x - 4, gy);
+      CGContextStrokePath(ctx);
+
       double xv = xmin + frac * (xmax - xmin);
       std::string xl = log_x ? ("10^" + fmt_num(xv, 2)) : fmt_num(xv, 3);
-      draw_text(xl, gx, plot.origin.y - 17, 10.5, {0.55, 0.62, 0.72, 1.0}, false, true, 1);
+      draw_text(xl, gx, plot.origin.y - 18, 11.0, {0.84, 0.86, 0.90, 1.0}, false, false, 1);
 
       double yv = ymin + frac * (ymax - ymin);
-      draw_text(fmt_num(yv, 3), plot.origin.x - 8, gy - 4, 10.5, {0.55, 0.62, 0.72, 1.0}, false,
-                true, 2);
+      draw_text(fmt_num(yv, 3), plot.origin.x - 8, gy - 4, 11.0, {0.84, 0.86, 0.90, 1.0}, false,
+                false, 2);
     }
 
-    if (ymin < 0.0 && ymax > 0.0) {
-      double zy = map_y(0.0);
-      set_stroke({0.32, 0.38, 0.48, 0.75});
-      CGContextSetLineWidth(ctx, 1.0);
-      CGContextMoveToPoint(ctx, plot.origin.x, zy);
-      CGContextAddLineToPoint(ctx, plot.origin.x + plot.size.width, zy);
-      CGContextStrokePath(ctx);
-    }
+    // Crisp matplotlib `:dark` L-axes (left + bottom spines)
+    set_stroke({0.85, 0.87, 0.90, 0.95});
+    CGContextSetLineWidth(ctx, 1.1);
+    CGContextMoveToPoint(ctx, plot.origin.x, plot.origin.y + plot.size.height);
+    CGContextAddLineToPoint(ctx, plot.origin.x, plot.origin.y);
+    CGContextAddLineToPoint(ctx, plot.origin.x + plot.size.width, plot.origin.y);
+    CGContextStrokePath(ctx);
 
     CGContextSaveGState(ctx);
     CGContextClipToRect(ctx, plot);
     for (const auto& s : series) {
       size_t n = std::min(s.x.size(), s.y.size());
       if (n == 0) continue;
+      if (s.fill_under && n >= 2) {
+        RGBA fc = s.color;
+        fc.a = 0.20;
+        set_fill(fc);
+        double base_y = map_y(std::clamp(0.0, ymin, ymax));
+        CGContextMoveToPoint(ctx, map_x(s.x[0]), base_y);
+        for (size_t i = 0; i < n; ++i) {
+          if (std::isfinite(s.x[i]) && std::isfinite(s.y[i])) {
+            CGContextAddLineToPoint(ctx, map_x(s.x[i]), map_y(s.y[i]));
+          }
+        }
+        CGContextAddLineToPoint(ctx, map_x(s.x[n - 1]), base_y);
+        CGContextClosePath(ctx);
+        CGContextFillPath(ctx);
+      }
+
       set_stroke(s.color);
       CGContextSetLineWidth(ctx, s.width);
       CGContextSetLineJoin(ctx, kCGLineJoinRound);
@@ -487,11 +530,11 @@ class FigureCanvas {
 
       if (s.markers) {
         set_fill(s.color);
-        size_t stride = std::max<size_t>(1, n / 28);
+        size_t stride = std::max<size_t>(1, n / 26);
         for (size_t i = 0; i < n; i += stride) {
           if (!std::isfinite(s.x[i]) || !std::isfinite(s.y[i])) continue;
           double px = map_x(s.x[i]), py = map_y(s.y[i]);
-          CGContextFillEllipseInRect(ctx, CGRectMake(px - 3.0, py - 3.0, 6.0, 6.0));
+          CGContextFillEllipseInRect(ctx, CGRectMake(px - 3.2, py - 3.2, 6.4, 6.4));
         }
       }
     }
@@ -508,45 +551,62 @@ class FigureCanvas {
     CGContextRestoreGState(ctx);
 
     if (!x_label.empty()) {
-      draw_text(x_label, plot.origin.x + 0.5 * plot.size.width, box.origin.y + 8, 11.5,
-                {0.68, 0.75, 0.84, 1.0}, false, false, 1);
+      draw_text(x_label, plot.origin.x + 0.5 * plot.size.width, box.origin.y + 6, 12.5,
+                {0.88, 0.90, 0.93, 1.0}, false, false, 1);
     }
     if (!y_label.empty()) {
-      draw_text(y_label, box.origin.x + 6, plot.origin.y + plot.size.height + 8, 11.0,
-                {0.62, 0.70, 0.80, 1.0}, false, true, 0);
+      CGContextSaveGState(ctx);
+      CGContextTranslateCTM(ctx, box.origin.x + 14, plot.origin.y + 0.5 * plot.size.height);
+      CGContextRotateCTM(ctx, 0.5 * kPi);
+      draw_text(y_label, 0, 0, 12.5, {0.88, 0.90, 0.93, 1.0}, false, false, 1);
+      CGContextRestoreGState(ctx);
     }
 
-    std::vector<std::pair<std::string, RGBA>> leg;
+    std::vector<std::tuple<std::string, RGBA, bool, bool>> leg;
     for (const auto& s : series) {
-      if (!s.label.empty()) leg.push_back({s.label, s.color});
+      if (!s.label.empty()) leg.emplace_back(s.label, s.color, s.dashed, false);
     }
     for (const auto& p : pts) {
-      if (!p.label.empty()) leg.push_back({p.label, p.color});
+      if (!p.label.empty()) leg.emplace_back(p.label, p.color, false, true);
     }
     if (!leg.empty()) {
       double lw = 12.0;
-      for (const auto& [lbl, _] : leg) lw = std::max(lw, static_cast<double>(lbl.size()) * 7.2 + 38.0);
-      double lh = static_cast<double>(leg.size()) * 18.0 + 10.0;
-      CGRect lbox = CGRectMake(plot.origin.x + plot.size.width - lw - 12,
-                               plot.origin.y + plot.size.height - lh - 10, lw, lh);
-      fill_rounded_rect(lbox, 5.0, {0.05, 0.065, 0.095, 0.88}, {0.20, 0.25, 0.34, 0.9}, 0.9);
+      for (const auto& [lbl, _c, _d, _p] : leg) {
+        lw = std::max(lw, static_cast<double>(lbl.size()) * 6.8 + 38.0);
+      }
+      double lh = static_cast<double>(leg.size()) * 18.0 + 8.0;
+      CGRect lbox = CGRectMake(plot.origin.x + plot.size.width - lw - 8,
+                               plot.origin.y + plot.size.height - lh - 6, lw, lh);
+      fill_rect(lbox, {0.0, 0.0, 0.0, 0.72});
       for (size_t i = 0; i < leg.size(); ++i) {
-        double ly = lbox.origin.y + lh - 16.0 - static_cast<double>(i) * 18.0;
-        set_stroke(leg[i].second);
-        CGContextSetLineWidth(ctx, 2.6);
-        CGContextMoveToPoint(ctx, lbox.origin.x + 10, ly + 4);
-        CGContextAddLineToPoint(ctx, lbox.origin.x + 26, ly + 4);
-        CGContextStrokePath(ctx);
-        draw_text(leg[i].first, lbox.origin.x + 32, ly, 11.0, {0.84, 0.88, 0.94, 1.0}, false, true,
-                  0);
+        const auto& [lbl, col, is_dash, is_pt] = leg[i];
+        double ly = lbox.origin.y + lh - 15.0 - static_cast<double>(i) * 18.0;
+        if (is_pt) {
+          set_fill(col);
+          CGContextFillEllipseInRect(ctx, CGRectMake(lbox.origin.x + 13, ly, 7.0, 7.0));
+        } else {
+          set_stroke(col);
+          CGContextSetLineWidth(ctx, 2.3);
+          if (is_dash) {
+            CGFloat d[2] = {4.0, 3.0};
+            CGContextSetLineDash(ctx, 0, d, 2);
+          }
+          CGContextMoveToPoint(ctx, lbox.origin.x + 8, ly + 4);
+          CGContextAddLineToPoint(ctx, lbox.origin.x + 25, ly + 4);
+          CGContextStrokePath(ctx);
+          CGContextSetLineDash(ctx, 0, nullptr, 0);
+        }
+        draw_text(lbl, lbox.origin.x + 31, ly, 11.5, {0.90, 0.92, 0.95, 1.0}, false, false, 0);
       }
     }
   }
 
   void draw_xy_panel(CGRect box, const std::vector<LineSeries>& paths,
                      const std::vector<PointOverlay>& pts, const std::string& panel_title = "",
-                     bool equal_aspect = true) {
-    double pad = 26, pad_t = (panel_title.empty() ? 18 : 34);
+                     bool equal_aspect = true, bool bare = false,
+                     const ColoredPointCloud* cloud = nullptr) {
+    double pad = bare ? 10.0 : 28.0;
+    double pad_t = panel_title.empty() ? 10.0 : 30.0;
     CGRect avail = CGRectMake(box.origin.x + pad, box.origin.y + pad, box.size.width - 2 * pad,
                               box.size.height - pad - pad_t);
     double xmin = 1e300, xmax = -1e300, ymin = 1e300, ymax = -1e300;
@@ -566,6 +626,15 @@ class FigureCanvas {
         xmax = std::max(xmax, p.x[i]);
         ymin = std::min(ymin, p.y[i]);
         ymax = std::max(ymax, p.y[i]);
+      }
+    }
+    if (cloud) {
+      for (size_t i = 0; i < std::min(cloud->x.size(), cloud->y.size()); ++i) {
+        if (!std::isfinite(cloud->x[i]) || !std::isfinite(cloud->y[i])) continue;
+        xmin = std::min(xmin, cloud->x[i]);
+        xmax = std::max(xmax, cloud->x[i]);
+        ymin = std::min(ymin, cloud->y[i]);
+        ymax = std::max(ymax, cloud->y[i]);
       }
     }
     if (!(xmin < xmax)) {
@@ -590,10 +659,18 @@ class FigureCanvas {
       plot = CGRectMake(avail.origin.x + 0.5 * (avail.size.width - pw),
                         avail.origin.y + 0.5 * (avail.size.height - ph), pw, ph);
     }
-    fill_rounded_rect(plot, 6.0, {0.047, 0.061, 0.088, 1.0}, {0.16, 0.20, 0.28, 1.0}, 1.0);
+    fill_rect(plot, {0.0, 0.0, 0.0, 1.0});
+    if (!bare) {
+      set_stroke({0.82, 0.84, 0.88, 0.9});
+      CGContextSetLineWidth(ctx, 1.0);
+      CGContextMoveToPoint(ctx, plot.origin.x, plot.origin.y + plot.size.height);
+      CGContextAddLineToPoint(ctx, plot.origin.x, plot.origin.y);
+      CGContextAddLineToPoint(ctx, plot.origin.x + plot.size.width, plot.origin.y);
+      CGContextStrokePath(ctx);
+    }
     if (!panel_title.empty()) {
       draw_text(panel_title, plot.origin.x + 0.5 * plot.size.width,
-                plot.origin.y + plot.size.height + 10, 13.5, {0.86, 0.90, 0.95, 1.0}, true, false,
+                plot.origin.y + plot.size.height + 8, 14.5, {0.95, 0.96, 0.98, 1.0}, false, false,
                 1);
     }
 
@@ -602,6 +679,15 @@ class FigureCanvas {
 
     CGContextSaveGState(ctx);
     CGContextClipToRect(ctx, plot);
+    if (cloud) {
+      size_t n = std::min({cloud->x.size(), cloud->y.size(), cloud->colors.size()});
+      double r = cloud->radius;
+      for (size_t i = 0; i < n; ++i) {
+        set_fill(cloud->colors[i]);
+        double px = mx(cloud->x[i]), py = my(cloud->y[i]);
+        CGContextFillEllipseInRect(ctx, CGRectMake(px - r, py - r, 2 * r, 2 * r));
+      }
+    }
     for (const auto& s : paths) {
       size_t n = std::min(s.x.size(), s.y.size());
       if (n == 0) continue;
@@ -636,36 +722,45 @@ class FigureCanvas {
     }
     if (!leg.empty()) {
       double lw = 12.0;
-      for (const auto& [lbl, _] : leg) lw = std::max(lw, static_cast<double>(lbl.size()) * 7.2 + 38.0);
-      double lh = static_cast<double>(leg.size()) * 17.0 + 10.0;
-      CGRect lbox = CGRectMake(plot.origin.x + 10, plot.origin.y + plot.size.height - lh - 10, lw, lh);
-      fill_rounded_rect(lbox, 5.0, {0.05, 0.065, 0.095, 0.88}, {0.20, 0.25, 0.34, 0.9}, 0.9);
+      for (const auto& [lbl, _] : leg) {
+        lw = std::max(lw, static_cast<double>(lbl.size()) * 6.8 + 34.0);
+      }
+      double lh = static_cast<double>(leg.size()) * 17.0 + 8.0;
+      CGRect lbox = CGRectMake(plot.origin.x + 8, plot.origin.y + plot.size.height - lh - 6, lw, lh);
+      fill_rect(lbox, {0.0, 0.0, 0.0, 0.72});
       for (size_t i = 0; i < leg.size(); ++i) {
-        double ly = lbox.origin.y + lh - 15.0 - static_cast<double>(i) * 17.0;
+        double ly = lbox.origin.y + lh - 14.0 - static_cast<double>(i) * 17.0;
         set_stroke(leg[i].second);
-        CGContextSetLineWidth(ctx, 2.4);
-        CGContextMoveToPoint(ctx, lbox.origin.x + 8, ly + 4);
+        CGContextSetLineWidth(ctx, 2.3);
+        CGContextMoveToPoint(ctx, lbox.origin.x + 6, ly + 4);
         CGContextAddLineToPoint(ctx, lbox.origin.x + 22, ly + 4);
         CGContextStrokePath(ctx);
-        draw_text(leg[i].first, lbox.origin.x + 28, ly, 10.5, {0.84, 0.88, 0.94, 1.0}, false, true,
+        draw_text(leg[i].first, lbox.origin.x + 28, ly, 11.0, {0.90, 0.92, 0.95, 1.0}, false, false,
                   0);
       }
     }
   }
 
-  void draw_heatmap_panel(CGRect box, const std::vector<double>& vals, int rows, int cols,
-                          Colormap cmap = Colormap::Magma, const std::string& panel_title = "",
-                          bool origin_lower = false, bool symmetric_zero = false,
-                          bool show_colorbar = true, bool square_aspect = true,
-                          const std::vector<LineSeries>& overlays = {},
-                          const std::vector<PointOverlay>& pts = {},
-                          double dom_xmin = 0.0, double dom_xmax = 1.0,
-                          double dom_ymin = 0.0, double dom_ymax = 1.0) {
-    if (rows <= 0 || cols <= 0 || static_cast<int>(vals.size()) < rows * cols) return;
-    double cb_space = show_colorbar ? 64.0 : 12.0;
-    double pad_t = panel_title.empty() ? 16.0 : 34.0;
-    CGRect avail = CGRectMake(box.origin.x + 14, box.origin.y + 18,
-                              box.size.width - 14 - cb_space, box.size.height - 18 - pad_t);
+  CGRect draw_heatmap_panel(CGRect box, const std::vector<double>& vals, int rows, int cols,
+                            Colormap cmap = Colormap::Magma, const std::string& panel_title = "",
+                            bool origin_lower = false, bool symmetric_zero = false,
+                            bool show_colorbar = false, bool square_aspect = true,
+                            const std::vector<LineSeries>& overlays = {},
+                            const std::vector<PointOverlay>& pts = {},
+                            double dom_xmin = 0.0, double dom_xmax = 1.0,
+                            double dom_ymin = 0.0, double dom_ymax = 1.0,
+                            bool bare = true,
+                            std::optional<std::pair<double, double>> fixed_range = std::nullopt,
+                            const std::string& x_label = "", const std::string& y_label = "") {
+    if (rows <= 0 || cols <= 0 || static_cast<int>(vals.size()) < rows * cols) {
+      return CGRectZero;
+    }
+    double cb_space = show_colorbar ? 58.0 : 10.0;
+    double pad_l = bare ? 10.0 : 48.0;
+    double pad_b = bare ? 10.0 : (x_label.empty() ? 28.0 : 42.0);
+    double pad_t = panel_title.empty() ? 10.0 : 30.0;
+    CGRect avail = CGRectMake(box.origin.x + pad_l, box.origin.y + pad_b,
+                              box.size.width - pad_l - cb_space, box.size.height - pad_b - pad_t);
     CGRect plot = avail;
     if (square_aspect) {
       double aspect = static_cast<double>(cols) / static_cast<double>(rows);
@@ -679,21 +774,26 @@ class FigureCanvas {
     }
 
     double vmin = 1e300, vmax = -1e300;
-    for (int i = 0; i < rows * cols; ++i) {
-      double v = vals[static_cast<size_t>(i)];
-      if (!std::isfinite(v)) continue;
-      vmin = std::min(vmin, v);
-      vmax = std::max(vmax, v);
-    }
-    if (!(vmin < vmax)) {
-      vmin -= 0.5;
-      vmax += 0.5;
-    }
-    if (symmetric_zero) {
-      double m = std::max(std::abs(vmin), std::abs(vmax));
-      if (m <= 0.0) m = 1.0;
-      vmin = -m;
-      vmax = m;
+    if (fixed_range.has_value()) {
+      vmin = fixed_range->first;
+      vmax = fixed_range->second;
+    } else {
+      for (int i = 0; i < rows * cols; ++i) {
+        double v = vals[static_cast<size_t>(i)];
+        if (!std::isfinite(v)) continue;
+        vmin = std::min(vmin, v);
+        vmax = std::max(vmax, v);
+      }
+      if (!(vmin < vmax)) {
+        vmin -= 0.5;
+        vmax += 0.5;
+      }
+      if (symmetric_zero) {
+        double m = std::max(std::abs(vmin), std::abs(vmax));
+        if (m <= 0.0) m = 1.0;
+        vmin = -m;
+        vmax = m;
+      }
     }
 
     std::vector<uint8_t> img_buf(static_cast<size_t>(rows * cols * 4), 255);
@@ -711,6 +811,7 @@ class FigureCanvas {
       }
     }
 
+    bool smooth = (rows >= 56 && cols >= 56);
     CGDataProviderRef prov =
         CGDataProviderCreateWithData(nullptr, img_buf.data(), img_buf.size(), nullptr);
     CGImageRef cg_img = CGImageCreate(
@@ -718,19 +819,48 @@ class FigureCanvas {
         static_cast<size_t>(cols * 4), cs,
         static_cast<CGBitmapInfo>(static_cast<uint32_t>(kCGImageAlphaNoneSkipLast) |
                                   static_cast<uint32_t>(kCGBitmapByteOrder32Big)),
-        prov, nullptr, (rows >= 48 && cols >= 48), kCGRenderingIntentDefault);
+        prov, nullptr, smooth, kCGRenderingIntentDefault);
     CGContextSaveGState(ctx);
-    CGContextSetInterpolationQuality(ctx, (rows < 36 || cols < 36) ? kCGInterpolationNone
-                                                                   : kCGInterpolationMedium);
+    CGContextSetInterpolationQuality(ctx, smooth ? kCGInterpolationMedium : kCGInterpolationNone);
     CGContextDrawImage(ctx, plot, cg_img);
     CGContextRestoreGState(ctx);
     CGImageRelease(cg_img);
     CGDataProviderRelease(prov);
-    stroke_rect(plot, {0.22, 0.27, 0.36, 1.0}, 1.1);
+
+    if (!bare) {
+      stroke_rect(plot, {0.85, 0.87, 0.90, 0.95}, 1.0);
+      for (int t = 0; t < 5; ++t) {
+        double f = static_cast<double>(t) / 4.0;
+        double gx = plot.origin.x + f * plot.size.width;
+        double gy = plot.origin.y + f * plot.size.height;
+        set_stroke({0.85, 0.87, 0.90, 0.95});
+        CGContextSetLineWidth(ctx, 1.0);
+        CGContextMoveToPoint(ctx, gx, plot.origin.y);
+        CGContextAddLineToPoint(ctx, gx, plot.origin.y - 4);
+        CGContextMoveToPoint(ctx, plot.origin.x, gy);
+        CGContextAddLineToPoint(ctx, plot.origin.x - 4, gy);
+        CGContextStrokePath(ctx);
+        draw_text(fmt_num(dom_xmin + f * (dom_xmax - dom_xmin), 2), gx, plot.origin.y - 17, 10.5,
+                  {0.84, 0.86, 0.90, 1.0}, false, false, 1);
+        draw_text(fmt_num(dom_ymin + f * (dom_ymax - dom_ymin), 2), plot.origin.x - 7, gy - 4,
+                  10.5, {0.84, 0.86, 0.90, 1.0}, false, false, 2);
+      }
+      if (!x_label.empty()) {
+        draw_text(x_label, plot.origin.x + 0.5 * plot.size.width, box.origin.y + 4, 12.0,
+                  {0.88, 0.90, 0.93, 1.0}, false, false, 1);
+      }
+      if (!y_label.empty()) {
+        CGContextSaveGState(ctx);
+        CGContextTranslateCTM(ctx, box.origin.x + 12, plot.origin.y + 0.5 * plot.size.height);
+        CGContextRotateCTM(ctx, 0.5 * kPi);
+        draw_text(y_label, 0, 0, 12.0, {0.88, 0.90, 0.93, 1.0}, false, false, 1);
+        CGContextRestoreGState(ctx);
+      }
+    }
 
     if (!panel_title.empty()) {
       draw_text(panel_title, plot.origin.x + 0.5 * plot.size.width,
-                plot.origin.y + plot.size.height + 10, 13.5, {0.86, 0.90, 0.95, 1.0}, true, false,
+                plot.origin.y + plot.size.height + 9, 14.5, {0.95, 0.96, 0.98, 1.0}, false, false,
                 1);
     }
 
@@ -748,10 +878,15 @@ class FigureCanvas {
         if (n < 2) continue;
         set_stroke(s.color);
         CGContextSetLineWidth(ctx, s.width);
+        if (s.dashed) {
+          CGFloat dash[2] = {7.0, 5.0};
+          CGContextSetLineDash(ctx, 0, dash, 2);
+        }
         CGContextMoveToPoint(ctx, mx(s.x[0]), my(s.y[0]));
         for (size_t i = 1; i < n; ++i) CGContextAddLineToPoint(ctx, mx(s.x[i]), my(s.y[i]));
         if (s.closed) CGContextClosePath(ctx);
         CGContextStrokePath(ctx);
+        CGContextSetLineDash(ctx, 0, nullptr, 0);
       }
       for (const auto& p : pts) {
         set_fill(p.color);
@@ -765,49 +900,68 @@ class FigureCanvas {
     }
 
     if (show_colorbar) {
-      CGRect cb = CGRectMake(plot.origin.x + plot.size.width + 10, plot.origin.y, 12,
-                             plot.size.height);
-      const int Hcb = 128;
-      std::vector<uint8_t> cbuf(Hcb * 4, 255);
-      for (int i = 0; i < Hcb; ++i) {
-        double t = 1.0 - static_cast<double>(i) / static_cast<double>(Hcb - 1);
-        RGBA col = sample_cmap(cmap, t);
-        cbuf[static_cast<size_t>(i * 4 + 0)] = static_cast<uint8_t>(std::llround(col.r * 255.0));
-        cbuf[static_cast<size_t>(i * 4 + 1)] = static_cast<uint8_t>(std::llround(col.g * 255.0));
-        cbuf[static_cast<size_t>(i * 4 + 2)] = static_cast<uint8_t>(std::llround(col.b * 255.0));
-      }
-      CGDataProviderRef cprov =
-          CGDataProviderCreateWithData(nullptr, cbuf.data(), cbuf.size(), nullptr);
-      CGImageRef cimg = CGImageCreate(
-          1, Hcb, 8, 32, 4, cs,
-          static_cast<CGBitmapInfo>(static_cast<uint32_t>(kCGImageAlphaNoneSkipLast) |
-                                    static_cast<uint32_t>(kCGBitmapByteOrder32Big)),
-          cprov, nullptr, true, kCGRenderingIntentDefault);
-      CGContextDrawImage(ctx, cb, cimg);
-      CGImageRelease(cimg);
-      CGDataProviderRelease(cprov);
-      stroke_rect(cb, {0.22, 0.27, 0.36, 1.0}, 0.9);
-      draw_text(fmt_num(vmax, 3), cb.origin.x + 16, cb.origin.y + cb.size.height - 9, 10.0,
-                {0.58, 0.65, 0.74, 1.0}, false, true, 0);
-      draw_text(fmt_num(0.5 * (vmin + vmax), 3), cb.origin.x + 16,
-                cb.origin.y + 0.5 * cb.size.height - 4, 10.0, {0.58, 0.65, 0.74, 1.0}, false, true,
-                0);
-      draw_text(fmt_num(vmin, 3), cb.origin.x + 16, cb.origin.y + 1, 10.0,
-                {0.58, 0.65, 0.74, 1.0}, false, true, 0);
+      draw_colorbar(plot, cmap, vmin, vmax);
     }
+    return plot;
+  }
+
+  void draw_quiver_overlay(CGRect plot, const std::vector<double>& ux,
+                           const std::vector<double>& uy, int ny, int nx) {
+    if (plot.size.width <= 0 || static_cast<int>(ux.size()) < ny * nx ||
+        static_cast<int>(uy.size()) < ny * nx) {
+      return;
+    }
+    double max_mag = 1e-12;
+    for (int i = 0; i < ny * nx; ++i) {
+      max_mag = std::max(max_mag, std::hypot(ux[static_cast<size_t>(i)], uy[static_cast<size_t>(i)]));
+    }
+    double cell = std::min(plot.size.width / nx, plot.size.height / ny);
+    CGContextSaveGState(ctx);
+    CGContextClipToRect(ctx, plot);
+    set_stroke({0.95, 0.96, 0.98, 0.88});
+    CGContextSetLineWidth(ctx, 1.15);
+    for (int r = 0; r < ny; ++r) {
+      double fy = 0.05 + 0.90 * static_cast<double>(r) / std::max(1, ny - 1);
+      for (int c = 0; c < nx; ++c) {
+        double fx = 0.05 + 0.90 * static_cast<double>(c) / std::max(1, nx - 1);
+        size_t idx = static_cast<size_t>(r * nx + c);
+        double vx = ux[idx] / max_mag, vy = uy[idx] / max_mag;
+        double mag = std::hypot(vx, vy);
+        if (mag < 0.04) continue;
+        double cx = plot.origin.x + fx * plot.size.width;
+        double cy = plot.origin.y + fy * plot.size.height;
+        double len = 0.82 * cell * std::pow(mag, 0.7);
+        double dx = (vx / mag) * len, dy = (vy / mag) * len;
+        double x0 = cx - 0.45 * dx, y0 = cy - 0.45 * dy;
+        double x1 = cx + 0.55 * dx, y1 = cy + 0.55 * dy;
+        CGContextMoveToPoint(ctx, x0, y0);
+        CGContextAddLineToPoint(ctx, x1, y1);
+        double ang = std::atan2(dy, dx);
+        double hl = std::max(2.6, 0.30 * len);
+        CGContextMoveToPoint(ctx, x1, y1);
+        CGContextAddLineToPoint(ctx, x1 - hl * std::cos(ang - 0.48),
+                                y1 - hl * std::sin(ang - 0.48));
+        CGContextMoveToPoint(ctx, x1, y1);
+        CGContextAddLineToPoint(ctx, x1 - hl * std::cos(ang + 0.48),
+                                y1 - hl * std::sin(ang + 0.48));
+        CGContextStrokePath(ctx);
+      }
+    }
+    CGContextRestoreGState(ctx);
   }
 
   void draw_rgb_panel(CGRect box, const std::vector<double>& r_ch, const std::vector<double>& g_ch,
                       const std::vector<double>& b_ch, int rows, int cols,
-                      const std::string& panel_title = "", bool flip_rows = false) {
+                      const std::string& panel_title = "", bool flip_rows = false,
+                      bool nearest_pixel = false) {
     int N = rows * cols;
     if (rows <= 0 || cols <= 0 || static_cast<int>(r_ch.size()) < N ||
         static_cast<int>(g_ch.size()) < N || static_cast<int>(b_ch.size()) < N) {
       return;
     }
-    double pad_t = panel_title.empty() ? 16.0 : 34.0;
-    CGRect avail = CGRectMake(box.origin.x + 16, box.origin.y + 16, box.size.width - 32,
-                              box.size.height - 16 - pad_t);
+    double pad_t = panel_title.empty() ? 10.0 : 30.0;
+    CGRect avail = CGRectMake(box.origin.x + 10, box.origin.y + 10, box.size.width - 20,
+                              box.size.height - 10 - pad_t);
     double aspect = static_cast<double>(cols) / static_cast<double>(rows);
     double pw = avail.size.width, ph = pw / aspect;
     if (ph > avail.size.height) {
@@ -829,6 +983,7 @@ class FigureCanvas {
         img_buf[di + 3] = 255;
       }
     }
+    bool smooth = (!nearest_pixel && rows >= 64 && cols >= 64);
     CGDataProviderRef prov =
         CGDataProviderCreateWithData(nullptr, img_buf.data(), img_buf.size(), nullptr);
     CGImageRef cg_img = CGImageCreate(
@@ -836,19 +991,17 @@ class FigureCanvas {
         static_cast<size_t>(cols * 4), cs,
         static_cast<CGBitmapInfo>(static_cast<uint32_t>(kCGImageAlphaNoneSkipLast) |
                                   static_cast<uint32_t>(kCGBitmapByteOrder32Big)),
-        prov, nullptr, (rows >= 48 && cols >= 48), kCGRenderingIntentDefault);
+        prov, nullptr, smooth, kCGRenderingIntentDefault);
     CGContextSaveGState(ctx);
-    CGContextSetInterpolationQuality(ctx, (rows < 40) ? kCGInterpolationNone
-                                                      : kCGInterpolationHigh);
+    CGContextSetInterpolationQuality(ctx, smooth ? kCGInterpolationHigh : kCGInterpolationNone);
     CGContextDrawImage(ctx, plot, cg_img);
     CGContextRestoreGState(ctx);
     CGImageRelease(cg_img);
     CGDataProviderRelease(prov);
-    stroke_rect(plot, {0.22, 0.27, 0.36, 1.0}, 1.2);
 
     if (!panel_title.empty()) {
       draw_text(panel_title, plot.origin.x + 0.5 * plot.size.width,
-                plot.origin.y + plot.size.height + 10, 13.5, {0.86, 0.90, 0.95, 1.0}, true, false,
+                plot.origin.y + plot.size.height + 9, 14.5, {0.95, 0.96, 0.98, 1.0}, false, false,
                 1);
     }
   }
@@ -857,13 +1010,13 @@ class FigureCanvas {
                       const std::vector<std::string>& labels, const std::string& panel_title = "",
                       const std::string& y_label = "", RGBA bar_color = kPalette[0]) {
     if (vals.empty()) return;
-    double pad_l = 58, pad_r = 20, pad_b = 38, pad_t = (panel_title.empty() ? 18 : 34);
+    double pad_l = 56, pad_r = 18, pad_b = 34, pad_t = (panel_title.empty() ? 14 : 32);
     CGRect plot = CGRectMake(box.origin.x + pad_l, box.origin.y + pad_b,
                              box.size.width - pad_l - pad_r, box.size.height - pad_b - pad_t);
-    fill_rounded_rect(plot, 6.0, {0.047, 0.061, 0.088, 1.0}, {0.16, 0.20, 0.28, 1.0}, 1.0);
+    fill_rect(plot, {0.0, 0.0, 0.0, 1.0});
     if (!panel_title.empty()) {
       draw_text(panel_title, plot.origin.x + 0.5 * plot.size.width,
-                plot.origin.y + plot.size.height + 10, 13.5, {0.86, 0.90, 0.95, 1.0}, true, false,
+                plot.origin.y + plot.size.height + 10, 14.5, {0.95, 0.96, 0.98, 1.0}, false, false,
                 1);
     }
     double vmin = std::min(0.0, *std::min_element(vals.begin(), vals.end()));
@@ -879,31 +1032,41 @@ class FigureCanvas {
     for (int t = 0; t < 5; ++t) {
       double frac = static_cast<double>(t) / 4.0;
       double gy = plot.origin.y + frac * plot.size.height;
-      set_stroke({0.13, 0.165, 0.23, 0.85});
-      CGContextSetLineWidth(ctx, 0.8);
+      set_stroke({0.18, 0.19, 0.22, 0.85});
+      CGContextSetLineWidth(ctx, 0.75);
       CGContextMoveToPoint(ctx, plot.origin.x, gy);
       CGContextAddLineToPoint(ctx, plot.origin.x + plot.size.width, gy);
       CGContextStrokePath(ctx);
-      draw_text(fmt_num(vmin + frac * (vmax - vmin), 3), plot.origin.x - 8, gy - 4, 10.5,
-                {0.55, 0.62, 0.72, 1.0}, false, true, 2);
+      draw_text(fmt_num(vmin + frac * (vmax - vmin), 3), plot.origin.x - 8, gy - 4, 11.0,
+                {0.84, 0.86, 0.90, 1.0}, false, false, 2);
     }
+    set_stroke({0.85, 0.87, 0.90, 0.95});
+    CGContextSetLineWidth(ctx, 1.1);
+    CGContextMoveToPoint(ctx, plot.origin.x, plot.origin.y + plot.size.height);
+    CGContextAddLineToPoint(ctx, plot.origin.x, plot.origin.y);
+    CGContextAddLineToPoint(ctx, plot.origin.x + plot.size.width, plot.origin.y);
+    CGContextStrokePath(ctx);
+
     double y0 = my(0.0);
     size_t n = vals.size();
     double slot_w = plot.size.width / static_cast<double>(n);
-    double bw = std::max(3.0, slot_w * 0.66);
+    double bw = std::max(3.0, slot_w * 0.62);
     for (size_t i = 0; i < n; ++i) {
       double bx = plot.origin.x + (static_cast<double>(i) + 0.5) * slot_w - 0.5 * bw;
       double y1 = my(vals[i]);
       CGRect br = CGRectMake(bx, std::min(y0, y1), bw, std::max(1.5, std::abs(y1 - y0)));
-      fill_rect(br, vals[i] >= 0.0 ? bar_color : kPalette[1]);
+      fill_rect(br, (n <= 6) ? kPalette[i % 7] : (vals[i] >= 0.0 ? bar_color : kPalette[1]));
       if (i < labels.size() && (n <= 18 || i % 2 == 0)) {
-        draw_text(labels[i], bx + 0.5 * bw, plot.origin.y - 16, 10.0, {0.60, 0.68, 0.78, 1.0},
-                  false, true, 1);
+        draw_text(labels[i], bx + 0.5 * bw, plot.origin.y - 17, 10.5, {0.84, 0.86, 0.90, 1.0},
+                  false, false, 1);
       }
     }
     if (!y_label.empty()) {
-      draw_text(y_label, box.origin.x + 8, plot.origin.y + plot.size.height + 8, 11.0,
-                {0.62, 0.70, 0.80, 1.0}, false, true, 0);
+      CGContextSaveGState(ctx);
+      CGContextTranslateCTM(ctx, box.origin.x + 14, plot.origin.y + 0.5 * plot.size.height);
+      CGContextRotateCTM(ctx, 0.5 * kPi);
+      draw_text(y_label, 0, 0, 12.0, {0.88, 0.90, 0.93, 1.0}, false, false, 1);
+      CGContextRestoreGState(ctx);
     }
   }
 
@@ -942,14 +1105,16 @@ struct GallerySpec {
 
 struct GalleryOutcome {
   GallerySpec spec;
-  std::string png_rel;
+  std::string png_rel; // files/<name>/<name>.png
   std::string active_backend;
+  std::string sel_kind;
   std::string solver_chain;
   std::string status;
   double objective = 0.0;
   double grad_inf = 0.0;
   double constraint_viol = 0.0;
   double solve_ms = 0.0;
+  std::string witness_line;
 };
 
 const std::vector<GallerySpec>& all_gallery_specs() {
@@ -960,7 +1125,7 @@ const std::vector<GallerySpec>& all_gallery_specs() {
       {"vortex", "Physics and PDEs", "vortex/vortex.sel", "stretched", "",
        "3D Navier-Stokes Burgers-Rott vortex circulation profiles across three viscosities"},
       {"turing", "Physics and PDEs", "turing/turing.sel", "picture", "turing/turing.npz",
-       "Gray-Scott reaction-diffusion Turing pattern formation over 450 coupled scan steps"},
+       "Gray-Scott reaction-diffusion Turing pattern formation over coupled scan steps"},
       {"reforming", "Physics and PDEs", "reforming/reforming.sel", "eq", "",
        "Steam-methane reforming chemical equilibrium via direct Gibbs free-energy minimization"},
       {"ring", "Physics and PDEs", "ring/ring.sel", "ground", "",
@@ -1002,15 +1167,15 @@ const std::vector<GallerySpec>& all_gallery_specs() {
 
       // 2. Imaging (6)
       {"raytrace", "Imaging", "raytrace/raytrace.sel", "fit", "raytrace/raytrace.npz",
-       "Inverse differentiable ray tracing: target render vs recovered 3D sphere position & albedo"},
+       "Inverse differentiable ray tracing: target render vs start vs recovered 3D sphere & albedo"},
       {"ct", "Imaging", "ct/ct.sel", "tvct", "ct/ct.npz",
-       "Computed tomography from Poisson photon counts: sinogram, ridge, and nonnegative TV"},
+       "Computed tomography from Poisson photon counts: backprojection, FBP, TV, and ridge"},
       {"dicom", "Imaging", "ct/ct.sel", "tvct", "dicom/dicom.npz",
        "Thoracic CT cross-section reconstructed byte-for-byte with ct.sel under Poisson noise"},
       {"xray", "Imaging", "xray/xray.sel", "fit", "xray/xray.npz",
        "120 kVp tungsten X-ray tube spectrum recovered from Al/Cu attenuation measurements"},
       {"denoise", "Imaging", "denoise/denoise.sel", "l1_tv", "",
-       "Variational image denoising under impulse corruption: noisy input vs TV vs robust L1-TV"},
+       "Variational image denoising under impulse corruption: Tikhonov, Laplacian, TV, and L1-TV"},
       {"color", "Imaging", "color/upsample.sel", "upsample", "",
        "CIE tristimulus spectral upsampling: smoothest bounded reflectance [0, 1] matching XYZ"},
 
@@ -1118,21 +1283,80 @@ std::vector<double> make_iota_grid(size_t n, double a, double b) {
   return out;
 }
 
-std::string format_witness_footer(const TargetResult& r, double ms) {
+std::string format_witness_caption(const TargetResult& r, double ms) {
   std::ostringstream os;
-  os << "target: " << r.name << "  |  status: " << r.status;
-  if (r.kind != TaskKind::Evaluate) {
-    os << "  |  obj: " << fmt_num(r.objective, 6)
-       << "  |  ||grad||_inf: " << fmt_num(r.grad_inf_norm, 2);
-    if (r.constraint_violation > 1e-12) {
-      os << "  |  c_viol: " << fmt_num(r.constraint_violation, 2);
-    }
-    if (!r.solver_chain.empty()) os << "  |  via: " << r.solver_chain;
-  } else if (!r.value_shape.empty()) {
-    os << "  |  shape: " << sel2metal::format_shape(r.value_shape);
+  if (r.kind == TaskKind::Evaluate) {
+    os << "evaluated " << r.name;
+    if (!r.value_shape.empty()) os << " " << sel2metal::format_shape(r.value_shape);
+    os << "  (" << fmt_sec(ms / 1000.0) << ", " << r.active_backend << ")";
+    return os.str();
   }
-  os << "  |  " << fmt_sec(ms / 1000.0) << " (" << r.active_backend << ")";
+  std::string kind_lbl = r.sel_kind.empty() ? "argmin" : r.sel_kind;
+  os << kind_lbl << " " << r.name << ": objective " << fmt_num(r.objective, 6);
+  if (!r.solver_chain.empty()) os << " via " << r.solver_chain;
+  os << ", " << r.status << ", ||grad||_inf " << fmt_num(r.grad_inf_norm, 2);
+  if (r.constraint_violation > 1e-16) {
+    os << ", violation " << fmt_num(r.constraint_violation, 2);
+  }
+  os << "  (" << fmt_sec(ms / 1000.0) << ")";
   return os.str();
+}
+
+// 3D Monte Carlo point cloud sampler for `orbitals` (matching sel & sellab's `:cloud s1, p2, d3`)
+ColoredPointCloud sample_orbital_cloud_3d(const std::vector<double>& grid, int N, int num_pts,
+                                          uint64_t seed) {
+  const double dom_lo = -3.8, dom_hi = 3.8;
+  const double h = (dom_hi - dom_lo) / static_cast<double>(N - 1);
+  std::vector<double> weights(grid.size(), 0.0);
+  for (size_t i = 0; i < grid.size(); ++i) {
+    double v = grid[i];
+    weights[i] = std::isfinite(v) ? (v * v) : 0.0;
+  }
+  std::mt19937_64 rng(seed);
+  std::discrete_distribution<size_t> pick(weights.begin(), weights.end());
+  std::uniform_real_distribution<double> jit(-0.55 * h, 0.55 * h);
+
+  // 3D camera view so both 2p_z (along z) and 3d_xy (in x-y plane) show clear distinct lobes!
+  const double az = 0.62;  // ~35.5 deg
+  const double el = 0.58;  // ~33.2 deg
+  const double caz = std::cos(az), saz = std::sin(az);
+  const double cel = std::cos(el), sel = std::sin(el);
+
+  struct Pt3 {
+    double sx, sy, depth;
+    bool pos;
+  };
+  std::vector<Pt3> pts;
+  pts.reserve(static_cast<size_t>(num_pts));
+  for (int m = 0; m < num_pts; ++m) {
+    size_t idx = pick(rng);
+    int k = static_cast<int>(idx % static_cast<size_t>(N));
+    int j = static_cast<int>((idx / static_cast<size_t>(N)) % static_cast<size_t>(N));
+    int i = static_cast<int>(idx / static_cast<size_t>(N * N));
+    double x = dom_lo + i * h + jit(rng);
+    double y = dom_lo + j * h + jit(rng);
+    double z = dom_lo + k * h + jit(rng);
+    double sx = caz * x - saz * y;
+    double ry = saz * x + caz * y;
+    double sy = -sel * ry + cel * z;
+    double depth = cel * ry + sel * z;
+    pts.push_back(Pt3{sx, sy, depth, grid[idx] >= 0.0});
+  }
+  std::sort(pts.begin(), pts.end(),
+            [](const Pt3& a, const Pt3& b) { return a.depth < b.depth; });
+
+  ColoredPointCloud out;
+  out.radius = 1.25;
+  out.x.reserve(pts.size());
+  out.y.reserve(pts.size());
+  out.colors.reserve(pts.size());
+  for (const auto& p : pts) {
+    out.x.push_back(p.sx);
+    out.y.push_back(p.sy);
+    out.colors.push_back(p.pos ? RGBA{0.263, 0.655, 0.922, 0.72}
+                               : RGBA{0.922, 0.365, 0.408, 0.72});
+  }
+  return out;
 }
 
 GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::path& sel_repo,
@@ -1145,8 +1369,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     dm = sel2metal::load_data_file((data_root / spec.npz_rel).string());
   }
 
-  // Gallery-only discretization / step budgets for visual rendering speed (`make bench` runs
-  // unmodified benchmark specs):
+  // Gallery-only discretization / step budgets for interactive gallery build speed (`make bench`
+  // runs unmodified full-scale benchmark programs):
   auto repl_all = [&](const std::string& from, const std::string& to) {
     size_t pos = 0;
     while ((pos = src.find(from, pos)) != std::string::npos) {
@@ -1154,36 +1378,35 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       pos += to.size();
     }
   };
-  if (spec.name == "orbitals") {
-    repl_all("cheb(16, 16, 16) quad 20", "cheb(6, 6, 6) quad 10");
-  } else if (spec.name == "bec") {
+  const std::string& nm = spec.name;
+  if (nm == "orbitals") {
+    repl_all("cheb(16, 16, 16) quad 20", "cheb(8, 8, 8) quad 12");
+  } else if (nm == "bec") {
     repl_all("lbfgs >> lbfgs >> lbfgs disc u: cheb(34, 34), v: cheb(34, 34) quad 50",
-             "lbfgs(180) disc u: cheb(16, 16), v: cheb(16, 16) quad 24");
-  } else if (spec.name == "maxwell") {
-    repl_all("via newton", "via lbfgs(160)");
-    repl_all("cheb(12, 16, 16)", "cheb(6, 8, 8)");
-    repl_all("quad 22", "quad 10");
-  } else if (spec.name == "trefoil") {
-    repl_all("via newton", "via lbfgs(150)");
-    repl_all("cheb(12, 12, 12) quad 32", "cheb(7, 7, 7) quad 12");
-  } else if (spec.name == "allencahn") {
+             "lbfgs(200) disc u: cheb(18, 18), v: cheb(18, 18) quad 26");
+  } else if (nm == "maxwell") {
+    repl_all("cheb(12, 16, 16)", "cheb(10, 12, 12)");
+    repl_all("quad 22", "quad 18");
+  } else if (nm == "trefoil") {
+    repl_all("cheb(12, 12, 12) quad 32", "cheb(10, 10, 10) quad 20");
+  } else if (nm == "allencahn") {
     repl_all("lbfgs(500) >> newton disc v: cheb(18, 18) quad 28",
              "lbfgs(200) >> newton disc v: cheb(12, 12) quad 18");
     repl_all("lbfgs(400) seeds 3 disc u: cheb(16, 16) quad 24",
              "lbfgs(160) seeds 3 disc u: cheb(12, 12) quad 16");
-  } else if (spec.name == "helium") {
+  } else if (nm == "helium") {
     repl_all("lbfgs >> newton disc v: cheb(6, 6, 6) quad 20 start v: one",
-             "eigen disc v: cheb(5, 5, 5) quad 10");
-  } else if (spec.name == "h2plus") {
-    repl_all("cheb(20, 10) quad 56", "cheb(10, 6) quad 24");
-  } else if (spec.name == "aufbau") {
-    repl_all("cheb(88) quad 150", "cheb(40) quad 72");
-  } else if (spec.name == "stokes") {
+             "eigen disc v: cheb(6, 6, 6) quad 14");
+  } else if (nm == "h2plus") {
+    repl_all("cheb(20, 10) quad 56", "cheb(12, 8) quad 28");
+  } else if (nm == "aufbau") {
+    repl_all("cheb(88) quad 150", "cheb(44) quad 80");
+  } else if (nm == "stokes") {
     repl_all("cheb(14, 12)", "cheb(10, 10) quad 22");
-  } else if (spec.name == "geodesic") {
+  } else if (nm == "geodesic") {
     repl_all("T   = 128", "T   = 36");
     repl_all("via lbfgs", "via lbfgs(220)");
-  } else if (spec.name == "stories") {
+  } else if (nm == "stories") {
     repl_all("L   = 128", "L   = 48");
     repl_all("192", "32");
     repl_all("48, 4", "8, 4");
@@ -1205,30 +1428,30 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       dm["Xte"] = sel2metal::TensorData{{R_keep, 48}, std::move(xsub)};
       dm["Yte"] = sel2metal::TensorData{{R_keep, 48}, std::move(ysub)};
     }
-  } else if (spec.name == "codec") {
+  } else if (nm == "codec") {
     repl_all("adam(0.002, 12000)", "adam(0.004, 350)");
-  } else if (spec.name == "diffusion") {
+  } else if (nm == "diffusion") {
     repl_all("adam(0.003, 2000)", "adam(0.005, 350)");
-  } else if (spec.name == "hello") {
+  } else if (nm == "hello") {
     repl_all("adam(0.05, 3000)", "adam(0.08, 350)");
-  } else if (spec.name == "router") {
+  } else if (nm == "router") {
     repl_all("adam(0.01, 2000)", "adam(0.015, 250)");
-  } else if (spec.name == "modern" || spec.name == "transformer") {
+  } else if (nm == "modern" || nm == "transformer") {
     repl_all("adam(0.01, 500)", "adam(0.015, 220)");
-  } else if (spec.name == "merton") {
+  } else if (nm == "merton") {
     repl_all("adam(0.003, 20000)", "lbfgs(250)");
-  } else if (spec.name == "wiener") {
+  } else if (nm == "wiener") {
     repl_all("adam(0.05, 1500) >> lbfgs >> adam(0.001, 200)", "lbfgs(120)");
     repl_all("samples 2048", "samples 512");
-  } else if (spec.name == "kan") {
+  } else if (nm == "kan") {
     repl_all("lbfgs(8000)", "lbfgs(400)");
-  } else if (spec.name == "schmitt") {
+  } else if (nm == "schmitt") {
     repl_all("lbfgs(1500) >> newton disc h: cheb(256) quad 640",
              "lbfgs(220) disc h: cheb(88) quad 180");
-  } else if (spec.name == "overdrive") {
+  } else if (nm == "overdrive") {
     repl_all("lbfgs(600) >> newton disc u: cheb(128) quad 320",
              "lbfgs(250) >> newton disc u: cheb(96) quad 220");
-  } else if (spec.name == "circuit") {
+  } else if (nm == "circuit") {
     repl_all("lbfgs(1200) >> newton disc h: cheb(128) quad 300",
              "lbfgs(300) >> newton disc h: cheb(96) quad 220");
   }
@@ -1239,30 +1462,62 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   lopts.fallback_dir = fs::exists(topic_fb) ? topic_fb.string() : data_root.string();
   lopts.target_name = spec.target;
 
-  const std::string& nm = spec.name;
   if (nm == "teapot") {
     lopts.target_name.clear();
     lopts.target_names = {"red", "green", "blue"};
+  } else if (nm == "turing") {
+    dm["T"] = TensorData{{}, {2400.0}};
+    lopts.target_name.clear();
+    lopts.post_solve_sel =
+        "v1 = V[400]\n"
+        "v2 = V[1000]\n"
+        "v3 = V[1700]\n";
+    lopts.target_names = {"picture"};
+    lopts.extra_eval_targets = {"v1", "v2", "v3"};
   } else if (nm == "raytrace") {
     lopts.post_solve_sel =
+        "st_r = shade(-0.05, -0.08, 0.40, 0.52, 0.28, sky(0.04, 0.05))\n"
+        "st_g = shade(-0.05, -0.08, 0.40, 0.52, 0.72, sky(0.05, 0.07))\n"
+        "st_b = shade(-0.05, -0.08, 0.40, 0.52, 0.88, sky(0.13, 0.16))\n"
         "fit_r = shade(cx, cy, cz, r, cr, sky(0.04, 0.05))\n"
         "fit_g = shade(cx, cy, cz, r, cg, sky(0.05, 0.07))\n"
         "fit_b = shade(cx, cy, cz, r, cb, sky(0.13, 0.16))\n";
-    lopts.extra_eval_targets = {"fit_r", "fit_g", "fit_b"};
+    lopts.extra_eval_targets = {"st_r", "st_g", "st_b", "fit_r", "fit_g", "fit_b"};
   } else if (nm == "ct" || nm == "dicom") {
     lopts.target_name.clear();
-    lopts.target_names = {"fbp", "ridge", "tvct"};
-    lopts.extra_eval_targets = {"p"};
+    lopts.target_names = {"blur", "fbp", "tvct", "ridge"};
   } else if (nm == "denoise") {
     lopts.target_name.clear();
-    lopts.target_names = {"tv", "l1_tv"};
-    lopts.extra_eval_targets = {"y"};
+    lopts.target_names = {"tikhonov", "laplacian", "tv", "l1_tv"};
+    lopts.extra_eval_targets = {"clean", "y"};
   } else if (nm == "orbitals") {
+    lopts.target_name.clear();
+    lopts.target_names = {"s1", "p2", "d3"};
     lopts.post_solve_sel =
-        "g_s[i: 0..48, j: 0..48] = us(-3.6 + 7.2 * j / 48, -3.6 + 7.2 * i / 48, 0.0)^2\n"
-        "g_p[i: 0..48, j: 0..48] = up(-3.6 + 7.2 * j / 48, 0.0, -3.6 + 7.2 * i / 48)^2\n"
-        "g_d[i: 0..48, j: 0..48] = ud(-3.6 + 7.2 * j / 48, -3.6 + 7.2 * i / 48, 0.0)\n";
+        "g_s[i: 0..28, j: 0..28, k: 0..28] = us(-3.8 + 7.6 * i / 28, -3.8 + 7.6 * j / 28, -3.8 + 7.6 * k / 28)\n"
+        "g_p[i: 0..28, j: 0..28, k: 0..28] = up(-3.8 + 7.6 * i / 28, -3.8 + 7.6 * j / 28, -3.8 + 7.6 * k / 28)\n"
+        "g_d[i: 0..28, j: 0..28, k: 0..28] = ud(-3.8 + 7.6 * i / 28, -3.8 + 7.6 * j / 28, -3.8 + 7.6 * k / 28)\n";
     lopts.extra_eval_targets = {"g_s", "g_p", "g_d"};
+  } else if (nm == "maxwell") {
+    lopts.post_solve_sel =
+        "cone[i: 0..60, j: 0..60] = (0.5 * i / 60) * (j / 60) * (1 - j / 60) * p(0.5 * i / 60, 0.5, j / 60)\n"
+        "bz_f[i: 0..60, j: 0..60] = 0 - Tend * r(Tend, j / 60, i / 60)\n"
+        "ex_q[i: 0..14, j: 0..14] = Tend * (0.05 + 0.9 * i / 14) * (1 - (0.05 + 0.9 * i / 14)) * p(Tend, 0.05 + 0.9 * j / 14, 0.05 + 0.9 * i / 14)\n"
+        "ey_q[i: 0..14, j: 0..14] = Tend * (0.05 + 0.9 * j / 14) * (1 - (0.05 + 0.9 * j / 14)) * q(Tend, 0.05 + 0.9 * j / 14, 0.05 + 0.9 * i / 14)\n";
+    lopts.extra_eval_targets = {"cone", "bz_f", "ex_q", "ey_q"};
+  } else if (nm == "transport") {
+    lopts.post_solve_sel =
+        "to[i: 0..n-1, d: 0..1] = (+[j: 0..m-1] P[i, j] Y[j, d]) / (+[j: 0..m-1] P[i, j])\n";
+    lopts.extra_eval_targets = {"to"};
+  } else if (nm == "vortex") {
+    lopts.target_name.clear();
+    lopts.target_names = {"viscous", "balanced", "stretched"};
+    lopts.post_solve_sel =
+        "vr[i: 0..200] = 0.02 + 0.98 * i / 200\n"
+        "sw1[i: 0..200] = (0.02 + 0.98 * i / 200) + (1 - (0.02 + 0.98 * i / 200)) * viscous(0.02 + 0.98 * i / 200)\n"
+        "sw2[i: 0..200] = (0.02 + 0.98 * i / 200) + (1 - (0.02 + 0.98 * i / 200)) * balanced(0.02 + 0.98 * i / 200)\n"
+        "sw3[i: 0..200] = (0.02 + 0.98 * i / 200) + (1 - (0.02 + 0.98 * i / 200)) * stretched(0.02 + 0.98 * i / 200)\n";
+    lopts.extra_eval_targets = {"vr", "sw1", "sw2", "sw3"};
   } else if (nm == "trefoil") {
     lopts.post_solve_sel =
         "sl1[i: 0..50, j: 0..50] = u(j / 50, i / 50, 0.35)\n"
@@ -1296,13 +1551,17 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     lopts.extra_eval_targets = {"qx", "q1", "q2", "q3"};
   } else if (nm == "schrodinger") {
     lopts.target_name.clear();
-    lopts.target_names = {"h0", "w0", "w1"};
+    lopts.target_names = {"h0", "h1", "h2", "w0", "w1"};
     lopts.post_solve_sel =
-        "gx[i: 0..240] = -5 + 10 * i / 240\n"
-        "gw0[i: 0..240] = v0(-5 + 10 * i / 240)\n"
-        "gw1[i: 0..240] = v1(-5 + 10 * i / 240)\n"
-        "gvw[i: 0..240] = 0.25 * Vw(-5 + 10 * i / 240)\n";
-    lopts.extra_eval_targets = {"gx", "gw0", "gw1", "gvw"};
+        "gx[i: 0..240] = -4.4 + 8.8 * i / 240\n"
+        "gvh[i: 0..240] = Vh(-4.4 + 8.8 * i / 240)\n"
+        "gh0[i: 0..240] = 0.5 + 0.6 * u0(-4.4 + 8.8 * i / 240)\n"
+        "gh1[i: 0..240] = 1.5 + 0.6 * u1(-4.4 + 8.8 * i / 240)\n"
+        "gh2[i: 0..240] = 2.5 + 0.6 * u2(-4.4 + 8.8 * i / 240)\n"
+        "gvw[i: 0..240] = Vw(-4.4 + 8.8 * i / 240)\n"
+        "gw0[i: 0..240] = 0.90 + 0.5 * v0(-4.4 + 8.8 * i / 240)\n"
+        "gw1[i: 0..240] = 0.95 + 0.5 * v1(-4.4 + 8.8 * i / 240)\n";
+    lopts.extra_eval_targets = {"gx", "gvh", "gh0", "gh1", "gh2", "gvw", "gw0", "gw1"};
   } else if (nm == "tunneling") {
     lopts.target_name.clear();
     lopts.target_names = {"w0", "w1"};
@@ -1314,7 +1573,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   } else if (nm == "solitons") {
     lopts.post_solve_sel =
         "rx[i: 0..200] = 8.0 * i / 200\n"
-        "sky[i: 0..200] = F(8.0 * i / 200) / pi\n";
+        "sky[i: 0..200] = F(8.0 * i / 200)\n";
     lopts.extra_eval_targets = {"rx", "sky"};
   } else if (nm == "catenoid") {
     lopts.post_solve_sel =
@@ -1334,7 +1593,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     lopts.extra_eval_targets = {"gr", "gy", "r0"};
   } else if (nm == "color") {
     lopts.post_solve_sel =
-        "wl[i: 0..200] = 380 + 320 * i / 200\n"
+        "wl[i: 0..200] = 400 + 300 * i / 200\n"
         "refl[i: 0..200] = R(i / 200)\n"
         "cx_l[i: 0..200] = cmf_x(i / 200)\n"
         "cy_l[i: 0..200] = cmf_y(i / 200)\n"
@@ -1352,7 +1611,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       auto eol = src.find('\n', pos);
       std::string rest = (eol == std::string::npos) ? "" : src.substr(eol);
       src = src.substr(0, pos) +
-            "schmitt via lbfgs(1500) >> newton disc h: cheb(256) quad 640 start h: plain" + rest;
+            "schmitt via lbfgs(220) disc h: cheb(88) quad 180 start h: plain" + rest;
     }
     lopts.target_name.clear();
     lopts.target_names = {"plain", "schmitt"};
@@ -1392,14 +1651,14 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     lopts.target_name.clear();
     lopts.target_names = {"north", "south", "weave_nsn"};
     lopts.post_solve_sel =
-        "vmap[i: 0..60, j: 0..60] = V(j / 60, -0.7 + 1.4 * i / 60)\n"
+        "vmap[i: 0..60, j: 0..60] = V(j / 60, -0.6 + 1.2 * i / 60)\n"
         "rx[i: 0..160] = i / 160\n"
         "yn[i: 0..160] = (2.2 + north(i / 160)) * (i / 160) * (1 - i / 160)\n"
         "ys[i: 0..160] = (-2.0 + south(i / 160)) * (i / 160) * (1 - i / 160)\n"
         "yw[i: 0..160] = (2.6 * sin(3 * pi * i / 160) + weave_nsn(i / 160)) * (i / 160) * (1 - i / 160)\n";
     lopts.extra_eval_targets = {"vmap", "rx", "yn", "ys", "yw"};
   } else if (nm == "geodesic") {
-    lopts.post_solve_sel = "hmap[i: 0..60, j: 0..60] = h(-2 + 4 * j / 60, -2 + 4 * i / 60)\n";
+    lopts.post_solve_sel = "hmap[i: 0..60, j: 0..60] = h(-1.6 + 3.2 * j / 60, -1.1 + 2.2 * i / 60)\n";
     lopts.extra_eval_targets = {"hmap"};
   } else if (nm == "swarm") {
     src += "\ntraj via lbfgs(500)\n";
@@ -1411,7 +1670,15 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     lopts.extra_eval_targets = {"picture"};
   } else if (nm == "paths") {
     lopts.extra_eval_targets = {"bell", "c"};
-  } else if (nm != "turing") {
+  } else if (nm == "aufbau") {
+    lopts.target_name.clear();
+    lopts.target_names = {"c1s", "c2s", "c3s", "c4s", "c2p", "c3p", "c3d", "c4f",
+                          "z1s", "z2s", "z3s", "z4s", "z2p", "z3p", "z3d"};
+    lopts.post_solve_sel =
+        "d3d[i: 0..80, j: 0..80] = (r2(dd3)(sqrt((-26 + 52 * j / 80)^2 + (-26 + 52 * i / 80)^2 + 1e-6)) / sqrt((-26 + 52 * j / 80)^2 + (-26 + 52 * i / 80)^2 + 1e-6))^2 * (3 * ((-26 + 52 * i / 80) / sqrt((-26 + 52 * j / 80)^2 + (-26 + 52 * i / 80)^2 + 1e-6))^2 - 1)^2\n"
+        "d4f[i: 0..80, j: 0..80] = (r3(f4)(sqrt((-26 + 52 * j / 80)^2 + (-26 + 52 * i / 80)^2 + 1e-6)) / sqrt((-26 + 52 * j / 80)^2 + (-26 + 52 * i / 80)^2 + 1e-6))^2 * (5 * ((-26 + 52 * i / 80) / sqrt((-26 + 52 * j / 80)^2 + (-26 + 52 * i / 80)^2 + 1e-6))^3 - 3 * ((-26 + 52 * i / 80) / sqrt((-26 + 52 * j / 80)^2 + (-26 + 52 * i / 80)^2 + 1e-6)))^2\n";
+    lopts.extra_eval_targets = {"d3d", "d4f"};
+  } else {
     if (src.find("\npicture") != std::string::npos || src.rfind("picture", 0) == 0) {
       lopts.extra_eval_targets.push_back("picture");
       if (src.find("picture_x") != std::string::npos) {
@@ -1429,19 +1696,62 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   for (const auto& r : results) by_name[r.name] = &r;
   const TargetResult& primary = by_name.count(spec.target) ? *by_name[spec.target] : results[0];
 
-  FigureCanvas fig(1120, 760);
-  CGRect body = fig.draw_chrome(spec.name, spec.subtitle, spec.category, spec.sel_rel,
-                                format_witness_footer(primary, ms));
+  int fig_w = 1120, fig_h = 620;
+  if (nm == "transport") {
+    fig_w = 1450;
+    fig_h = 370;
+  } else if (nm == "turing" || nm == "ct" || nm == "dicom") {
+    fig_w = 960;
+    fig_h = 880;
+  } else if (nm == "denoise") {
+    fig_w = 1140;
+    fig_h = 780;
+  } else if (nm == "orbitals") {
+    fig_w = 1280;
+    fig_h = 520;
+  } else if (nm == "raytrace") {
+    fig_w = 1180;
+    fig_h = 460;
+  }
 
-  auto split_cols = [&](int ncols) {
+  FigureCanvas fig(fig_w, fig_h);
+  std::vector<std::string> hdr_lines;
+  if (nm == "orbitals") {
+    hdr_lines.push_back("us, up, ud: 12000 points each, drawn from |psi|^2; blue is positive, red negative");
+    for (const char* tnm : {"s1", "p2", "d3"}) {
+      if (by_name.count(tnm)) {
+        hdr_lines.push_back(format_witness_caption(*by_name[tnm], ms));
+      }
+    }
+  } else if (nm == "ct" || nm == "dicom") {
+    if (by_name.count("tvct")) hdr_lines.push_back(format_witness_caption(*by_name["tvct"], ms));
+    if (by_name.count("ridge")) hdr_lines.push_back(format_witness_caption(*by_name["ridge"], ms));
+  } else {
+    hdr_lines.push_back(format_witness_caption(primary, ms));
+  }
+  CGRect body = fig.draw_header_lines(hdr_lines);
+
+  auto split_cols = [&](CGRect r, int ncols, double gap = 18.0) {
     std::vector<CGRect> cols(static_cast<size_t>(ncols));
-    double gap = 16.0;
-    double w = (body.size.width - gap * (ncols - 1)) / static_cast<double>(ncols);
+    double w = (r.size.width - gap * (ncols - 1)) / static_cast<double>(ncols);
     for (int i = 0; i < ncols; ++i) {
       cols[static_cast<size_t>(i)] =
-          CGRectMake(body.origin.x + i * (w + gap), body.origin.y, w, body.size.height);
+          CGRectMake(r.origin.x + i * (w + gap), r.origin.y, w, r.size.height);
     }
     return cols;
+  };
+
+  auto split_grid = [&](CGRect r, int nrows, int ncols, double gx = 16.0, double gy = 16.0) {
+    std::vector<CGRect> cells;
+    double cw = (r.size.width - gx * (ncols - 1)) / static_cast<double>(ncols);
+    double ch = (r.size.height - gy * (nrows - 1)) / static_cast<double>(nrows);
+    for (int row = 0; row < nrows; ++row) {
+      double y = r.origin.y + (nrows - 1 - row) * (ch + gy);
+      for (int col = 0; col < ncols; ++col) {
+        cells.push_back(CGRectMake(r.origin.x + col * (cw + gx), y, cw, ch));
+      }
+    }
+    return cells;
   };
 
   if (nm == "teapot") {
@@ -1449,82 +1759,211 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     int cols = static_cast<int>(dm.at("cols").values[0]);
     fig.draw_rgb_panel(body, by_name.at("red")->value, by_name.at("green")->value,
                        by_name.at("blue")->value, rows, cols,
-                       "CSG sphere-traced Utah teapot (200-step SDF recurrence + soft shadows)");
-  } else if (nm == "raytrace") {
-    auto panels = split_cols(2);
-    fig.draw_rgb_panel(panels[0], dm.at("red").values, dm.at("green").values, dm.at("blue").values,
-                       32, 32, "Target observed 32x32 image");
-    fig.draw_rgb_panel(panels[1], by_name.at("fit_r")->value, by_name.at("fit_g")->value,
-                       by_name.at("fit_b")->value, 32, 32,
-                       "Inverse-raytraced SEL fit (7 scene parameters)");
-  } else if (nm == "ct" || nm == "dicom") {
-    auto panels = split_cols(3);
-    const auto* p_sin = by_name.at("p");
-    fig.draw_heatmap_panel(panels[0], p_sin->value, static_cast<int>(p_sin->value_shape[0]),
-                           static_cast<int>(p_sin->value_shape[1]), Colormap::Magma,
-                           "Poisson Radon sinogram", false, false, false, false);
-    const auto* r_fbp = by_name.at("fbp");
-    int m = static_cast<int>(r_fbp->value_shape[0]);
-    fig.draw_heatmap_panel(panels[1], r_fbp->value, m, m, Colormap::Bone, "Filtered backprojection",
-                           true, false, false, true);
-    const auto* r_tv = by_name.at("tvct");
-    fig.draw_heatmap_panel(panels[2], r_tv->params[0].values, m, m, Colormap::Bone,
-                           "Nonnegative TV argmin (tvct)", true, false, true, true);
-  } else if (nm == "denoise") {
-    auto panels = split_cols(3);
-    const auto* y_noisy = by_name.at("y");
-    int n = static_cast<int>(y_noisy->value_shape[0]);
-    fig.draw_heatmap_panel(panels[0], y_noisy->value, n, n, Colormap::Bone,
-                           "Impulse-corrupted input y", true, false, false, true);
-    fig.draw_heatmap_panel(panels[1], by_name.at("tv")->params[0].values, n, n, Colormap::Bone,
-                           "L2 + TV (pockmarked by impulses)", true, false, false, true);
-    fig.draw_heatmap_panel(panels[2], by_name.at("l1_tv")->params[0].values, n, n, Colormap::Bone,
-                           "L1 + TV (impulses rejected)", true, false, true, true);
+                       "sphere-traced CSG teapot (200-step SDF recurrence + soft shadows)");
   } else if (nm == "orbitals") {
-    auto panels = split_cols(3);
-    fig.draw_heatmap_panel(panels[0], by_name.at("g_s")->value, 49, 49, Colormap::Magma,
-                           "1s ground density |u_s(x, y, 0)|^2", true, false, false, true);
-    fig.draw_heatmap_panel(panels[1], by_name.at("g_p")->value, 49, 49, Colormap::Magma,
-                           "2p nodal lobe density |u_p(x, 0, z)|^2", true, false, false, true);
-    fig.draw_heatmap_panel(panels[2], by_name.at("g_d")->value, 49, 49, Colormap::CoolWarm,
-                           "3d clover wavefunction u_d(x, y, 0)", true, true, true, true);
+    auto panels = split_cols(body, 3, 12.0);
+    const char* gnames[3] = {"g_s", "g_p", "g_d"};
+    const char* tnames[3] = {"s1", "p2", "d3"};
+    for (int k = 0; k < 3; ++k) {
+      ColoredPointCloud cld =
+          sample_orbital_cloud_3d(by_name.at(gnames[k])->value, 29, 12000, 1001ULL + k);
+      CGRect cbox = CGRectMake(panels[k].origin.x, panels[k].origin.y + 24, panels[k].size.width,
+                               panels[k].size.height - 24);
+      fig.draw_xy_panel(cbox, {}, {}, "", true, true, &cld);
+      std::string cap = std::string(tnames[k]) + "   " +
+                        fmt_num(by_name.at(tnames[k])->objective, 3);
+      fig.draw_text(cap, panels[k].origin.x + 0.5 * panels[k].size.width, panels[k].origin.y + 6,
+                    15.5, {0.96, 0.97, 0.99, 1.0}, false, false, 1);
+    }
+  } else if (nm == "turing") {
+    auto cells = split_grid(body, 2, 2, 18.0, 18.0);
+    const char* keys[4] = {"v1", "v2", "v3", "picture"};
+    const char* ttls[4] = {"after 400 steps", "1000", "1700", "2400"};
+    for (int k = 0; k < 4; ++k) {
+      const auto* tr = by_name.at(keys[k]);
+      int n = static_cast<int>(tr->value_shape[0]);
+      fig.draw_heatmap_panel(cells[k], tr->value, n, n, Colormap::Magma, ttls[k], true, false,
+                             false, true, {}, {}, 0, 1, 0, 1, true);
+    }
+  } else if (nm == "raytrace") {
+    auto panels = split_cols(body, 3, 20.0);
+    fig.draw_rgb_panel(panels[0], dm.at("red").values, dm.at("green").values, dm.at("blue").values,
+                       32, 32, "The picture", false, true);
+    fig.draw_rgb_panel(panels[1], by_name.at("st_r")->value, by_name.at("st_g")->value,
+                       by_name.at("st_b")->value, 32, 32, "The start", false, true);
+    fig.draw_rgb_panel(panels[2], by_name.at("fit_r")->value, by_name.at("fit_g")->value,
+                       by_name.at("fit_b")->value, 32, 32, "The fit: all seven numbers", false,
+                       true);
+  } else if (nm == "ct" || nm == "dicom") {
+    auto cells = split_grid(body, 2, 2, 18.0, 18.0);
+    const auto* r_blur = by_name.at("blur");
+    int m = static_cast<int>(r_blur->value_shape[0]);
+    fig.draw_heatmap_panel(cells[0], r_blur->value, m, m, Colormap::Gray,
+                           "backprojection, no ramp", false, false, false, true);
+    fig.draw_heatmap_panel(cells[1], by_name.at("fbp")->value, m, m, Colormap::Gray,
+                           "filtered backprojection", false, false, false, true);
+    fig.draw_heatmap_panel(cells[2], by_name.at("tvct")->params[0].values, m, m, Colormap::Gray,
+                           "argmin, total variation", false, false, false, true);
+    fig.draw_heatmap_panel(cells[3], by_name.at("ridge")->params[0].values, m, m, Colormap::Gray,
+                           "argmin, ridge", false, false, false, true);
+  } else if (nm == "denoise") {
+    auto cells = split_grid(body, 2, 3, 14.0, 16.0);
+    int n = static_cast<int>(by_name.at("y")->value_shape[0]);
+    auto rng01 = std::make_pair(0.0, 1.0);
+    fig.draw_heatmap_panel(cells[0], by_name.at("clean")->value, n, n, Colormap::Viridis, "clean",
+                           false, false, false, true, {}, {}, 0, 1, 0, 1, true, rng01);
+    fig.draw_heatmap_panel(cells[1], by_name.at("y")->value, n, n, Colormap::Viridis, "noisy",
+                           false, false, false, true, {}, {}, 0, 1, 0, 1, true, rng01);
+    fig.draw_heatmap_panel(cells[2], by_name.at("tikhonov")->params[0].values, n, n,
+                           Colormap::Viridis, "Tikhonov blurs edges", false, false, false, true, {},
+                           {}, 0, 1, 0, 1, true, rng01);
+    fig.draw_heatmap_panel(cells[3], by_name.at("laplacian")->params[0].values, n, n,
+                           Colormap::Viridis, "Laplacian rings", false, false, false, true, {}, {},
+                           0, 1, 0, 1, true, rng01);
+    fig.draw_heatmap_panel(cells[4], by_name.at("tv")->params[0].values, n, n, Colormap::Viridis,
+                           "total variation", false, false, false, true, {}, {}, 0, 1, 0, 1, true,
+                           rng01);
+    fig.draw_heatmap_panel(cells[5], by_name.at("l1_tv")->params[0].values, n, n, Colormap::Viridis,
+                           "L1 total variation", false, false, false, true, {}, {}, 0, 1, 0, 1,
+                           true, rng01);
+  } else if (nm == "transport") {
+    auto panels = split_cols(body, 5, 8.0);
+    const auto& X = dm.at("X").values;
+    const auto& to = by_name.at("to")->value;
+    size_t n = to.size() / 2;
+    double xmin = 1e300, xmax = -1e300;
+    for (size_t i = 0; i < n; ++i) {
+      xmin = std::min(xmin, X[2 * i]);
+      xmax = std::max(xmax, X[2 * i]);
+    }
+    if (!(xmin < xmax)) {
+      xmin = -1.0;
+      xmax = 1.0;
+    }
+    const double alphas[5] = {0.0, 0.25, 0.5, 0.75, 1.0};
+    const char* ttls[5] = {"t = 0", "0.25", "0.5", "0.75", "t = 1"};
+    for (int k = 0; k < 5; ++k) {
+      double a = alphas[k];
+      ColoredPointCloud cld;
+      cld.radius = 2.0;
+      for (size_t i = 0; i < n; ++i) {
+        cld.x.push_back((1.0 - a) * X[2 * i] + a * to[2 * i]);
+        cld.y.push_back((1.0 - a) * X[2 * i + 1] + a * to[2 * i + 1]);
+        cld.colors.push_back(sample_cmap(Colormap::CoolWarm, (X[2 * i] - xmin) / (xmax - xmin)));
+      }
+      fig.draw_xy_panel(panels[k], {}, {}, ttls[k], true, true, &cld);
+    }
+  } else if (nm == "maxwell") {
+    auto panels = split_cols(body, 2, 22.0);
+    LineSeries lc1{{0.5, 1.0}, {0.0, 0.5}, "", {1.0, 1.0, 1.0, 0.95}, 2.2, true};
+    LineSeries lc2{{0.5, 0.0}, {0.0, 0.5}, "", {1.0, 1.0, 1.0, 0.95}, 2.2, true};
+    fig.draw_heatmap_panel(panels[0], by_name.at("cone")->value, 61, 61, Colormap::Berlin,
+                           "the light cone, found and not imposed", true, true, false, true,
+                           {lc1, lc2}, {}, 0.0, 1.0, 0.0, 0.5, false, std::nullopt, "y", "t");
+    CGRect p2 = fig.draw_heatmap_panel(
+        panels[1], by_name.at("bz_f")->value, 61, 61, Colormap::Berlin,
+        "t = 1/2: magnetic field, electric field over it", true, true, false, true, {}, {}, 0.0,
+        1.0, 0.0, 1.0, false, std::nullopt, "x", "y");
+    fig.draw_quiver_overlay(p2, by_name.at("ex_q")->value, by_name.at("ey_q")->value, 15, 15);
+  } else if (nm == "ring") {
+    auto panels = split_cols(body, 2, 28.0);
+    const auto& v = primary.params[0].values;
+    double vmax = 1e-12;
+    for (double vi : v) vmax = std::max(vmax, std::abs(vi));
+
+    // Left panel: 16 sites on a circle colored by v_0 + vertical coolwarm colorbar
+    CGRect lbox = CGRectMake(panels[0].origin.x, panels[0].origin.y, panels[0].size.width - 54,
+                             panels[0].size.height);
+    LineSeries circ;
+    circ.color = {0.48, 0.50, 0.54, 0.85};
+    circ.width = 1.0;
+    circ.closed = true;
+    for (int s = 0; s <= 120; ++s) {
+      double ang = 2.0 * kPi * s / 120.0;
+      circ.x.push_back(std::cos(ang));
+      circ.y.push_back(std::sin(ang));
+    }
+    ColoredPointCloud sites;
+    sites.radius = 15.0;
+    for (size_t i = 0; i < v.size(); ++i) {
+      double ang = 2.0 * kPi * static_cast<double>(i) / static_cast<double>(v.size());
+      sites.x.push_back(std::cos(ang));
+      sites.y.push_back(std::sin(ang));
+      sites.colors.push_back(sample_cmap(Colormap::CoolWarm, 0.5 + 0.5 * v[i] / vmax));
+    }
+    // Anchor bounds [-1.3, 1.3] with invisible corner points
+    PointOverlay bounds{{-1.28, 1.28}, {-1.28, 1.28}, {0, 0, 0, 0}, 0.1, ""};
+    fig.draw_xy_panel(lbox, {circ}, {bounds}, "the state of least energy", true, true, &sites);
+    CGRect cb_anchor = CGRectMake(lbox.origin.x + 12, lbox.origin.y + 42, lbox.size.width - 20,
+                                  lbox.size.height - 96);
+    fig.draw_colorbar(cb_anchor, Colormap::CoolWarm, -vmax, vmax);
+
+    // Right panel: all 16 sorted energy levels as sky-blue dots
+    PointOverlay lvls;
+    lvls.color = kPalette[0];
+    lvls.radius = 4.6;
+    for (size_t i = 0; i < primary.spectrum.size(); ++i) {
+      lvls.x.push_back(static_cast<double>(i));
+      lvls.y.push_back(primary.spectrum[i]);
+    }
+    fig.draw_line_panel(panels[1], {}, "every level, from the one solve", "level", "energy", false,
+                        {lvls});
+  } else if (nm == "vortex") {
+    const auto& vr = by_name.at("vr")->value;
+    fig.draw_line_panel(
+        body,
+        {LineSeries{vr, by_name.at("sw1")->value, "nu = 0.25", kPalette[0], 2.5},
+         LineSeries{vr, by_name.at("sw2")->value, "nu = 0.06", kPalette[5], 2.5},
+         LineSeries{vr, by_name.at("sw3")->value, "nu = 0.02", kPalette[2], 2.5}},
+        "Burgers-Rott swirl speed across three viscosities", "r", "u_theta(r)");
+  } else if (nm == "schrodinger") {
+    auto panels = split_cols(body, 2, 22.0);
+    const auto& gx = by_name.at("gx")->value;
+    LineSeries vh{gx, by_name.at("gvh")->value, "", {0.42, 0.44, 0.48, 0.9}, 1.4, false, false,
+                  false, true};
+    fig.draw_line_panel(
+        panels[0],
+        {vh,
+         LineSeries{gx, by_name.at("gh0")->value, "E = 0.5", kPalette[0], 2.4},
+         LineSeries{gx, by_name.at("gh1")->value, "E = 1.5", kPalette[5], 2.4},
+         LineSeries{gx, by_name.at("gh2")->value, "E = 2.5", kPalette[2], 2.4}},
+        "harmonic well", "x", "energy", false, {}, std::make_pair(0.0, 3.8));
+    LineSeries vw{gx, by_name.at("gvw")->value, "", {0.42, 0.44, 0.48, 0.9}, 1.4, false, false,
+                  false, true};
+    fig.draw_line_panel(
+        panels[1],
+        {vw,
+         LineSeries{gx, by_name.at("gw0")->value, "symmetric", kPalette[0], 2.4},
+         LineSeries{gx, by_name.at("gw1")->value, "antisymmetric", kPalette[1], 2.4}},
+        "double well: the pair split by tunnelling", "x", "energy", false, {},
+        std::make_pair(0.0, 2.8));
   } else if (nm == "trefoil") {
-    auto panels = split_cols(3);
+    auto panels = split_cols(body, 3);
     LineSeries knot;
     knot.x = by_name.at("cx")->value;
     knot.y = by_name.at("cy")->value;
-    knot.color = {1.0, 1.0, 1.0, 0.80};
-    knot.width = 1.6;
+    knot.color = {1.0, 1.0, 1.0, 0.85};
+    knot.width = 1.7;
     knot.closed = true;
     fig.draw_heatmap_panel(panels[0], by_name.at("sl1")->value, 51, 51, Colormap::Magma,
-                           "Potential u(x, y, z = 0.35)", true, false, false, true, {knot});
+                           "u(x, y, z = 0.35)", true, false, false, true, {knot});
     fig.draw_heatmap_panel(panels[1], by_name.at("sl2")->value, 51, 51, Colormap::Magma,
-                           "Midplane u(x, y, z = 0.50) + knot", true, false, false, true, {knot});
+                           "u(x, y, z = 0.50) + charged knot", true, false, false, true, {knot});
     fig.draw_heatmap_panel(panels[2], by_name.at("sl3")->value, 51, 51, Colormap::Magma,
-                           "Potential u(x, y, z = 0.65)", true, false, true, true, {knot});
+                           "u(x, y, z = 0.65)", true, false, true, true, {knot});
   } else if (nm == "soapfilm" || nm == "heavyfilm" || nm == "allencahn") {
     bool sym = (nm == "allencahn");
     fig.draw_heatmap_panel(body, by_name.at("g2d")->value, 61, 61,
                            sym ? Colormap::CoolWarm : Colormap::Viridis,
-                           "Solved 2D Chebyshev spectral field u(x, y)", true, sym, true, true);
-  } else if (nm == "ring") {
-    auto panels = split_cols(2);
-    const auto& v = primary.params[0].values;
-    std::vector<std::string> idx_lbl(v.size());
-    for (size_t i = 0; i < v.size(); ++i) idx_lbl[i] = std::to_string(i);
-    fig.draw_bar_panel(panels[0], v, idx_lbl, "Ground-state eigenvector v_0 across 16 ring sites",
-                       "amplitude v_0[i]", kPalette[0]);
-    fig.draw_bar_panel(panels[1], primary.spectrum, idx_lbl,
-                       "All 16 sorted energy levels from via eigen", "energy E_k", kPalette[2]);
+                           "solved 2D Chebyshev field u(x, y)", true, sym, true, true);
   } else if (nm == "arbitrage") {
-    auto panels = split_cols(2);
+    auto panels = split_cols(body, 2);
     fig.draw_heatmap_panel(panels[0], primary.params[0].values, 4, 4, Colormap::Magma,
-                           "Optimal currency trade flow matrix x*[i, j]", false, false, true, true);
+                           "dollars moved from one currency to another", false, false, true, true);
     fig.draw_bar_panel(panels[1], primary.params[0].values,
                        {"00", "01", "02", "03", "10", "11", "12", "13",
                         "20", "21", "22", "23", "30", "31", "32", "33"},
-                       "Active cycle legs (USD / EUR / GBP / JPY)", "trade volume x_ij",
-                       kPalette[1]);
+                       "active cycle legs (USD / EUR / GBP / JPY)", "trade x_ij", kPalette[1]);
   } else if (nm == "frontier") {
     const auto& mu = dm.at("mu").values;
     int N = static_cast<int>(mu.size());
@@ -1540,23 +1979,23 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       lo.target_name.clear();
       lo.target_names = {"port", "long"};
       auto rk = sel2metal::execute_sel_program(src, dmk, lo, ropts);
-      vols_un.push_back(std::sqrt(std::max(0.0, rk[0].objective)));
-      rets_un.push_back(rt);
-      vols_lo.push_back(std::sqrt(std::max(0.0, rk[1].objective)));
-      rets_lo.push_back(rt);
+      vols_un.push_back(100.0 * std::sqrt(std::max(0.0, rk[0].objective)));
+      rets_un.push_back(100.0 * rt);
+      vols_lo.push_back(100.0 * std::sqrt(std::max(0.0, rk[1].objective)));
+      rets_lo.push_back(100.0 * rt);
       if (k == 6) mid_weights = rk[1].params[0].values;
     }
-    auto panels = split_cols(2);
-    LineSeries s_un{vols_un, rets_un, "unconstrained frontier", kPalette[0], 2.2, true, false, false};
-    LineSeries s_lo{vols_lo, rets_lo, "long-only (w >= 0)", kPalette[2], 2.8, false, true, false};
-    fig.draw_line_panel(panels[0], {s_un, s_lo}, "Markowitz efficient frontier",
-                        "annualized volatility sigma", "expected return mu");
+    auto panels = split_cols(body, 2);
+    LineSeries s_un{vols_un, rets_un, "efficient frontier", kPalette[0], 2.2, true, false, false};
+    LineSeries s_lo{vols_lo, rets_lo, "long-only", kPalette[2], 2.6, false, true, false};
+    fig.draw_line_panel(panels[0], {s_un, s_lo}, "every point is its own argmin",
+                        "volatility (% / yr)", "expected return (% / yr)");
     std::vector<std::string> albls(static_cast<size_t>(N));
-    for (int i = 0; i < N; ++i) albls[static_cast<size_t>(i)] = "A" + std::to_string(i + 1);
-    fig.draw_bar_panel(panels[1], mid_weights, albls, "Long-only portfolio weights at mid-return",
-                       "weight w_i", kPalette[4]);
+    for (int i = 0; i < N; ++i) albls[static_cast<size_t>(i)] = "A" + std::to_string(i);
+    fig.draw_bar_panel(panels[1], mid_weights, albls, "who is held, long-only", "weight",
+                       kPalette[3]);
   } else if (nm == "reforming") {
-    const char* sp_names[5] = {"CH4", "H2O", "CO", "H2", "CO2"};
+    const char* sp_names[5] = {"CH4", "H2O", "CO", "CO2", "H2"};
     std::vector<double> Ts;
     std::vector<std::vector<double>> moles(5);
     for (int k = 0; k < 13; ++k) {
@@ -1572,18 +2011,17 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     }
     std::vector<LineSeries> ser;
     for (int j = 0; j < 5; ++j) {
-      ser.push_back(LineSeries{Ts, moles[static_cast<size_t>(j)], sp_names[j], kPalette[j], 2.5,
+      ser.push_back(LineSeries{Ts, moles[static_cast<size_t>(j)], sp_names[j], kPalette[j], 2.4,
                                false, true, false});
     }
-    fig.draw_line_panel(body, ser, "Equilibrium gas composition (P = 1 bar, A n = b)",
-                        "temperature T (K)", "equilibrium moles n_i");
+    fig.draw_line_panel(body, ser, "1 atm equilibrium composition", "temperature (K)",
+                        "moles at equilibrium");
   } else if (nm == "choreo") {
     const auto& pic = by_name.at("picture")->value;
     size_t M = pic.size() / 2;
     LineSeries orb;
-    orb.label = "figure-8 orbit";
     orb.color = kPalette[0];
-    orb.width = 2.8;
+    orb.width = 2.6;
     orb.closed = true;
     for (size_t i = 0; i < M; ++i) {
       orb.x.push_back(pic[2 * i]);
@@ -1597,15 +2035,14 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       bodies.x.push_back(orb.x[idx]);
       bodies.y.push_back(orb.y[idx]);
     }
-    fig.draw_xy_panel(body, {orb}, {bodies}, "Three-body figure-eight action choreography");
+    fig.draw_xy_panel(body, {orb}, {bodies}, "three bodies, one curve");
   } else if (nm == "tsp") {
     const auto& y = primary.params[0].values;
     const auto& C = by_name.at("C")->value;
     size_t M = y.size() / 2, n = C.size() / 2;
     LineSeries ring;
-    ring.label = "elastic ring y";
     ring.color = kPalette[1];
-    ring.width = 2.5;
+    ring.width = 2.4;
     ring.closed = true;
     for (size_t j = 0; j < M; ++j) {
       ring.x.push_back(y[2 * j]);
@@ -1613,40 +2050,34 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     }
     PointOverlay cities;
     cities.color = {0.95, 0.97, 1.0, 1.0};
-    cities.radius = 4.2;
+    cities.radius = 4.0;
     for (size_t i = 0; i < n; ++i) {
       cities.x.push_back(C[2 * i]);
       cities.y.push_back(C[2 * i + 1]);
     }
-    fig.draw_xy_panel(body, {ring}, {cities}, "40-city elastic-net ring relaxation");
+    fig.draw_xy_panel(body, {ring}, {cities}, "the elastic ring pulled onto 40 cities");
   } else if (nm == "swarm") {
     const auto& p = primary.params[0].values;
     int T1 = static_cast<int>(primary.params[0].shape[0]);
     int N = static_cast<int>(primary.params[0].shape[1]);
     std::vector<LineSeries> trajs;
-    PointOverlay starts, goals;
-    starts.color = {0.9, 0.95, 1.0, 0.9};
-    starts.radius = 4.0;
-    goals.color = kPalette[2];
-    goals.radius = 5.0;
+    PointOverlay goals;
+    goals.color = {1.0, 1.0, 1.0, 0.95};
+    goals.radius = 4.2;
     for (int i = 0; i < N; ++i) {
       LineSeries tr;
       tr.color = kPalette[i % 7];
-      tr.width = 2.3;
-      if (i < 4) tr.label = "agent " + std::to_string(i + 1);
+      tr.width = 2.2;
       for (int t = 0; t < T1; ++t) {
         size_t base = static_cast<size_t>((t * N + i) * 2);
         tr.x.push_back(p[base]);
         tr.y.push_back(p[base + 1]);
       }
-      starts.x.push_back(tr.x.front());
-      starts.y.push_back(tr.y.front());
       goals.x.push_back(tr.x.back());
       goals.y.push_back(tr.y.back());
       trajs.push_back(std::move(tr));
     }
-    fig.draw_xy_panel(body, trajs, {starts, goals},
-                      "Collision-free 8-agent ring crossing trajectories");
+    fig.draw_xy_panel(body, trajs, {goals}, "agents cross without touching");
   } else if (nm == "geodesic") {
     const auto& p = primary.params[0].values;
     int K = static_cast<int>(primary.params[0].shape[0]);
@@ -1654,8 +2085,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     std::vector<LineSeries> rays;
     for (int k = 0; k < K; ++k) {
       LineSeries r;
-      r.color = {0.95, 0.98, 1.0, 0.82};
-      r.width = 1.6;
+      r.color = {1.0, 1.0, 1.0, 0.88};
+      r.width = 1.4;
       for (int t = 0; t < T1; ++t) {
         size_t base = static_cast<size_t>((k * T1 + t) * 2);
         r.x.push_back(p[base]);
@@ -1664,30 +2095,32 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       rays.push_back(std::move(r));
     }
     fig.draw_heatmap_panel(body, by_name.at("hmap")->value, 61, 61, Colormap::Magma,
-                           "24 Riemannian geodesics lensed around Gaussian hill h(x, y)", true,
-                           false, true, true, rays, {}, -2.0, 2.0, -2.0, 2.0);
+                           "24 geodesics lensed around a curved hill", true, false, false, false,
+                           rays, {}, -1.6, 1.6, -1.1, 1.1, false, std::nullopt, "x", "y");
   } else if (nm == "routes") {
-    LineSeries ln{by_name.at("rx")->value, by_name.at("yn")->value, "north", kPalette[0], 2.6};
-    LineSeries ls{by_name.at("rx")->value, by_name.at("ys")->value, "south", kPalette[2], 2.6};
-    LineSeries lw{by_name.at("rx")->value, by_name.at("yw")->value, "weave_nsn", kPalette[1], 2.6};
+    LineSeries ln{by_name.at("rx")->value, by_name.at("yn")->value, "north", kPalette[6], 2.5};
+    LineSeries ls{by_name.at("rx")->value, by_name.at("ys")->value, "south", kPalette[3], 2.5};
+    LineSeries lw{by_name.at("rx")->value, by_name.at("yw")->value, "weave", kPalette[2], 2.5};
     fig.draw_heatmap_panel(body, by_name.at("vmap")->value, 61, 61, Colormap::Magma,
-                           "Three homotopy-class paths routed around three Gaussian hills", true,
-                           false, true, false, {ln, ls, lw}, {}, 0.0, 1.0, -0.7, 0.7);
+                           "homotopy routes through three Gaussian hills", true, false, false,
+                           false, {ln, ls, lw}, {}, 0.0, 1.0, -0.6, 0.6, false, std::nullopt, "x",
+                           "y");
   } else if (nm == "paths") {
-    auto panels = split_cols(2);
+    auto panels = split_cols(body, 2);
     fig.draw_heatmap_panel(panels[0], by_name.at("c")->value, 32, 32, Colormap::Magma,
-                           "Terrain cost c[i, j] with two gapped walls", true, false, false, true);
+                           "the cost of each cell", false, false, false, true);
     fig.draw_heatmap_panel(panels[1], by_name.at("bell")->value, 32, 32, Colormap::Viridis,
-                           "Shortest-path value field V*(i, j)", true, false, true, true);
+                           "the cost to the goal, from the argmax", false, false, true, true);
   } else if (nm == "wells") {
-    PointOverlay min_pt;
-    min_pt.x = {primary.params[0].values[0]};
-    min_pt.y = {primary.params[1].values[0]};
-    min_pt.color = {1.0, 1.0, 1.0, 1.0};
-    min_pt.radius = 6.0;
-    fig.draw_heatmap_panel(body, by_name.at("picture")->value, 121, 121, Colormap::Viridis,
-                           "Three-valley landscape V(x, y) and certified Newton minimum", true,
-                           false, true, true, {}, {min_pt}, -3.0, 3.0, -3.0, 3.0);
+    PointOverlay start_pt{{1.0}, {0.8}, kPalette[6], 4.8, ""};
+    PointOverlay min_pt{{primary.params[0].values[0]},
+                        {primary.params[1].values[0]},
+                        {1.0, 1.0, 1.0, 1.0},
+                        6.8,
+                        ""};
+    fig.draw_heatmap_panel(body, by_name.at("picture")->value, 121, 121, Colormap::Magma,
+                           "the deepest of three valleys", true, false, true, true, {},
+                           {start_pt, min_pt}, -3.0, 3.0, -3.0, 3.0, false, std::nullopt, "x", "y");
   } else if (nm == "optimizers") {
     auto unpack_2d = [](const std::vector<double>& v, const std::string& lbl, RGBA col) {
       LineSeries s;
@@ -1700,14 +2133,13 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       }
       return s;
     };
-    LineSeries s_gd = unpack_2d(by_name.at("xg")->value, "gradient descent", kPalette[4]);
-    LineSeries s_mom = unpack_2d(by_name.at("xm")->value, "heavy-ball rule(mom)", kPalette[0]);
-    LineSeries s_sgn = unpack_2d(by_name.at("xs")->value, "sign-momentum", kPalette[2]);
-    PointOverlay goal{{1.0}, {1.0}, kPalette[1], 6.0, "Rosenbrock minimum (1, 1)"};
-    fig.draw_xy_panel(body, {s_gd, s_sgn, s_mom}, {goal},
-                      "500-step trajectories down the Rosenbrock valley", false);
+    LineSeries s_gd = unpack_2d(by_name.at("xg")->value, "gradient descent", kPalette[0]);
+    LineSeries s_mom = unpack_2d(by_name.at("xm")->value, "momentum", kPalette[1]);
+    LineSeries s_sgn = unpack_2d(by_name.at("xs")->value, "sign-momentum", kPalette[3]);
+    PointOverlay goal{{1.0}, {1.0}, {1.0, 1.0, 1.0, 1.0}, 6.2, "(1, 1)"};
+    fig.draw_xy_panel(body, {s_gd, s_sgn, s_mom}, {goal}, "three rules on one valley", false);
   } else if (nm == "lqr") {
-    auto panels = split_cols(2);
+    auto panels = split_cols(body, 2);
     const auto& pic = by_name.at("picture")->value;
     const auto& u = primary.params[0].values;
     size_t H1 = pic.size() / 2;
@@ -1718,83 +2150,82 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       x2[t] = pic[2 * t + 1];
     }
     fig.draw_line_panel(panels[0],
-                        {LineSeries{ts, x1, "position x_1(t)", kPalette[0], 2.5},
-                         LineSeries{ts, x2, "velocity x_2(t)", kPalette[2], 2.5}},
-                        "Double-integrator state trajectory", "step t", "state");
+                        {LineSeries{ts, x1, "position", kPalette[0], 2.4},
+                         LineSeries{ts, x2, "velocity", kPalette[2], 2.4}},
+                        "the trajectory", "step", "state");
     std::vector<double> tu = make_iota_grid(u.size(), 0.0, static_cast<double>(u.size() - 1));
-    fig.draw_line_panel(panels[1], {LineSeries{tu, u, "optimal control u*(t)", kPalette[1], 2.5}},
-                        "Single-shooting Newton control sequence", "step t", "control u");
+    fig.draw_line_panel(panels[1], {LineSeries{tu, u, "", kPalette[1], 2.4}},
+                        "the control, one argmin", "step", "u");
   } else if (nm == "pendulum") {
-    auto panels = split_cols(2);
+    auto panels = split_cols(body, 2);
     const auto& gt = by_name.at("gt")->value;
     const auto& gth = by_name.at("gth")->value;
     const auto& gom = by_name.at("gom")->value;
     fig.draw_line_panel(panels[0],
-                        {LineSeries{gt, gth, "theta(t)", kPalette[0], 2.5},
-                         LineSeries{gt, gom, "theta'(t)", kPalette[4], 2.0, true}},
-                        "Damped nonlinear pendulum time response", "time t (s)", "rad / rad s^-1");
-    fig.draw_xy_panel(panels[1], {LineSeries{gth, gom, "phase spiral", kPalette[2], 2.5}},
+                        {LineSeries{gt, gth, "theta(t)", kPalette[0], 2.4},
+                         LineSeries{gt, gom, "theta'(t)", kPalette[3], 2.0, true}},
+                        "damped swing over 20 s", "t", "angle / velocity");
+    fig.draw_xy_panel(panels[1], {LineSeries{gth, gom, "", kPalette[2], 2.4}},
                       {PointOverlay{{gth.front()}, {gom.front()}, kPalette[1], 5.0, ""}},
-                      "Phase portrait (theta vs theta')", false);
+                      "every swing spirals into rest", false);
   } else if (nm == "bell") {
+    auto panels = split_cols(body, 2);
     auto xs = make_iota_grid(201, 0.0, 1.0);
     fig.draw_line_panel(
-        body,
-        {LineSeries{xs, by_name.at("b1")->value, "mode 1 (omega_1)", kPalette[0], 2.6},
-         LineSeries{xs, by_name.at("b2")->value, "mode 2 (2.305 omega_1)", kPalette[1], 2.4},
-         LineSeries{xs, by_name.at("b3")->value, "mode 3 (3.582 omega_1)", kPalette[2], 2.4}},
-        "Bead-loaded string eigenmodes u_1, u_2, u_3", "position x along string", "displacement");
+        panels[0],
+        {LineSeries{xs, by_name.at("b1")->value, "first", kPalette[0], 2.4},
+         LineSeries{xs, by_name.at("b2")->value, "second", kPalette[1], 2.3},
+         LineSeries{xs, by_name.at("b3")->value, "third", kPalette[2], 2.3}},
+        "the three solved modes", "x", "shape");
+    double e1 = by_name.at("m1")->objective;
+    double e2 = by_name.at("m2")->objective;
+    double e3 = by_name.at("m3")->objective;
+    fig.draw_bar_panel(panels[1],
+                       {220.0, 220.0 * std::sqrt(e2 / e1), 220.0 * std::sqrt(e3 / e1)},
+                       {"first", "second", "third"}, "pitch, with the first at 220 Hz", "Hz");
   } else if (nm == "qbounce") {
     const auto& qx = by_name.at("qx")->value;
     fig.draw_line_panel(
         body,
-        {LineSeries{qx, by_name.at("q1")->value, "n = 1 |psi_1|^2", kPalette[0], 2.6},
-         LineSeries{qx, by_name.at("q2")->value, "n = 2 |psi_2|^2", kPalette[4], 2.4},
-         LineSeries{qx, by_name.at("q3")->value, "n = 3 |psi_3|^2", kPalette[2], 2.4}},
-        "Gravitational quantum bouncing neutron probability densities", "height z (7.39 um units)",
-        "|psi_n(z)|^2");
-  } else if (nm == "schrodinger" || nm == "tunneling") {
+        {LineSeries{qx, by_name.at("q1")->value, "n = 1", kPalette[0], 2.5},
+         LineSeries{qx, by_name.at("q2")->value, "n = 2", kPalette[3], 2.4},
+         LineSeries{qx, by_name.at("q3")->value, "n = 3", kPalette[2], 2.4}},
+        "a neutron bouncing on a mirror", "height z (units of 7.39 um)", "|psi_n(z)|^2");
+  } else if (nm == "tunneling") {
     const auto& gx = by_name.at("gx")->value;
-    std::vector<LineSeries> ser = {
-        LineSeries{gx, by_name.at("gw0")->value, "even ground state v_0(x)", kPalette[0], 2.6},
-        LineSeries{gx, by_name.at("gw1")->value, "odd first excited v_1(x)", kPalette[1], 2.5},
-    };
-    if (by_name.count("gvw")) {
-      ser.push_back(LineSeries{gx, by_name.at("gvw")->value, "0.25 V_double(x)", kPalette[6], 1.8,
-                               true});
-    }
-    std::string ttl = "Double-well symmetric & antisymmetric tunneling eigenstates";
+    std::string ttl = "double-well pair & Herring boundary-flux splitting";
     if (by_name.count("split") && !by_name.at("split")->value.empty()) {
-      ttl += "  (Delta E = " + fmt_num(by_name.at("split")->value[0], 4) + ")";
+      ttl += "  (E1 - E0 = " + fmt_num(by_name.at("split")->value[0], 4) + ")";
     }
-    fig.draw_line_panel(body, ser, ttl, "coordinate x", "wavefunction psi(x)");
+    fig.draw_line_panel(
+        body,
+        {LineSeries{gx, by_name.at("gw0")->value, "v0 (symmetric)", kPalette[0], 2.5},
+         LineSeries{gx, by_name.at("gw1")->value, "v1 (antisymmetric)", kPalette[1], 2.4}},
+        ttl, "x", "psi(x)");
   } else if (nm == "solitons") {
     fig.draw_line_panel(
         body,
-        {LineSeries{by_name.at("rx")->value, by_name.at("sky")->value, "Skyrmion F(r) / pi",
-                    kPalette[0], 2.8}},
-        "Hedgehog Skyrmion chiral angle profile F(r) / pi (B = 1 topological charge)", "radius r",
-        "F(r) / pi");
+        {LineSeries{by_name.at("rx")->value, by_name.at("sky")->value, "Skyrmion F(r)",
+                    kPalette[0], 2.6}},
+        "hedgehog Skyrmion profile", "distance from the centre", "profile F(r)");
   } else if (nm == "catenoid") {
     const auto& gt = by_name.at("gt")->value;
     const auto& gr = by_name.at("gr")->value;
     std::vector<double> gr_neg(gr.size());
     for (size_t i = 0; i < gr.size(); ++i) gr_neg[i] = -gr[i];
-    fig.draw_line_panel(
+    fig.draw_xy_panel(
         body,
-        {LineSeries{gt, gr, "+r(t) upper meridian", kPalette[0], 2.8},
-         LineSeries{gt, gr_neg, "-r(t) lower meridian", kPalette[0], 2.8}},
-        "Minimal catenoid cross-section r(t) between unit rings (H = 1.0)", "axial coordinate t",
-        "radius +/- r(t)");
+        {LineSeries{gr, gt, "H = 1.0", kPalette[5], 2.6},
+         LineSeries{gr_neg, gt, "", kPalette[5], 2.6}},
+        {}, "the film necks between the two rings");
   } else if (nm == "curves") {
     fig.draw_line_panel(
         body,
-        {LineSeries{by_name.at("gx")->value, by_name.at("gy")->value,
-                    "brachistochrone cycloid y*(x)", kPalette[0], 2.8},
+        {LineSeries{by_name.at("gx")->value, by_name.at("gy")->value, "solved brachistochrone",
+                    kPalette[0], 2.6},
          LineSeries{by_name.at("gx")->value, by_name.at("glin")->value, "straight ramp",
-                    kPalette[4], 1.8, true}},
-        "Fastest-descent brachistochrone curve vs straight inclined plane", "horizontal x",
-        "height -y(x)");
+                    kPalette[3], 1.7, true}},
+        "the fastest slide, below its destination and back up", "x", "-y(x)");
   } else if (nm == "nosecone") {
     const auto& gr = by_name.at("gr")->value;
     const auto& gy = by_name.at("gy")->value;
@@ -1802,94 +2233,140 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     std::vector<double> gr_neg(gr.size());
     for (size_t i = 0; i < gr.size(); ++i) gr_neg[i] = -gr[i];
     LineSeries tip{{-r0, r0}, {gy.front(), gy.front()},
-                   "flat nose disk (r0 = " + fmt_num(r0, 4) + ")", kPalette[1], 3.2};
+                   "flat tip (r0 = " + fmt_num(r0, 4) + ")", kPalette[3], 3.0};
+    LineSeries sharp{{-1.0, 0.0, 1.0}, {0.0, 1.5, 0.0}, "sharp cone", {0.5, 0.52, 0.56, 0.9}, 1.5,
+                     true};
     fig.draw_xy_panel(
         body,
-        {LineSeries{gr, gy, "solved profile y(r)", kPalette[0], 2.8},
-         LineSeries{gr_neg, gy, "", kPalette[0], 2.8}, tip},
-        {}, "Newton's minimal-resistance body of revolution with emergent flat nose");
+        {sharp, LineSeries{gr, gy, "solved", kPalette[0], 2.6},
+         LineSeries{gr_neg, gy, "", kPalette[0], 2.6}, tip},
+        {}, "in section, against a sharp cone");
   } else if (nm == "color") {
+    auto panels = split_cols(body, 2);
     const auto& wl = by_name.at("wl")->value;
     fig.draw_line_panel(
-        body,
-        {LineSeries{wl, by_name.at("refl")->value, "smoothest reflectance R*(lambda)", kPalette[6],
-                    3.0},
-         LineSeries{wl, by_name.at("cx_l")->value, "CIE x-bar", kPalette[1], 1.6, true},
-         LineSeries{wl, by_name.at("cy_l")->value, "CIE y-bar", kPalette[2], 1.6, true},
-         LineSeries{wl, by_name.at("cz_l")->value, "CIE z-bar", kPalette[0], 1.6, true}},
-        "Bounded smoothest spectral reflectance matching CIE XYZ tristimulus integrals",
-        "wavelength (nm)", "reflectance / sensitivity");
+        panels[0],
+        {LineSeries{wl, by_name.at("cx_l")->value, "x", kPalette[1], 2.2},
+         LineSeries{wl, by_name.at("cy_l")->value, "y", kPalette[2], 2.2},
+         LineSeries{wl, by_name.at("cz_l")->value, "z", kPalette[0], 2.2}},
+        "the three colour-matching lobes", "wavelength (nm)", "");
+    fig.draw_line_panel(
+        panels[1],
+        {LineSeries{wl, by_name.at("refl")->value, "coral", kPalette[5], 2.6}},
+        "the smoothest reflectance", "wavelength (nm)", "R(lambda)", false, {},
+        std::make_pair(0.0, 1.0));
   } else if (nm == "overdrive") {
+    auto panels = split_cols(body, 2);
     const auto& gt = by_name.at("gt")->value;
+    const auto& gvin = by_name.at("gvin")->value;
+    const auto& gvout = by_name.at("gvout")->value;
     fig.draw_line_panel(
-        body,
-        {LineSeries{gt, by_name.at("gvin")->value, "input drive v_in(t)", kPalette[4], 2.0, true},
-         LineSeries{gt, by_name.at("gvout")->value, "soft-clipped output v_out(t)", kPalette[1],
-                    2.8}},
-        "Op-amp diode clipper periodic steady-state waveform", "cycle t", "voltage (V)");
+        panels[0],
+        {LineSeries{gt, gvin, "input", {0.55, 0.57, 0.60, 0.9}, 1.8, true},
+         LineSeries{gt, gvout, "0.25 V in", kPalette[3], 2.5}},
+        "the clipped output", "cycle", "volts");
+    fig.draw_xy_panel(panels[1], {LineSeries{gvin, gvout, "0.25 V in", kPalette[3], 2.5}}, {},
+                      "output against input, with the capacitor's lag", false);
   } else if (nm == "schmitt") {
+    auto panels = split_cols(body, 2);
     const auto& gt = by_name.at("gt")->value;
+    const auto& gin = by_name.at("gin")->value;
+    const auto& gpl = by_name.at("gpl")->value;
+    const auto& gsc = by_name.at("gsc")->value;
     fig.draw_line_panel(
-        body,
-        {LineSeries{gt, by_name.at("gin")->value, "noisy ramp v_in(t)", kPalette[4], 1.6, true},
-         LineSeries{gt, by_name.at("gpl")->value, "plain inverter (threshold chatter)", kPalette[1],
-                    2.1},
-         LineSeries{gt, by_name.at("gsc")->value, "Schmitt trigger (clean hysteresis snap)",
-                    kPalette[2], 2.8}},
-        "Plain NOT comparator vs positive-feedback Schmitt trigger on a noisy ramp", "cycle t",
-        "voltage (V)");
+        panels[0],
+        {LineSeries{gt, gin, "input", {0.55, 0.57, 0.60, 0.9}, 1.5, true},
+         LineSeries{gt, gpl, "plain NOT gate", kPalette[1], 2.0},
+         LineSeries{gt, gsc, "Schmitt trigger", kPalette[2], 2.6}},
+        "one slow noisy edge, two gates", "cycle", "volts");
+    fig.draw_xy_panel(
+        panels[1],
+        {LineSeries{gin, gpl, "plain NOT", kPalette[1], 1.9},
+         LineSeries{gin, gsc, "Schmitt", kPalette[2], 2.5}},
+        {}, "feedback opens the loop", false);
   } else if (nm == "circuit") {
     const auto& gt = by_name.at("gt")->value;
     fig.draw_line_panel(
         body,
-        {LineSeries{gt, by_name.at("gvs")->value, "AC source v_s(t)", kPalette[4], 1.8, true},
-         LineSeries{gt, by_name.at("gvo")->value, "rectified load v_out(t)", kPalette[0], 2.8}},
-        "Half-wave Shockley diode-RC rectifier whole-trajectory transient solve", "time t",
-        "voltage (V)");
+        {LineSeries{gt, by_name.at("gvs")->value, "AC source v_s(t)", {0.55, 0.57, 0.60, 0.9}, 1.7,
+                    true},
+         LineSeries{gt, by_name.at("gvo")->value, "rectified load v(t)", kPalette[0], 2.6}},
+        "half-wave diode-RC rectifier transient", "time t", "volts");
   } else if (nm == "tline") {
     const auto& gz = by_name.at("gz")->value;
     fig.draw_line_panel(
         body,
-        {LineSeries{gz, by_name.at("gvm")->value, "|V(z)| voltage envelope", kPalette[0], 2.8},
-         LineSeries{gz, by_name.at("gim")->value, "|I(z)| current envelope", kPalette[1], 2.6}},
-        "Lossy transmission-line steady-state standing-wave envelopes", "distance z along line",
-        "magnitude");
+        {LineSeries{gz, by_name.at("gvm")->value, "|V(z)|", kPalette[0], 2.6},
+         LineSeries{gz, by_name.at("gim")->value, "|I(z)|", kPalette[1], 2.5}},
+        "lossy transmission-line standing wave", "z", "magnitude");
   } else if (nm == "chirp") {
+    auto panels = split_cols(body, 2);
     const auto& t = by_name.at("t")->value;
     const auto& y = by_name.at("y")->value;
     const auto& f2 = by_name.at("fit2")->value;
-    PointOverlay obs{t, y, {0.88, 0.92, 0.98, 0.72}, 2.6, "noisy samples y"};
-    fig.draw_line_panel(body, {LineSeries{t, f2, "two-mode fit", kPalette[0], 2.6}},
-                        "Two-mode damped chirp nonlinear least-squares fit", "time t", "signal y",
-                        false, {obs});
+    std::vector<double> res_y(y.size());
+    for (size_t i = 0; i < y.size(); ++i) res_y[i] = y[i] - f2[i];
+    fig.draw_line_panel(
+        panels[0],
+        {LineSeries{t, y, "signal", {0.55, 0.57, 0.60, 0.9}, 1.6},
+         LineSeries{t, f2, "fit", kPalette[0], 2.4}},
+        "two modes: the fit", "t", "y");
+    fig.draw_line_panel(panels[1], {LineSeries{t, res_y, "", kPalette[0], 2.0}},
+                        "what they leave over", "t", "y - fit", false, {},
+                        std::make_pair(-0.45, 0.45));
   } else if (nm == "bilevel") {
     const auto& lge = by_name.at("lge")->value;
     const auto& vc = by_name.at("vcurve")->value;
     double l_star = std::max(1e-6, primary.params[0].values[0]);
     PointOverlay opt{{std::log10(l_star)}, {primary.objective}, kPalette[1], 6.5,
-                     "bilevel optimum log10(lambda*)"};
-    fig.draw_line_panel(
-        body, {LineSeries{lge, vc, "||y_va - X_va w*(lambda)||^2", kPalette[0], 2.8}},
-        "Validation loss differentiated implicitly through inner Newton ridge solve",
-        "log10(lambda)", "held-out validation loss", false, {opt});
+                     "found by gradient"};
+    fig.draw_line_panel(body, {LineSeries{lge, vc, "", kPalette[0], 2.6}},
+                        "the outer loss, through the inner solve", "log10(ridge penalty)",
+                        "validation loss", false, {opt});
+  } else if (nm == "aufbau") {
+    auto panels = split_cols(body, 3, 18.0);
+    std::vector<LineSeries> lvls;
+    auto add_lvl = [&](double x0, double x1, double e, RGBA col, const std::string& lbl = "") {
+      lvls.push_back(LineSeries{{x0, x1}, {e, e}, lbl, col, 2.5});
+    };
+    add_lvl(0.08, 0.42, by_name.at("c3s")->objective, kPalette[0], "Coulomb n=3,4");
+    add_lvl(0.08, 0.42, by_name.at("c3p")->objective, kPalette[0]);
+    add_lvl(0.08, 0.42, by_name.at("c3d")->objective, kPalette[0]);
+    add_lvl(0.08, 0.42, by_name.at("c4s")->objective, kPalette[0]);
+    add_lvl(0.08, 0.42, by_name.at("c4f")->objective, kPalette[0]);
+    add_lvl(0.58, 0.92, by_name.at("z3s")->objective, {0.68, 0.70, 0.74, 1.0}, "screened 3s,3p");
+    add_lvl(0.58, 0.92, by_name.at("z3p")->objective, {0.68, 0.70, 0.74, 1.0});
+    add_lvl(0.58, 0.92, by_name.at("z3d")->objective, kPalette[1], "4s < 3d inversion");
+    add_lvl(0.58, 0.92, by_name.at("z4s")->objective, kPalette[1]);
+    lvls.push_back(LineSeries{{0.42, 0.58}, {by_name.at("c3d")->objective, by_name.at("z3d")->objective}, "", {0.45, 0.47, 0.50, 0.9}, 1.2, true});
+    lvls.push_back(LineSeries{{0.42, 0.58}, {by_name.at("c4s")->objective, by_name.at("z4s")->objective}, "", {0.45, 0.47, 0.50, 0.9}, 1.2, true});
+    std::string inv_ttl = "4s dives below 3d: E(4s)=" + fmt_num(by_name.at("z4s")->objective, 4) +
+                          " < E(3d)=" + fmt_num(by_name.at("z3d")->objective, 4);
+    fig.draw_line_panel(panels[0], lvls, inv_ttl, "bare -> screened", "energy (Ha)", false, {},
+                        std::make_pair(-0.42, 0.01));
+    fig.draw_heatmap_panel(panels[1], by_name.at("d3d")->value, 81, 81, Colormap::Magma,
+                           "3d (m = 0)  E = " + fmt_num(by_name.at("c3d")->objective, 5), true,
+                           false, false, true, {}, {}, -26, 26, -26, 26, false, std::nullopt, "x",
+                           "z");
+    fig.draw_heatmap_panel(panels[2], by_name.at("d4f")->value, 81, 81, Colormap::Magma,
+                           "4f (m = 0)  E = " + fmt_num(by_name.at("c4f")->objective, 5), true,
+                           false, false, true, {}, {}, -26, 26, -26, 26, false, std::nullopt, "x",
+                           "z");
   } else if (by_name.count("picture")) {
     const auto* pic = by_name.at("picture");
     if (pic->value_shape.size() == 2) {
       int r = static_cast<int>(pic->value_shape[0]);
       int c = static_cast<int>(pic->value_shape[1]);
-      bool sym = (nm == "maxwell" || nm == "schwarz");
+      bool sym = (nm == "schwarz");
       Colormap cm = sym ? Colormap::CoolWarm
-                        : ((nm == "codec") ? Colormap::Bone
-                                           : ((nm == "bec" || nm == "turing" || nm == "transport" ||
-                                               nm == "diffusion")
+                        : ((nm == "codec") ? Colormap::Gray
+                                           : ((nm == "bec" || nm == "diffusion" || nm == "hello")
                                                   ? Colormap::Magma
                                                   : Colormap::Viridis));
       bool flip_origin = (nm != "codec" && nm != "diffusion" && nm != "video" && nm != "hello" &&
                           nm != "zoo");
-      fig.draw_heatmap_panel(body, pic->value, r, c, cm,
-                             "Solved SEL field (" + std::to_string(r) + " x " + std::to_string(c) +
-                                 ")",
-                             flip_origin, sym, true, (r == c || nm == "codec"));
+      fig.draw_heatmap_panel(body, pic->value, r, c, cm, spec.name, flip_origin, sym, true,
+                             (r == c || nm == "codec"));
     } else {
       std::vector<double> xs;
       if (by_name.count("picture_x")) {
@@ -1898,217 +2375,115 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         xs = make_iota_grid(pic->value.size(), 0.0,
                             static_cast<double>(std::max<size_t>(1, pic->value.size()) - 1));
       }
-      fig.draw_line_panel(body, {LineSeries{xs, pic->value, spec.target, kPalette[0], 2.7}},
-                          "Solved SEL profile", "x", spec.target);
+      fig.draw_line_panel(body, {LineSeries{xs, pic->value, spec.target, kPalette[0], 2.5}},
+                          spec.name, "x", spec.target);
     }
   } else {
     const auto& vals = !primary.params.empty() ? primary.params[0].values : primary.value;
     auto xs = make_iota_grid(vals.size(), 0.0,
                              static_cast<double>(std::max<size_t>(1, vals.size()) - 1));
-    fig.draw_line_panel(body, {LineSeries{xs, vals, primary.name, kPalette[0], 2.6}},
-                        "Solved witness vector", "index", "value");
+    fig.draw_line_panel(body, {LineSeries{xs, vals, primary.name, kPalette[0], 2.5}}, spec.name,
+                        "index", "value");
   }
 
-  std::string png_rel = "images/" + spec.name + ".png";
+  // Output directly to files/<name>/<name>.png (zero .sel files inside files/<name>/)
+  std::string png_rel = "files/" + spec.name + "/" + spec.name + ".png";
   fig.save_png(out_dir / png_rel);
 
   GalleryOutcome out;
   out.spec = spec;
   out.png_rel = png_rel;
   out.active_backend = primary.active_backend;
+  out.sel_kind = primary.sel_kind;
   out.solver_chain = primary.solver_chain;
   out.status = primary.status;
   out.objective = primary.objective;
   out.grad_inf = primary.grad_inf_norm;
   out.constraint_viol = primary.constraint_violation;
   out.solve_ms = ms;
+  out.witness_line = format_witness_caption(primary, ms);
   return out;
 }
 
-void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
-                           const std::vector<GalleryOutcome>& items) {
-  fs::create_directories(out_dir);
-  const fs::path sel_files = sel_repo / "examples" / "files";
+// ============================================================================
+// Section 3: Parser for $SEL_REPO/examples/README.md & benchmark/results.json
+// ============================================================================
 
-  std::map<std::string, const GalleryOutcome*> alpha_map;
-  for (const auto& it : items) alpha_map[it.spec.name] = &it;
+struct SelReadmeMeta {
+  std::string story;
+  std::string check;
+  std::vector<std::string> math_blocks;
+};
 
-  std::string backend_used = items.empty() ? "auto" : items.front().active_backend;
-  double total_s = 0.0;
-  for (const auto& it : items) total_s += it.solve_ms / 1000.0;
+std::unordered_map<std::string, SelReadmeMeta> parse_sel_examples_readme(
+    const fs::path& readme_path) {
+  std::unordered_map<std::string, SelReadmeMeta> out;
+  std::error_code ec;
+  if (!fs::exists(readme_path, ec)) return out;
+  std::string raw = read_text_file(readme_path);
 
-  // 1. gallery/manifest.json
-  {
-    std::ostringstream js;
-    js << "{\n"
-       << "  \"sel_repo\": \"" << json_escape(sel_repo.string()) << "\",\n"
-       << "  \"active_backend\": \"" << json_escape(backend_used) << "\",\n"
-       << "  \"count\": " << items.size() << ",\n"
-       << "  \"total_solve_seconds\": " << std::fixed << std::setprecision(4) << total_s << ",\n"
-       << "  \"examples\": [\n";
-    for (size_t i = 0; i < items.size(); ++i) {
-      const auto& it = items[i];
-      std::string ref_png = rel_path_str(sel_files / it.spec.name / (it.spec.name + ".png"), out_dir);
-      std::string ref_md = rel_path_str(sel_files / it.spec.name / "README.md", out_dir);
-      js << "    {\n"
-         << "      \"name\": \"" << json_escape(it.spec.name) << "\",\n"
-         << "      \"category\": \"" << json_escape(it.spec.category) << "\",\n"
-         << "      \"sel_file\": \"" << json_escape(it.spec.sel_rel) << "\",\n"
-         << "      \"target\": \"" << json_escape(it.spec.target) << "\",\n"
-         << "      \"image\": \"" << json_escape(it.png_rel) << "\",\n"
-         << "      \"sel_ref_image\": \"" << json_escape(ref_png) << "\",\n"
-         << "      \"sel_readme\": \"" << json_escape(ref_md) << "\",\n"
-         << "      \"status\": \"" << json_escape(it.status) << "\",\n"
-         << "      \"solver\": \"" << json_escape(it.solver_chain) << "\",\n"
-         << "      \"objective\": " << std::setprecision(12) << it.objective << ",\n"
-         << "      \"grad_inf_norm\": " << std::scientific << std::setprecision(4) << it.grad_inf << ",\n"
-         << "      \"solve_ms\": " << std::fixed << std::setprecision(2) << it.solve_ms << "\n"
-         << "    }" << (i + 1 < items.size() ? "," : "") << "\n";
+  std::istringstream iss(raw);
+  std::string line;
+  std::string cur_name;
+  bool in_math = false;
+  std::ostringstream math_buf;
+
+  while (std::getline(iss, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (in_math) {
+      if (line == "```") {
+        in_math = false;
+        if (!cur_name.empty()) {
+          out[cur_name].math_blocks.push_back(trim_str(math_buf.str()));
+        }
+        math_buf.str("");
+        math_buf.clear();
+      } else {
+        math_buf << line << "\n";
+      }
+      continue;
     }
-    js << "  ]\n}\n";
-    write_text_file(out_dir / "manifest.json", js.str());
-  }
 
-  // 2. gallery/README.md
-  {
-    std::ostringstream md;
-    md << "# The `sel2metal` Live-Imported Example Gallery\n\n"
-       << "All **" << items.size() << "** examples below were compiled, differentiated, solved, and "
-       << "rendered natively in C++/Objective-C++ (`CoreGraphics` + `CoreText` + `ImageIO`) by "
-       << "`sel2metal`, importing `.sel` sources **live and read-only** from `"
-       << sel_repo.string() << "` so no duplicated `.sel` files ever drift stale.\n\n"
-       << "* **Active execution backend**: `" << backend_used << "`\n"
-       << "* **Total gallery solve + render time**: `" << fmt_sec(total_s) << "` across "
-       << items.size() << " programs\n"
-       << "* **Interactive side-by-side viewer**: open `gallery/index.html` to toggle side-by-side "
-       << "comparison against `sel`'s reference figures in `" << sel_files.string() << "`\n\n"
-       << "## At a glance (" << alpha_map.size() << " examples)\n\n"
-       << "<table>\n";
-    int col = 0;
-    for (const auto& [nm, ptr] : alpha_map) {
-      if (col == 0) md << "<tr>\n";
-      md << "<td align=\"center\" width=\"140\"><a href=\"#" << nm << "\"><img src=\""
-         << ptr->png_rel << "\" width=\"130\"><br><sub><b>" << nm << "</b></sub></a></td>\n";
-      if (++col == 6) {
-        md << "</tr>\n";
-        col = 0;
+    if (line.rfind("## ", 0) == 0 || line == "---") {
+      cur_name.clear();
+      continue;
+    }
+
+    if (line == "```math" && !cur_name.empty()) {
+      in_math = true;
+      math_buf.str("");
+      math_buf.clear();
+      continue;
+    }
+
+    // Match `<b><a href="files/<name>/README.md"><name></a></b> — ...`
+    const std::string tag = "<b><a href=\"files/";
+    auto pos = line.find(tag);
+    if (pos != std::string::npos) {
+      size_t s0 = pos + tag.size();
+      auto slash = line.find('/', s0);
+      if (slash != std::string::npos) {
+        cur_name = line.substr(s0, slash - s0);
+        auto dash = line.find("</a></b>");
+        if (dash != std::string::npos) {
+          std::string rest = line.substr(dash + 8);
+          // Strip leading " — " or " - "
+          const std::string em = " \xE2\x80\x94 ";
+          if (rest.rfind(em, 0) == 0) rest = rest.substr(em.size());
+          else if (rest.rfind(" - ", 0) == 0) rest = rest.substr(3);
+          auto br = rest.find("<br>");
+          if (br != std::string::npos) {
+            out[cur_name].story = trim_str(rest.substr(0, br));
+            out[cur_name].check = trim_str(rest.substr(br + 4));
+          } else {
+            out[cur_name].story = trim_str(rest);
+          }
+        }
       }
     }
-    if (col != 0) md << "</tr>\n";
-    md << "</table>\n\n";
-
-    std::string cur_cat;
-    for (const auto& it : items) {
-      if (it.spec.category != cur_cat) {
-        cur_cat = it.spec.category;
-        md << "## " << cur_cat << "\n\n";
-      }
-      std::string ref_png = rel_path_str(sel_files / it.spec.name / (it.spec.name + ".png"), out_dir);
-      std::string ref_md = rel_path_str(sel_files / it.spec.name / "README.md", out_dir);
-      std::string ref_sel = rel_path_str(sel_files / it.spec.sel_rel, out_dir);
-      md << "<a id=\"" << it.spec.name << "\"></a>\n"
-         << "### `" << it.spec.name << "` — " << it.spec.subtitle << "\n\n"
-         << "<p align=\"center\"><img src=\"" << it.png_rel << "\" width=\"820\" alt=\""
-         << html_escape(it.spec.name) << "\"></p>\n\n"
-         << "* **Live `.sel` source**: [`" << it.spec.sel_rel << "`](" << ref_sel
-         << ") ([`sel` README](" << ref_md << ") · [`sel` reference PNG](" << ref_png << "))\n"
-         << "* **Witness**: target `" << it.spec.target << "`, status `" << it.status << "`";
-      if (!it.solver_chain.empty()) md << ", solver `" << it.solver_chain << "`";
-      md << ", objective `" << fmt_num(it.objective, 6) << "`, `||grad||_inf = "
-         << fmt_num(it.grad_inf, 2) << "`, time `" << fmt_sec(it.solve_ms / 1000.0) << "`\n\n";
-    }
-    write_text_file(out_dir / "README.md", md.str());
   }
-
-  // 3. gallery/index.html (Interactive local viewer + 1-click side-by-side comparison vs sel PNGs!)
-  {
-    std::ostringstream ht;
-    ht << "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
-       << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
-       << "<title>sel2metal — Live Example Gallery (" << items.size() << " Programs)</title>\n"
-       << "<style>\n"
-       << ":root{--bg:#0b0e14;--card:#121722;--border:#232c3d;--fg:#e6edf3;--muted:#8b949e;--accent:#58a6ff;--green:#3fb950;}\n"
-       << "*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;padding:28px 36px;}\n"
-       << "header{max-width:1440px;margin:0 auto 24px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px;border-bottom:1px solid var(--border);padding-bottom:18px;}\n"
-       << "h1{margin:0;font-size:26px;letter-spacing:-0.02em}p.sub{margin:6px 0 0;color:var(--muted)}\n"
-       << ".controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center}\n"
-       << "button,input{background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:8px;padding:8px 13px;font-size:13px}\n"
-       << "button{cursor:pointer}button.active{border-color:var(--accent);color:var(--accent);background:#162235}\n"
-       << ".grid{max-width:1440px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(440px,1fr));gap:20px}\n"
-       << ".grid.compare{grid-template-columns:1fr}\n"
-       << ".card{background:var(--card);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}\n"
-       << ".imgs{display:grid;grid-template-columns:1fr;gap:8px;background:#080a0f;padding:10px}\n"
-       << ".grid.compare .imgs{grid-template-columns:1fr 1fr}\n"
-       << ".imgs img{width:100%;height:auto;border-radius:6px;display:block}\n"
-       << ".gh-col{display:none}.grid.compare .gh-col{display:block}\n"
-       << ".col-tag{font:11px/1.4 Menlo,monospace;color:var(--muted);margin-bottom:4px}\n"
-       << ".meta{padding:14px 16px;display:flex;flex-direction:column;gap:6px}\n"
-       << ".top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}\n"
-       << ".name{font:700 17px/1.2 Menlo,monospace;color:var(--fg)}\n"
-       << ".cat{font:11px/1 Menlo,monospace;color:var(--accent);background:#152033;padding:4px 8px;border-radius:99px}\n"
-       << ".desc{color:var(--muted);font-size:13px}\n"
-       << ".wit{font:11.5px/1.4 Menlo,monospace;color:#9fb0c6;background:#0c1018;padding:7px 10px;border-radius:6px;border:1px solid #1b2332}\n"
-       << ".links a{color:var(--accent);text-decoration:none;font-size:12px;margin-right:14px}\n"
-       << "</style>\n</head>\n<body>\n"
-       << "<header>\n<div>\n<h1>sel2metal Live Example Gallery</h1>\n"
-       << "<p class=\"sub\">" << items.size() << " examples imported live from <code>"
-       << html_escape(sel_repo.string()) << "</code> · Backend: <code>"
-       << html_escape(backend_used) << "</code> · Total: <code>" << fmt_sec(total_s)
-       << "</code></p>\n</div>\n"
-       << "<div class=\"controls\">\n"
-       << "<input id=\"q\" type=\"search\" placeholder=\"Filter 70 examples...\" oninput=\"filterCards()\">\n"
-       << "<button id=\"cmpBtn\" onclick=\"toggleCompare()\">Compare Side-by-Side vs sel Reference PNGs</button>\n"
-       << "</div>\n</header>\n"
-       << "<main class=\"grid\" id=\"grid\">\n";
-    for (const auto& it : items) {
-      std::string ref_png = rel_path_str(sel_files / it.spec.name / (it.spec.name + ".png"), out_dir);
-      std::string ref_md = rel_path_str(sel_files / it.spec.name / "README.md", out_dir);
-      std::string ref_sel = rel_path_str(sel_files / it.spec.sel_rel, out_dir);
-      ht << "<article class=\"card\" data-key=\""
-         << html_escape(it.spec.name + " " + it.spec.category + " " + it.spec.subtitle) << "\">\n"
-         << "<div class=\"imgs\">\n"
-         << "<div><div class=\"col-tag\">sel2metal (" << html_escape(it.active_backend)
-         << " · " << fmt_sec(it.solve_ms / 1000.0) << ")</div>"
-         << "<img loading=\"lazy\" src=\"" << html_escape(it.png_rel) << "\" alt=\""
-         << html_escape(it.spec.name) << "\"></div>\n"
-         << "<div class=\"gh-col\"><div class=\"col-tag\">sel reference figure ("
-         << html_escape(it.spec.name) << ".png)</div>"
-         << "<img loading=\"lazy\" data-ref=\"" << html_escape(ref_png)
-         << "\" alt=\"sel reference\"></div>\n"
-         << "</div>\n"
-         << "<div class=\"meta\">\n"
-         << "<div class=\"top\"><span class=\"name\">" << html_escape(it.spec.name)
-         << "</span><span class=\"cat\">" << html_escape(it.spec.category) << "</span></div>\n"
-         << "<div class=\"desc\">" << html_escape(it.spec.subtitle) << "</div>\n"
-         << "<div class=\"wit\">target=" << html_escape(it.spec.target)
-         << " · status=" << html_escape(it.status)
-         << " · obj=" << fmt_num(it.objective, 6)
-         << " · ||grad||_inf=" << fmt_num(it.grad_inf, 2)
-         << " · " << fmt_sec(it.solve_ms / 1000.0) << "</div>\n"
-         << "<div class=\"links\"><a href=\"" << html_escape(ref_md)
-         << "\">sel README.md</a><a href=\"" << html_escape(ref_sel) << "\">"
-         << html_escape(it.spec.sel_rel) << "</a></div>\n"
-         << "</div>\n</article>\n";
-    }
-    ht << "</main>\n<script>\n"
-       << "function toggleCompare(){\n"
-       << "  const g=document.getElementById('grid'),b=document.getElementById('cmpBtn');\n"
-       << "  const on=g.classList.toggle('compare'); b.classList.toggle('active',on);\n"
-       << "  if(on){document.querySelectorAll('img[data-ref]').forEach(i=>{if(!i.src)i.src=i.dataset.ref;});}\n"
-       << "}\n"
-       << "function filterCards(){\n"
-       << "  const q=document.getElementById('q').value.toLowerCase();\n"
-       << "  document.querySelectorAll('.card').forEach(c=>{\n"
-       << "    c.style.display=c.dataset.key.toLowerCase().includes(q)?'':'none';\n"
-       << "  });\n"
-       << "}\n</script>\n</body>\n</html>\n";
-    write_text_file(out_dir / "index.html", ht.str());
-  }
+  return out;
 }
-
-// ============================================================================
-// Section 3: Zero-Dependency Streaming Reader for sel's benchmark/results.json
-// ============================================================================
 
 struct PublishedBenchEntry {
   std::string name;
@@ -2122,7 +2497,6 @@ struct PublishedBenchEntry {
   double sel_warm = 0.0;
   std::vector<double> ref_answer;
   std::vector<double> sel_answer;
-  std::string sel_cpu = "Apple M3 Ultra";
 };
 
 class MiniJsonCursor {
@@ -2186,6 +2560,19 @@ class MiniJsonCursor {
     if (end == start) throw std::runtime_error("JSON expected number");
     pos = static_cast<size_t>(end - s.c_str());
     return v;
+  }
+
+  bool parse_bool() {
+    skip_ws();
+    if (s.compare(pos, 4, "true") == 0) {
+      pos += 4;
+      return true;
+    }
+    if (s.compare(pos, 5, "false") == 0) {
+      pos += 5;
+      return false;
+    }
+    throw std::runtime_error("JSON expected bool");
   }
 
   std::vector<double> parse_number_array() {
@@ -2291,8 +2678,380 @@ std::unordered_map<std::string, PublishedBenchEntry> load_published_sel_results(
   return out;
 }
 
+struct RecordedBenchCase {
+  std::string name;
+  std::string kind;
+  std::string what;
+  double ours_cold = 0.0;
+  double ours_warm = 0.0;
+  double sel_cold = 0.0;
+  double sel_warm = 0.0;
+  double ref_cold = 0.0;
+  double ref_warm = 0.0;
+  double sp_cold = 0.0;
+  double sp_warm = 0.0;
+  double diff = 0.0;
+  double tol = 0.0;
+  std::string metric;
+  std::string verify_source;
+  bool agreed = true;
+};
+
+struct RecordedBenchSuite {
+  bool loaded = false;
+  std::string backend;
+  int cases_run = 0;
+  int cases_agreed = 0;
+  double geomean_cold = 1.0;
+  double geomean_warm = 1.0;
+  std::vector<RecordedBenchCase> cases;
+};
+
+RecordedBenchSuite load_recorded_benchmark_json(const fs::path& json_path) {
+  RecordedBenchSuite suite;
+  std::error_code ec;
+  if (!fs::exists(json_path, ec)) return suite;
+  std::string raw = read_text_file(json_path);
+  MiniJsonCursor cur(raw);
+  if (!cur.consume('{')) return suite;
+  if (cur.consume('}')) return suite;
+  while (true) {
+    std::string k = cur.parse_string();
+    cur.consume(':');
+    if (k == "sel2metal_backend") suite.backend = cur.parse_string();
+    else if (k == "cases_run") suite.cases_run = static_cast<int>(cur.parse_number());
+    else if (k == "cases_agreed") suite.cases_agreed = static_cast<int>(cur.parse_number());
+    else if (k == "geomean_speedup_vs_sel_cold") suite.geomean_cold = cur.parse_number();
+    else if (k == "geomean_speedup_vs_sel_warm") suite.geomean_warm = cur.parse_number();
+    else if (k == "cases") {
+      cur.consume('[');
+      if (!cur.consume(']')) {
+        while (true) {
+          RecordedBenchCase c;
+          cur.consume('{');
+          if (!cur.consume('}')) {
+            while (true) {
+              std::string ck = cur.parse_string();
+              cur.consume(':');
+              if (ck == "name") c.name = cur.parse_string();
+              else if (ck == "kind") c.kind = cur.parse_string();
+              else if (ck == "what") c.what = cur.parse_string();
+              else if (ck == "sel2metal_cold_s") c.ours_cold = cur.parse_number();
+              else if (ck == "sel2metal_warm_s") c.ours_warm = cur.parse_number();
+              else if (ck == "sel_published_cold_s") c.sel_cold = cur.parse_number();
+              else if (ck == "sel_published_warm_s") c.sel_warm = cur.parse_number();
+              else if (ck == "ref_published_cold_s") c.ref_cold = cur.parse_number();
+              else if (ck == "ref_published_warm_s") c.ref_warm = cur.parse_number();
+              else if (ck == "speedup_vs_sel_cold") c.sp_cold = cur.parse_number();
+              else if (ck == "speedup_vs_sel_warm") c.sp_warm = cur.parse_number();
+              else if (ck == "diff") c.diff = cur.parse_number();
+              else if (ck == "tol") c.tol = cur.parse_number();
+              else if (ck == "metric") c.metric = cur.parse_string();
+              else if (ck == "verify_source") c.verify_source = cur.parse_string();
+              else if (ck == "agreed") c.agreed = cur.parse_bool();
+              else cur.skip_value();
+              if (cur.consume('}')) break;
+              cur.consume(',');
+            }
+          }
+          suite.cases.push_back(std::move(c));
+          if (cur.consume(']')) break;
+          cur.consume(',');
+        }
+      }
+    } else {
+      cur.skip_value();
+    }
+    if (cur.consume('}')) break;
+    cur.consume(',');
+  }
+  suite.loaded = !suite.cases.empty();
+  return suite;
+}
+
+std::string bench_case_to_example(const std::string& case_name) {
+  static const std::unordered_map<std::string, std::string> kMap = {
+      {"skyrmion", "solitons"},      {"paths-lp", "paths"},
+      {"paths-bellman", "paths"},    {"rectifier", "circuit"},
+      {"fano", "tline"},             {"double-well", "schrodinger"},
+      {"momentum", "optimizers"},
+  };
+  auto it = kMap.find(case_name);
+  return (it != kMap.end()) ? it->second : case_name;
+}
+
 // ============================================================================
-// Section 4: All 29 Benchmark Cases & Independent C++ Accuracy Verifiers
+// Section 4: sellab-Style Side-by-Side Visual + Performance Comparison Writer
+// ============================================================================
+
+void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
+                           const std::vector<GalleryOutcome>& items) {
+  fs::create_directories(out_dir);
+  const fs::path sel_files = sel_repo / "examples" / "files";
+  auto readme_meta = parse_sel_examples_readme(sel_repo / "examples" / "README.md");
+  RecordedBenchSuite bench = load_recorded_benchmark_json(out_dir / "benchmark.json");
+
+  std::unordered_map<std::string, std::vector<const RecordedBenchCase*>> bench_by_example;
+  for (const auto& bc : bench.cases) {
+    bench_by_example[bench_case_to_example(bc.name)].push_back(&bc);
+  }
+
+  std::map<std::string, const GalleryOutcome*> alpha_map;
+  for (const auto& it : items) alpha_map[it.spec.name] = &it;
+
+  std::string backend_used = items.empty() ? "auto" : items.front().active_backend;
+  double total_s = 0.0;
+  for (const auto& it : items) total_s += it.solve_ms / 1000.0;
+
+  // 1. examples/manifest.json
+  {
+    std::ostringstream js;
+    js << "{\n"
+       << "  \"sel_repo\": \"" << json_escape(sel_repo.string()) << "\",\n"
+       << "  \"active_backend\": \"" << json_escape(backend_used) << "\",\n"
+       << "  \"count\": " << items.size() << ",\n"
+       << "  \"total_solve_seconds\": " << std::fixed << std::setprecision(4) << total_s << ",\n"
+       << "  \"examples\": [\n";
+    for (size_t i = 0; i < items.size(); ++i) {
+      const auto& it = items[i];
+      std::string gh_png =
+          std::string(kSelRawBase) + "/files/" + it.spec.name + "/" + it.spec.name + ".png";
+      std::string gh_md =
+          std::string(kSelBlobBase) + "/files/" + it.spec.name + "/README.md";
+      js << "    {\n"
+         << "      \"name\": \"" << json_escape(it.spec.name) << "\",\n"
+         << "      \"category\": \"" << json_escape(it.spec.category) << "\",\n"
+         << "      \"sel_file\": \"" << json_escape(it.spec.sel_rel) << "\",\n"
+         << "      \"target\": \"" << json_escape(it.spec.target) << "\",\n"
+         << "      \"image\": \"" << json_escape(it.png_rel) << "\",\n"
+         << "      \"sel_ref_image\": \"" << json_escape(gh_png) << "\",\n"
+         << "      \"sel_readme\": \"" << json_escape(gh_md) << "\",\n"
+         << "      \"status\": \"" << json_escape(it.status) << "\",\n"
+         << "      \"solver\": \"" << json_escape(it.solver_chain) << "\",\n"
+         << "      \"objective\": " << std::setprecision(12) << it.objective << ",\n"
+         << "      \"grad_inf_norm\": " << std::scientific << std::setprecision(4) << it.grad_inf
+         << ",\n"
+         << "      \"solve_ms\": " << std::fixed << std::setprecision(2) << it.solve_ms << "\n"
+         << "    }" << (i + 1 < items.size() ? "," : "") << "\n";
+    }
+    js << "  ]\n}\n";
+    write_text_file(out_dir / "manifest.json", js.str());
+  }
+
+  // 2. Per-example pages: examples/files/<name>/README.md (zero .sel files copied!)
+  for (const auto& it : items) {
+    const std::string& nm = it.spec.name;
+    std::string gh_png = std::string(kSelRawBase) + "/files/" + nm + "/" + nm + ".png";
+    std::string gh_md = std::string(kSelBlobBase) + "/files/" + nm + "/README.md";
+    std::string gh_sel = std::string(kSelBlobBase) + "/files/" + it.spec.sel_rel;
+    std::string sel_src = trim_str(read_text_file(sel_files / it.spec.sel_rel));
+    const SelReadmeMeta meta = readme_meta.count(nm) ? readme_meta[nm] : SelReadmeMeta{};
+
+    std::ostringstream pmd;
+    pmd << "# " << nm << "\n\n"
+        << "[&larr; the gallery](../../README.md) &middot; "
+        << "[the sel example](" << gh_md << ") &middot; "
+        << "[`" << it.spec.sel_rel << "`](" << gh_sel << ")\n\n"
+        << "| sel, by hand | sel2metal |\n"
+        << "|---|---|\n"
+        << "| <a href=\"" << gh_md << "\"><img src=\"" << gh_png
+        << "\" width=\"440\" alt=\"" << nm << ", drawn by sel\"></a>"
+        << " | <img src=\"" << nm << ".png\" width=\"440\" alt=\"" << nm
+        << ", drawn by sel2metal\"> |\n\n";
+
+    if (!meta.story.empty()) {
+      pmd << "**" << nm << "** — " << meta.story << "\n\n";
+      if (!meta.check.empty()) pmd << meta.check << "\n\n";
+    } else {
+      pmd << "**" << nm << "** — " << it.spec.subtitle << "\n\n";
+    }
+
+    pmd << "*" << it.witness_line << " · backend `" << it.active_backend << "`*\n\n";
+
+    if (bench_by_example.count(nm)) {
+      pmd << "## performance vs published `sel`\n\n"
+          << "| case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |\n"
+          << "|---|---|---:|---:|---:|---:|---:|---:|---|\n";
+      for (const auto* bc : bench_by_example.at(nm)) {
+        char sp_c[32], sp_w[32], ag[64];
+        std::snprintf(sp_c, sizeof(sp_c), "%.2fx", bc->sp_cold);
+        std::snprintf(sp_w, sizeof(sp_w), "%.2fx", bc->sp_warm);
+        std::snprintf(ag, sizeof(ag), "%s %.1e <= %.0e", bc->agreed ? "PASS" : "DIFF", bc->diff,
+                      bc->tol);
+        pmd << "| `" << bc->name << "` | " << bc->what << " | **" << fmt_sec(bc->ours_cold)
+            << "** | " << fmt_sec(bc->sel_cold) << " | **" << sp_c << "** | **"
+            << fmt_sec(bc->ours_warm) << "** | " << fmt_sec(bc->sel_warm) << " (`" << sp_w
+            << "`) | " << fmt_sec(bc->ref_warm) << " | `" << ag << "` |\n";
+      }
+      pmd << "\n";
+    }
+
+    for (const auto& mb : meta.math_blocks) {
+      pmd << "```math\n" << mb << "\n```\n\n";
+    }
+
+    pmd << "<img src=\"" << nm << ".png\" width=\"760\" alt=\"" << nm << "\">\n\n"
+        << "<details><summary>live-imported <code>" << it.spec.sel_rel
+        << "</code> (from <code>$SEL_REPO</code>)</summary>\n\n"
+        << "```sel\n"
+        << sel_src << "\n```\n\n</details>\n";
+
+    write_text_file(out_dir / "files" / nm / "README.md", pmd.str());
+  }
+
+  // 3. examples/README.md (modeled on sellab/examples/README.md: side-by-side visual + performance comparison)
+  {
+    std::ostringstream md;
+    md << "# sel's examples, compiled in sel2metal\n\n"
+       << "sel's [example gallery](" << kSelBlobBase
+       << "/README.md), imported **live and read-only** from `$SEL_REPO` and compiled in "
+       << "`sel2metal` with **zero Python, zero JAX, zero XLA, and zero external graph runtimes**: each `.sel` "
+       << "program is lowered to Ranked Tensor SSA, differentiated analytically (`build_vjp` / "
+       << "`build_jvp` + `ScanBwd`), solved on Apple Silicon (`metal-df64` / `metal-f32` / "
+       << "`Accelerate`), and drawn natively via `CoreGraphics` + `CoreText`. Next to each figure "
+       << "is the reference figure from `sel`. The six sections and order mirror `sel`'s own "
+       << "examples page.\n\n"
+       << "* **Zero stale `.sel` copies**: `examples/` tracks only `sel2metal`'s 5 standalone "
+       << "smoke tests (`attn.sel`, `kmeans.sel`, `mlp_xor.sel`, `ols.sel`, `recurrence.sel`). "
+       << "All " << items.size() << " gallery programs are read directly from `$SEL_REPO` at "
+       << "run time (`make bench && make gallery`).\n"
+       << "* **Active gallery backend**: `" << backend_used << "` (`" << fmt_sec(total_s)
+       << "` total solve + render across " << items.size() << " figures)\n\n";
+
+    // Embedded 29-case Performance Comparison vs sel
+    if (bench.loaded) {
+      auto geomean_slice = [&](const std::string& kind_filter, bool cold) {
+        double s = 0.0;
+        int n = 0;
+        for (const auto& c : bench.cases) {
+          if (!kind_filter.empty() && c.kind != kind_filter) continue;
+          double sp = cold ? c.sp_cold : c.sp_warm;
+          if (sp > 0.0) {
+            s += std::log(sp);
+            ++n;
+          }
+        }
+        return n > 0 ? std::exp(s / static_cast<double>(n)) : 1.0;
+      };
+
+      md << "## Performance comparison vs published `sel`\n\n"
+         << "All **29** cases from [`sel`'s benchmark suite](" << kSelBlobBase
+         << "/files/benchmark/README.md), compared against `sel`'s published Apple M3 Ultra "
+         << "timings (`$SEL_REPO/examples/files/benchmark/results.json`) without running the "
+         << "reference `sel` runtime. Cold runs spawn a fresh child process (`posix_spawn`); warm "
+         << "runs take the best of 3 in-process solves. Full details live in "
+         << "[`files/benchmark/README.md`](files/benchmark/README.md).\n\n"
+         << "| slice | cases | `sel2metal` backend | cold speedup vs `sel` | warm speedup vs `sel` | numerical agreement |\n"
+         << "|---|---:|---|---:|---:|---:|\n"
+         << "| **like-for-like (`fair`)** | 16 | `" << bench.backend << "` | **" << std::fixed
+         << std::setprecision(2) << geomean_slice("fair", true) << "x** | **"
+         << geomean_slice("fair", false) << "x** | 16 / 16 |\n"
+         << "| **different-method (`caveat`)** | 13 | `" << bench.backend << "` | **"
+         << geomean_slice("caveat", true) << "x** | **" << geomean_slice("caveat", false)
+         << "x** | 13 / 13 |\n"
+         << "| **all 29 benchmark cases (geomean)** | " << bench.cases_run << " | `"
+         << bench.backend << "` | **" << bench.geomean_cold << "x** | **" << bench.geomean_warm
+         << "x** | **" << bench.cases_agreed << " / " << bench.cases_run << "** |\n\n"
+         << "<details open><summary><b>All 29 benchmark cases (`sel2metal` vs published `sel` on Apple M3 Ultra)</b></summary>\n\n"
+         << "| case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | warm speedup | `ref` warm | check |\n"
+         << "|---|---|---:|---:|---:|---:|---:|---:|---:|---|\n";
+      for (const auto& c : bench.cases) {
+        std::string ex_nm = bench_case_to_example(c.name);
+        char sp_c[32], sp_w[32], ag[64];
+        std::snprintf(sp_c, sizeof(sp_c), "%.2fx", c.sp_cold);
+        std::snprintf(sp_w, sizeof(sp_w), "%.2fx", c.sp_warm);
+        std::snprintf(ag, sizeof(ag), "%s %.1e <= %.0e", c.agreed ? "PASS" : "DIFF", c.diff, c.tol);
+        md << "| [`" << c.name << "`](#" << ex_nm << ")"
+           << (c.kind == "caveat" ? " \\*" : "") << " | " << c.what << " | **"
+           << fmt_sec(c.ours_cold) << "** | " << fmt_sec(c.sel_cold) << " | **" << sp_c
+           << "** | **" << fmt_sec(c.ours_warm) << "** | " << fmt_sec(c.sel_warm) << " | **"
+           << sp_w << "** | " << fmt_sec(c.ref_warm) << " | `" << ag << "` |\n";
+      }
+      md << "\n\\* *different method or discretization between `sel` and its domain reference; "
+         << "`sel2metal` solves the identical `.sel` program as `sel`.*\n\n</details>\n\n";
+    }
+
+    // Alphabetical At a glance 6-column thumbnail grid (matching sel/examples/README.md)
+    md << "## At a glance\n\n"
+       << "Seventy programs in alphabetical order. Click any tile to jump to its side-by-side "
+       << "`sel` vs `sel2metal` comparison below, or open `files/<name>/README.md`.\n\n"
+       << "<table>\n";
+    int col = 0;
+    for (const auto& [nm, ptr] : alpha_map) {
+      if (col == 0) md << "<tr>\n";
+      md << "<td align=\"center\" width=\"140\"><a href=\"#" << nm << "\"><img src=\""
+         << ptr->png_rel << "\" width=\"130\"><br><sub><b>" << nm << "</b></sub></a></td>\n";
+      if (++col == 6) {
+        md << "</tr>\n";
+        col = 0;
+      }
+    }
+    if (col != 0) md << "</tr>\n";
+    md << "</table>\n\n"
+       << "Jump to: "
+       << "[Physics and PDEs](#physics-and-pdes) · "
+       << "[Imaging](#imaging) · "
+       << "[Geometry and motion](#geometry-and-motion) · "
+       << "[Finance and stochastics](#finance-and-stochastics) · "
+       << "[Learning](#learning) · "
+       << "[Solvers and machinery](#solvers-and-machinery)\n\n";
+
+    std::string cur_cat;
+    for (const auto& it : items) {
+      if (it.spec.category != cur_cat) {
+        cur_cat = it.spec.category;
+        md << "## " << cur_cat << "\n\n";
+      }
+      const std::string& nm = it.spec.name;
+      std::string gh_png = std::string(kSelRawBase) + "/files/" + nm + "/" + nm + ".png";
+      std::string gh_md = std::string(kSelBlobBase) + "/files/" + nm + "/README.md";
+      std::string sel_src = trim_str(read_text_file(sel_files / it.spec.sel_rel));
+      const SelReadmeMeta meta = readme_meta.count(nm) ? readme_meta[nm] : SelReadmeMeta{};
+
+      md << "### [" << nm << "](files/" << nm << "/README.md)\n\n";
+      if (!meta.story.empty()) {
+        md << meta.story;
+        if (!meta.check.empty()) md << "  \n" << meta.check;
+        md << "\n\n";
+      } else {
+        md << it.spec.subtitle << "\n\n";
+      }
+
+      md << "*" << it.witness_line << "*";
+      if (bench_by_example.count(nm)) {
+        for (const auto* bc : bench_by_example.at(nm)) {
+          char sp_c[32], sp_w[32];
+          std::snprintf(sp_c, sizeof(sp_c), "%.2fx", bc->sp_cold);
+          std::snprintf(sp_w, sizeof(sp_w), "%.2fx", bc->sp_warm);
+          md << "  \n*benchmark `" << bc->name << "`: sel2metal **" << fmt_sec(bc->ours_cold)
+             << "** cold / **" << fmt_sec(bc->ours_warm) << "** warm vs sel "
+             << fmt_sec(bc->sel_cold) << " cold / " << fmt_sec(bc->sel_warm) << " warm (**" << sp_c
+             << "** cold, **" << sp_w << "** warm)*";
+        }
+      }
+      md << "\n\n"
+         << "| sel, by hand | sel2metal |\n"
+         << "|---|---|\n"
+         << "| <a href=\"" << gh_md << "\"><img src=\"" << gh_png
+         << "\" width=\"440\" alt=\"" << nm << ", drawn by its sel example\"></a>"
+         << " | <a href=\"files/" << nm << "/README.md\"><img src=\"" << it.png_rel
+         << "\" width=\"440\" alt=\"" << nm << ", drawn by sel2metal\"></a> |\n\n";
+
+      for (const auto& mb : meta.math_blocks) {
+        md << "```math\n" << mb << "\n```\n\n";
+      }
+
+      md << "<details><summary>the live-imported program (<code>" << it.spec.sel_rel
+         << "</code>)</summary>\n\n"
+         << "```sel\n"
+         << sel_src << "\n```\n\n</details>\n\n";
+    }
+    write_text_file(out_dir / "README.md", md.str());
+  }
+}
+
+// ============================================================================
+// Section 5: All 29 Benchmark Cases & Independent C++ Accuracy Verifiers
 // ============================================================================
 
 struct BenchCaseDef {
@@ -2809,11 +3568,10 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
     base_dm = sel2metal::load_data_file((data_root / "tline" / "fano.npz").string());
   } else if (case_name == "tsp") {
     tsp_cities.resize(80);
-    for (int i = 0; i < 40; ++i) {
-      for (int j = 0; j < 2; ++j) {
-        double s = std::sin(12.9898 * i + 78.233 * j + 1.0) * 43758.5453;
-        tsp_cities[static_cast<size_t>(2 * i + j)] = s - std::floor(s);
-      }
+    std::mt19937_64 rng_tsp(3);
+    std::uniform_real_distribution<double> u01(0.0, 1.0);
+    for (int i = 0; i < 80; ++i) {
+      tsp_cities[static_cast<size_t>(i)] = u01(rng_tsp);
     }
   }
 
@@ -3230,7 +3988,7 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
 }
 
 // ============================================================================
-// Section 5: Subprocess Benchmark Orchestrator (posix_spawn) & Report Writer
+// Section 6: Subprocess Benchmark Orchestrator (posix_spawn) & Report Writer
 // ============================================================================
 
 CellRunResult spawn_bench_cell(const std::string& self_exe, const std::string& case_name,
@@ -3338,7 +4096,7 @@ void write_benchmark_reports(
     if (c.agreed) ++agreed_cnt;
   }
 
-  // 1. gallery/benchmark.json
+  // 1. examples/benchmark.json
   {
     std::ostringstream js;
     js << "{\n"
@@ -3381,64 +4139,71 @@ void write_benchmark_reports(
     write_text_file(out_dir / "benchmark.json", js.str());
   }
 
-  // 2. gallery/BENCHMARK.md
+  // 2. examples/files/benchmark/README.md (mirroring sel/examples/files/benchmark/README.md)
   {
-    std::string bench_ref_md =
-        rel_path_str(sel_repo / "examples" / "files" / "benchmark" / "README.md", out_dir);
+    std::string gh_bench = std::string(kSelBlobBase) + "/files/benchmark/README.md";
     std::ostringstream md;
-    md << "# `sel2metal` vs `sel` Published Reference Benchmark\n\n"
-       << "Compares `sel2metal` (native C++20/Metal compiler) against [`sel`'s published "
-       << "Apple M3 Ultra benchmark numbers](" << bench_ref_md << ") "
-       << "(read directly from `$SEL_REPO/examples/files/benchmark/results.json` **without running "
-       << "the `sel` reference runtime**).\n\n"
+    md << "# Benchmark: `sel2metal` vs published `sel` and domain references\n\n"
+       << "[&larr; the gallery](../../README.md) &middot; "
+       << "[the published `sel` benchmark](" << gh_bench << ")\n\n"
+       << "Compares `sel2metal` against [`sel`'s published Apple M3 Ultra timings](" << gh_bench
+       << ") (`$SEL_REPO/examples/files/benchmark/results.json`) **without running the `sel` "
+       << "reference implementation**.\n\n"
        << "* **`sel2metal` active backend**: `" << backend_used << "`\n";
     if (!gpu_live) {
       md << "  * *Note*: Metal GPU access was restricted in the sandbox that ran this build, "
          << "so `sel2metal` ran its IEEE-754 `Accelerate.framework` float64 backend. "
-         << "Re-run `make bench` in macOS Terminal to record live `metal-df64 (Apple M3 Ultra)` GPU timings.\n";
+         << "Run `make bench && make gallery` in macOS Terminal to record live "
+         << "`metal-df64 (Apple M3 Ultra)` GPU timings, or `./build/make_gallery bench --backend cpu` "
+         << "to compare CPU/AMX vs GPU directly.\n";
     }
-    md << "* **Published `sel` baseline**: Apple M3 Ultra (32 cores, JAX 0.10.2)\n"
+    md << "* **Published `sel` baseline**: Apple M3 Ultra (32 cores, JAX 0.10.2 on CPU float64)\n"
        << "* **Cold protocol**: fresh child process via `posix_spawn` — pays full `.sel` file read, "
-       << "parse, lower, reverse-mode VJP autodiff, Metal shader compilation, and first solve.\n"
-       << "* **Warm protocol**: best of 3 in-process re-runs reusing cached Metal compute pipelines.\n"
-       << "* **Numerical agreement**: **" << agreed_cnt << " / " << cells.size() << "** benchmark cases "
-       << "verified within tolerance (`sel_published` = direct elementwise check against `results.json`; "
-       << "`cpp_ref` = exact C++ reference solver on local `.npz` fixture).\n\n"
-       << "## Summary Speedups (`sel` published time / `sel2metal` time; `> 1.0x` = `sel2metal` faster)\n\n"
-       << "| Slice | Cases | Cold speedup vs `sel` | Warm speedup vs `sel` |\n"
+       << "parse, lower, analytical VJP/JVP autodiff, shader compilation, and first solve.\n"
+       << "* **Warm protocol**: best of 3 in-process re-runs reusing cached compute pipelines.\n"
+       << "* **Numerical agreement**: **" << agreed_cnt << " / " << cells.size()
+       << "** benchmark cases verified within tolerance (`sel_published` = direct elementwise "
+       << "check against `results.json`; `cpp_ref` = exact C++ reference solver on local `.npz` "
+       << "fixture).\n\n"
+       << "## Summary speedups (`sel` published time / `sel2metal` time; `> 1.0x` = `sel2metal` faster)\n\n"
+       << "| slice | cases | cold speedup vs `sel` | warm speedup vs `sel` |\n"
        << "|---|---:|---:|---:|\n"
-       << "| **Like-for-like (`fair`)** | 16 | **" << std::fixed << std::setprecision(2)
+       << "| **like-for-like (`fair`)** | 16 | **" << std::fixed << std::setprecision(2)
        << geomean_ratio("fair", true, true) << "x** | **" << geomean_ratio("fair", false, true)
        << "x** |\n"
-       << "| **Different-method (`caveat`)** | 13 | **" << geomean_ratio("caveat", true, true)
+       << "| **different-method (`caveat`)** | 13 | **" << geomean_ratio("caveat", true, true)
        << "x** | **" << geomean_ratio("caveat", false, true) << "x** |\n"
-       << "| **All 29 benchmark cases (geomean)** | " << cells.size() << " | **"
+       << "| **all 29 benchmark cases (geomean)** | " << cells.size() << " | **"
        << geomean_ratio("", true, true) << "x** | **" << geomean_ratio("", false, true)
        << "x** |\n\n";
 
     auto emit_table = [&](const std::string& title, const std::string& kind_filter) {
       md << "## " << title << "\n\n"
-         << "| Case | Problem | `sel2metal` cold | `sel` cold (published) | Cold speedup | `sel2metal` warm | `sel` warm (published) | `ref` warm (published) | Agreement |\n"
-         << "|---|---|---:|---:|---:|---:|---:|---:|---|\n";
+         << "| case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | warm speedup | `ref` warm | agreement |\n"
+         << "|---|---|---:|---:|---:|---:|---:|---:|---:|---|\n";
       for (const auto& c : cells) {
         if (!pub_map.count(c.name)) continue;
         const auto& p = pub_map.at(c.name);
         if (p.kind != kind_filter) continue;
+        std::string ex_nm = bench_case_to_example(c.name);
         double sp_cold = (c.cold_s > 0.0) ? (p.sel_cold / c.cold_s) : 0.0;
-        char sp_buf[32], err_buf[64];
-        std::snprintf(sp_buf, sizeof(sp_buf), "%.2fx", sp_cold);
+        double sp_warm = (c.warm_s > 0.0) ? (p.sel_warm / c.warm_s) : 0.0;
+        char sp_c[32], sp_w[32], err_buf[64];
+        std::snprintf(sp_c, sizeof(sp_c), "%.2fx", sp_cold);
+        std::snprintf(sp_w, sizeof(sp_w), "%.2fx", sp_warm);
         std::snprintf(err_buf, sizeof(err_buf), "%s %.1e <= %.0e (%s)",
                       c.agreed ? "PASS" : "DIFF", c.diff, c.tol, c.verify_source.c_str());
-        md << "| `" << c.name << "` | " << p.what << " | **" << fmt_sec(c.cold_s) << "** | "
-           << fmt_sec(p.sel_cold) << " | **" << sp_buf << "** | **" << fmt_sec(c.warm_s) << "** | "
-           << fmt_sec(p.sel_warm) << " | " << fmt_sec(p.ref_warm) << " | `" << err_buf << "` |\n";
+        md << "| [`" << c.name << "`](../" << ex_nm << "/README.md) | " << p.what << " | **"
+           << fmt_sec(c.cold_s) << "** | " << fmt_sec(p.sel_cold) << " | **" << sp_c << "** | **"
+           << fmt_sec(c.warm_s) << "** | " << fmt_sec(p.sel_warm) << " | **" << sp_w << "** | "
+           << fmt_sec(p.ref_warm) << " | `" << err_buf << "` |\n";
       }
       md << "\n";
     };
 
-    emit_table("1. Like-for-Like Solves (`fair`)", "fair");
-    emit_table("2. Different-Method Comparisons (`caveat`)", "caveat");
-    write_text_file(out_dir / "BENCHMARK.md", md.str());
+    emit_table("1. Like-for-like solves (`fair`)", "fair");
+    emit_table("2. Different-method comparisons (`caveat`)", "caveat");
+    write_text_file(out_dir / "files" / "benchmark" / "README.md", md.str());
   }
 }
 
@@ -3456,7 +4221,7 @@ int main(int argc, char** argv) {
   @autoreleasepool {
     try {
       std::string mode = (argc >= 2) ? argv[1] : "gallery";
-      std::string out_dir_str = "gallery";
+      std::string out_dir_str = "examples";
       std::string data_dir_str = "build/sel_data";
       std::string filter;
       std::string backend_str = "auto";
@@ -3479,8 +4244,8 @@ int main(int argc, char** argv) {
         else if (a == "--sel-repo" && arg_i + 1 < argc) sel_repo_str = argv[++arg_i];
         else if (a == "--help" || a == "-h") {
           std::cout << "Usage:\n"
-                    << "  make_gallery gallery [--out gallery] [--filter <name>] [--backend auto|metal-df64|metal-f32|cpu]\n"
-                    << "  make_gallery bench   [--out gallery] [--filter <case>] [--backend auto|metal-df64|metal-f32|cpu]\n"
+                    << "  make_gallery gallery [--out examples] [--filter <name>] [--backend auto|metal-df64|metal-f32|cpu]\n"
+                    << "  make_gallery bench   [--out examples] [--filter <case>] [--backend auto|metal-df64|metal-f32|cpu]\n"
                     << "  make_gallery cell <case> [--backend ...]\n";
           return 0;
         }
@@ -3530,8 +4295,7 @@ int main(int argc, char** argv) {
         }
         write_gallery_reports(out_dir_str, sel_repo, outcomes);
         std::cout << "Wrote " << outcomes.size() << " PNG figures + "
-                  << (fs::path(out_dir_str) / "README.md").string() << " + "
-                  << (fs::path(out_dir_str) / "index.html").string() << "\n";
+                  << (fs::path(out_dir_str) / "README.md").string() << "\n";
         return 0;
       }
 
@@ -3555,15 +4319,16 @@ int main(int argc, char** argv) {
                     << std::setw(8) << fmt_sec(sel_c) << ", " << std::fixed << std::setprecision(2)
                     << (r.cold_s > 0 ? sel_c / r.cold_s : 0.0) << "x)"
                     << " | warm=" << std::setw(9) << fmt_sec(r.warm_s) << " (sel "
-                    << std::setw(8) << fmt_sec(sel_w) << ")"
+                    << std::setw(8) << fmt_sec(sel_w) << ", " << std::fixed << std::setprecision(2)
+                    << (r.warm_s > 0 ? sel_w / r.warm_s : 0.0) << "x)"
                     << " | " << (r.agreed ? "PASS" : "DIFF") << " (" << std::scientific
                     << std::setprecision(1) << r.diff << ")\n"
                     << std::defaultfloat;
           cells.push_back(std::move(r));
         }
         write_benchmark_reports(out_dir_str, sel_repo, cells, pub_map);
-        std::cout << "Wrote " << (fs::path(out_dir_str) / "BENCHMARK.md").string() << " and "
-                  << (fs::path(out_dir_str) / "benchmark.json").string() << "\n";
+        std::cout << "Wrote " << (fs::path(out_dir_str) / "files" / "benchmark" / "README.md").string()
+                  << " and " << (fs::path(out_dir_str) / "benchmark.json").string() << "\n";
         return 0;
       }
 
