@@ -25,16 +25,16 @@
 | what the solver said | `stationary`, max gradient 5.3e-15, constraint violation 2.2e-16 |
 | time | 11.7 ms to solve and draw |
 
-<details><summary>Against sel, case <code>bell</code>: sel's time over sel2metal's is 261.1x cold and 465.6x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>bell</code>: sel's time over sel2metal's is 212.9x cold and 460.9x warm; the answers agree</summary>
 
 **Against sel: `bell`** (three lowest modes of a beaded string)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **29.2 ms** | 7.63 s | 0.22 s |
-| warm | **9.6 ms** (best of 3) | 4.48 s | 4.1 ms |
-| sel's time over sel2metal's | cold 261.1x, warm 465.6x | | |
+| cold | **35.8 ms** | 7.63 s | 0.22 s |
+| warm | **9.7 ms** (best of 3) | 4.48 s | 4.1 ms |
+| sel's time over sel2metal's | cold 212.9x, warm 460.9x | | |
 
 - **Agreement:** `PASS: largest difference 6.3e-10, tolerance 1e-03`, against sel's published answer for the same inputs.
 - **What the solver said:** m1: stationary, 4 iterations, max gradient 2.0e-15, constraint violation 4.4e-16; m2: stationary, 4 iterations, max gradient 3.5e-15, constraint violation 3.5e-18; m3: stationary, 5 iterations, max gradient 5.3e-15, constraint violation 2.2e-16.
@@ -46,7 +46,7 @@
 
 </details>
 
-*sel2metal `e63d6a2`, sel `7861e3e`, benchmark run 2026-12-21T17:35Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `3004b4a`, sel `7861e3e`, benchmark run 2026-12-21T17:51Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

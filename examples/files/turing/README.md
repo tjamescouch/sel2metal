@@ -25,16 +25,16 @@
 | what the solver said | `evaluated` |
 | time | 11.5 s to solve and draw |
 
-<details><summary>Against sel, case <code>turing</code>: sel's time over sel2metal's is 6.8x cold and 4.6x warm; the answers agree; own inputs, not sel's</summary>
+<details><summary>Against sel, case <code>turing</code>: sel's time over sel2metal's is 7.2x cold and 4.7x warm; the answers agree; own inputs, not sel's</summary>
 
 **Against sel: `turing`** (Gray-Scott reaction-diffusion, 128x128, 400 explicit steps)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **0.37 s** | 2.54 s | 0.28 s |
-| warm | **0.33 s** (best of 3) | 1.53 s | 52.7 ms |
-| sel's time over sel2metal's | cold 6.8x, warm 4.6x | | |
+| cold | **0.35 s** | 2.54 s | 0.28 s |
+| warm | **0.32 s** (best of 3) | 1.53 s | 52.7 ms |
+| sel's time over sel2metal's | cold 7.2x, warm 4.7x | | |
 
 - **Agreement:** `PASS: largest difference 2.4e-15, tolerance 1e-11`, against a C++ reference in `tools/make_gallery.mm`, on sel2metal's own inputs.
 - **What the solver said:** evaluated, nothing solved.
@@ -47,7 +47,7 @@
 
 </details>
 
-*sel2metal `e63d6a2`, sel `7861e3e`, benchmark run 2026-12-21T17:35Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `3004b4a`, sel `7861e3e`, benchmark run 2026-12-21T17:51Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
