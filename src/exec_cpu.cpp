@@ -1,6 +1,12 @@
 #include "exec_cpu.hpp"
 #include <Accelerate/Accelerate.h>
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <string>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -29,6 +35,168 @@ void split_axis_dims(const Shape& s, int axis, int64_t& outer, int64_t& dim, int
 
 std::vector<std::vector<double>> eval_graph_internal(
     const IRGraph& g, const std::unordered_map<ValueId, const std::vector<double>*>& bindings);
+
+// Broadcast x (shape sx, same rank as so, each dimension equal or 1) into out.
+// The trailing dimensions that are not stretched are one contiguous run, so
+// they are copied whole; a run of trailing stretched dimensions is a fill.
+// What is left is walked one index at a time, with no division per element.
+void broadcast_copy(const double* x, const Shape& sx, double* out, const Shape& so) {
+  const size_t rank = so.size();
+  size_t tail = rank;                       // dimensions [tail, rank) match
+  while (tail > 0 && sx[tail - 1] == so[tail - 1]) --tail;
+  int64_t run = 1;
+  for (size_t d = tail; d < rank; ++d) run *= so[d];
+  size_t mid = tail;                        // dimensions [mid, tail) are stretched from 1
+  while (mid > 0 && sx[mid - 1] == 1) --mid;
+  int64_t reps = 1;
+  for (size_t d = mid; d < tail; ++d) reps *= so[d];
+  // one block: `run` values of x, repeated `reps` times
+  auto in_strides = compute_strides(sx);
+  std::vector<int64_t> idx(mid, 0);
+  int64_t in_off = 0;
+  double* dst = out;
+  for (;;) {
+    const double* src = x + in_off;
+    if (run == 1) {
+      std::fill(dst, dst + reps, src[0]);
+      dst += reps;
+    } else {
+      for (int64_t r = 0; r < reps; ++r) {
+        std::memcpy(dst, src, static_cast<size_t>(run) * sizeof(double));
+        dst += run;
+      }
+    }
+    // next index of the leading dimensions
+    size_t d = mid;
+    while (d > 0) {
+      --d;
+      if (++idx[d] < so[d]) {
+        if (sx[d] > 1) in_off += in_strides[d];
+        break;
+      }
+      if (sx[d] > 1) in_off -= in_strides[d] * (so[d] - 1);
+      idx[d] = 0;
+      if (d == 0) return;
+    }
+    if (mid == 0) return;
+  }
+}
+
+// out[i0, i1, ...] = x[at perm]: out's dimension d is x's dimension perm[d].
+// Trailing dimensions the permutation leaves in place are copied as one run;
+// otherwise the innermost dimension is a strided copy.
+void permute_copy(const double* x, const Shape& sx, const std::vector<int>& perm, double* out,
+                  const Shape& so) {
+  const size_t rank = so.size();
+  if (rank == 0) {
+    out[0] = x[0];
+    return;
+  }
+  auto in_strides = compute_strides(sx);
+  std::vector<int64_t> step(rank);          // x's stride for a step along out's dimension d
+  for (size_t d = 0; d < rank; ++d) step[d] = in_strides[static_cast<size_t>(perm[d])];
+  size_t tail = rank;                       // dimensions [tail, rank) are where they were
+  while (tail > 0 && perm[tail - 1] == static_cast<int>(tail - 1)) --tail;
+  int64_t run = 1;
+  for (size_t d = tail; d < rank; ++d) run *= so[d];
+  if (tail == 0) {
+    std::memcpy(out, x, static_cast<size_t>(run) * sizeof(double));
+    return;
+  }
+  const size_t inner = tail - 1;            // the innermost dimension that moves
+  const int64_t n_inner = so[inner];
+  const int64_t s_inner = step[inner];
+  std::vector<int64_t> idx(inner, 0);
+  int64_t in_off = 0;
+  double* dst = out;
+  for (;;) {
+    const double* src = x + in_off;
+    if (run == 1) {
+      cblas_dcopy(static_cast<int>(n_inner), src, static_cast<int>(s_inner), dst, 1);
+      dst += n_inner;
+    } else {
+      for (int64_t k = 0; k < n_inner; ++k) {
+        std::memcpy(dst, src + k * s_inner, static_cast<size_t>(run) * sizeof(double));
+        dst += run;
+      }
+    }
+    size_t d = inner;
+    while (d > 0) {
+      --d;
+      if (++idx[d] < so[d]) {
+        in_off += step[d];
+        break;
+      }
+      in_off -= step[d] * (so[d] - 1);
+      idx[d] = 0;
+      if (d == 0) return;
+    }
+    if (inner == 0) return;
+  }
+}
+
+// The transposes that need not be written out: a Permute that swaps the two
+// matrix dimensions, read only by matrix products. BLAS takes a transposed
+// operand as a flag, so the product reads the original and the copy is never
+// made. Anything read by another kind of node, or returned, is written.
+std::vector<char> unwritten_transposes(const IRGraph& g) {
+  std::vector<char> ok(g.nodes.size(), 0);
+  for (size_t i = 0; i < g.nodes.size(); ++i) {
+    const IRNode& n = g.nodes[i];
+    if (n.op != OpKind::Permute) continue;
+    ok[i] = (n.perm == std::vector<int>{1, 0}) ? 2 : (n.perm == std::vector<int>{0, 2, 1}) ? 3 : 0;
+  }
+  for (const IRNode& n : g.nodes) {
+    for (ValueId in : n.inputs) {
+      char& k = ok[static_cast<size_t>(in)];
+      if (!k) continue;
+      const bool reads_it = (k == 2 && n.op == OpKind::MatMul) ||
+                            (k == 3 && n.op == OpKind::BatchedMatMul);
+      if (!reads_it) k = 0;
+    }
+  }
+  for (ValueId out : g.outputs) ok[static_cast<size_t>(out)] = 0;
+  // a transpose of a transpose that was itself left unwritten has nothing to read
+  for (size_t i = 0; i < g.nodes.size(); ++i) {
+    if (ok[i] && ok[static_cast<size_t>(g.nodes[i].inputs[0])]) ok[i] = 0;
+  }
+  return ok;
+}
+
+// SEL2METAL_PROFILE=1: where the CPU executor's time goes, by operation,
+// printed to stderr when the process ends. Scan bodies are counted inside
+// their Scan node as well as on their own rows.
+struct OpProfile {
+  struct Row {
+    double seconds = 0.0, calls = 0.0, elements = 0.0;
+  };
+  std::map<std::string, Row> rows;
+  ~OpProfile() {
+    std::vector<std::pair<std::string, Row>> v(rows.begin(), rows.end());
+    std::sort(v.begin(), v.end(),
+              [](const auto& a, const auto& b) { return a.second.seconds > b.second.seconds; });
+    double total = 0.0;
+    for (const auto& [k, r] : v) total += r.seconds;
+    std::fprintf(stderr, "\nCPU executor, by operation (%.3f s in nodes):\n", total);
+    std::fprintf(stderr, "  %-16s %9s %7s %10s %14s\n", "op", "seconds", "share", "calls",
+                 "M values written");
+    for (const auto& [k, r] : v) {
+      if (r.seconds < 0.002 * total) continue;
+      std::fprintf(stderr, "  %-16s %9.3f %6.1f%% %10.0f %14.1f\n", k.c_str(), r.seconds,
+                   100.0 * r.seconds / total, r.calls, r.elements / 1e6);
+    }
+  }
+};
+
+OpProfile* op_profile() {
+  static OpProfile* p = [] {
+    const char* e = std::getenv("SEL2METAL_PROFILE");
+    static std::unique_ptr<OpProfile> held;
+    if (e && std::string(e) == "1") held = std::make_unique<OpProfile>();
+    return held.get();
+  }();
+  return p;
+}
 
 void eval_single_node(const IRGraph& g, const IRNode& n,
                       const std::vector<const std::vector<double>*>& ptrs,
@@ -285,39 +453,15 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
         std::fill(out.begin(), out.end(), x[0]);
         break;
       }
-      auto in_strides = compute_strides(sx);
-      auto out_strides = compute_strides(n.shape);
-      size_t rank = n.shape.size();
-      for (size_t linear = 0; linear < nelem; ++linear) {
-        int64_t rem = static_cast<int64_t>(linear);
-        int64_t in_off = 0;
-        for (size_t d = 0; d < rank; ++d) {
-          int64_t coord = rem / out_strides[d];
-          rem %= out_strides[d];
-          if (sx[d] > 1) in_off += coord * in_strides[d];
-        }
-        out[linear] = x[static_cast<size_t>(in_off)];
-      }
+      broadcast_copy(x.data(), sx, out.data(), n.shape);
       break;
     }
 
     case OpKind::Permute: {
       const Shape& sx = g.node(n.inputs[0]).shape;
       const auto& x = *ptrs[static_cast<size_t>(n.inputs[0])];
-      auto in_strides = compute_strides(sx);
-      auto out_strides = compute_strides(n.shape);
       out.resize(nelem);
-      size_t rank = n.shape.size();
-      for (size_t linear = 0; linear < nelem; ++linear) {
-        int64_t rem = static_cast<int64_t>(linear);
-        int64_t in_off = 0;
-        for (size_t d = 0; d < rank; ++d) {
-          int64_t coord = rem / out_strides[d];
-          rem %= out_strides[d];
-          in_off += coord * in_strides[static_cast<size_t>(n.perm[d])];
-        }
-        out[linear] = x[static_cast<size_t>(in_off)];
-      }
+      permute_copy(x.data(), sx, n.perm, out.data(), n.shape);
       break;
     }
 
@@ -416,12 +560,16 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
       int M = static_cast<int>(sa[0]);
       int K = static_cast<int>(sa[1]);
       int N = static_cast<int>(sb[1]);
-      const auto& A = *ptrs[static_cast<size_t>(n.inputs[0])];
-      const auto& B = *ptrs[static_cast<size_t>(n.inputs[1])];
+      // an operand that is a transpose nobody else reads was not written out:
+      // the product reads the original, transposed (see unwritten_transposes)
+      const bool ta = ptrs[static_cast<size_t>(n.inputs[0])] == nullptr;
+      const bool tb = ptrs[static_cast<size_t>(n.inputs[1])] == nullptr;
+      const auto& A = *ptrs[static_cast<size_t>(ta ? g.node(n.inputs[0]).inputs[0] : n.inputs[0])];
+      const auto& B = *ptrs[static_cast<size_t>(tb ? g.node(n.inputs[1]).inputs[0] : n.inputs[1])];
       out.assign(nelem, 0.0);
       if (M > 0 && N > 0 && K > 0) {
-        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, M, N, K, 1.0, A.data(), K, B.data(),
-                    N, 0.0, out.data(), N);
+        cblas_dgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans, tb ? CblasTrans : CblasNoTrans,
+                    M, N, K, 1.0, A.data(), ta ? M : K, B.data(), tb ? K : N, 0.0, out.data(), N);
       }
       break;
     }
@@ -433,17 +581,20 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
       int M = static_cast<int>(sa[1]);
       int K = static_cast<int>(sa[2]);
       int N = static_cast<int>(sb[2]);
-      const auto& A = *ptrs[static_cast<size_t>(n.inputs[0])];
-      const auto& B = *ptrs[static_cast<size_t>(n.inputs[1])];
+      const bool ta = ptrs[static_cast<size_t>(n.inputs[0])] == nullptr;
+      const bool tb = ptrs[static_cast<size_t>(n.inputs[1])] == nullptr;
+      const auto& A = *ptrs[static_cast<size_t>(ta ? g.node(n.inputs[0]).inputs[0] : n.inputs[0])];
+      const auto& B = *ptrs[static_cast<size_t>(tb ? g.node(n.inputs[1]).inputs[0] : n.inputs[1])];
       out.assign(nelem, 0.0);
       if (S > 0 && M > 0 && N > 0 && K > 0) {
         size_t stride_a = static_cast<size_t>(M) * static_cast<size_t>(K);
         size_t stride_b = static_cast<size_t>(K) * static_cast<size_t>(N);
         size_t stride_c = static_cast<size_t>(M) * static_cast<size_t>(N);
         for (int s = 0; s < S; ++s) {
-          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, M, N, K, 1.0,
-                      A.data() + static_cast<size_t>(s) * stride_a, K,
-                      B.data() + static_cast<size_t>(s) * stride_b, N, 0.0,
+          cblas_dgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans,
+                      tb ? CblasTrans : CblasNoTrans, M, N, K, 1.0,
+                      A.data() + static_cast<size_t>(s) * stride_a, ta ? M : K,
+                      B.data() + static_cast<size_t>(s) * stride_b, tb ? K : N, 0.0,
                       out.data() + static_cast<size_t>(s) * stride_c, N);
         }
       }
@@ -731,8 +882,22 @@ std::vector<std::vector<double>> eval_graph_internal(
   std::vector<std::vector<double>> scratch(g.nodes.size());
   std::vector<const std::vector<double>*> ptrs(g.nodes.size(), nullptr);
 
+  OpProfile* prof = op_profile();
+  const std::vector<char> unwritten = unwritten_transposes(g);
   for (size_t idx = 0; idx < g.nodes.size(); ++idx) {
+    if (unwritten[idx]) continue;       // ptrs[idx] stays null: its products read through it
+    if (!prof) {
+      eval_single_node(g, g.nodes[idx], ptrs, bindings, scratch[idx], ptrs[idx]);
+      continue;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
     eval_single_node(g, g.nodes[idx], ptrs, bindings, scratch[idx], ptrs[idx]);
+    const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    auto& row = prof->rows[op_kind_name(g.nodes[idx].op)];
+    row.seconds += dt;
+    row.calls += 1;
+    // what the node wrote, as against what it only renamed
+    if (!scratch[idx].empty()) row.elements += static_cast<double>(scratch[idx].size());
   }
 
   std::vector<std::vector<double>> results;
