@@ -10,7 +10,7 @@
 
 Check: every vertex sits on the field's zero set, and the edge-degeneracy sliders are counted, not hidden.
 
-*argmin surface: objective 14.0737 via lbfgs(300), converged, ||grad||_inf 2.0e-06  (1.72 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin surface: objective 14.0737 via lbfgs(300), converged, ||grad||_inf 2.0e-06  (1.69 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ```math
 \min_{v}\ \sum_{\text{cells}}\sum_{e\,\in\,\text{hit edges}}\big(\nabla f(p_e)\cdot(v_c - p_e)\big)^2 + 10^{-3}\lVert v\rVert^2

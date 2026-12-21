@@ -10,7 +10,7 @@
 
 Check: each branch is confirmed by independent RK45 shooting (to 2.8e-8).
 
-*argmin nls3d: objective 4.69278e-06 via newton(30), stationary, ||grad||_inf 3.2e-10  (0.13 s) · backend `cpu-accelerate-f64`*
+*argmin nls3d: objective 4.69278e-06 via newton(30), stationary, ||grad||_inf 3.2e-10  (0.12 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{U}\ \int_0^{L}y^2\,\Big|U''+\tfrac{2}{y}U'-U+|U|^2U+i\,b\,(U+y\,U')\Big|^2dy\ +\ \text{tail conditions at }y=L,\qquad U=u+iw

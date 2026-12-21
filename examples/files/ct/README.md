@@ -10,7 +10,7 @@
 
 Check: every route matches an independent NumPy/SciPy reference, and nonnegative TV halves the RMSE.
 
-*argmin tvct: objective 1.66656 via lbfgs(55), converged, ||grad||_inf 5.1e-04  (0.53 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin tvct: objective 1.66656 via lbfgs(55), converged, ||grad||_inf 5.1e-04  (0.50 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ## performance vs published `sel`
 

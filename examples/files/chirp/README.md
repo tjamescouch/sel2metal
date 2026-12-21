@@ -10,7 +10,7 @@
 
 Check: scipy's least squares to 1e-6, and a Fourier scan of what each fit leaves.
 
-*argmin two: objective 0.127132 via lbfgs(2500) >> newton(30), stationary, ||grad||_inf 3.4e-13  (2.3 ms) · backend `cpu-accelerate-f64`*
+*argmin two: objective 0.127132 via lbfgs(2500) >> newton(30), stationary, ||grad||_inf 3.4e-13  (2.5 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

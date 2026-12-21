@@ -10,7 +10,7 @@
 
 Check: a 601 by 601 grid search polished by scipy finds the same three minima.
 
-*argmin well: objective -2.06734 via lbfgs(2500) >> newton(30), stationary, ||grad||_inf 4.4e-14  (1.9 ms) · backend `cpu-accelerate-f64`*
+*argmin well: objective -2.06734 via lbfgs(2500) >> newton(30), stationary, ||grad||_inf 4.4e-14  (2.0 ms) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{x,y}\ V(x,y)

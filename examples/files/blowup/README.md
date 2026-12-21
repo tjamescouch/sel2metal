@@ -10,7 +10,7 @@
 
 Check: every mode matches RK45 shooting (the bell to 7e-13).
 
-*argmin mode1: objective 2.03180e-20 via newton(30), stationary, ||grad||_inf 3.2e-13  (18.5 ms) · backend `cpu-accelerate-f64`*
+*argmin mode1: objective 2.03180e-20 via newton(30), stationary, ||grad||_inf 3.2e-13  (19.5 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

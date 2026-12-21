@@ -10,7 +10,7 @@
 
 Check: FBP and ridge match the references to 1e-10, TV matches scipy and reads 36 HU against FBP's 61.
 
-*argmin tvct: objective 0.17066 via lbfgs(55), converged, ||grad||_inf 4.8e-05  (1.21 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin tvct: objective 0.17066 via lbfgs(55), converged, ||grad||_inf 4.8e-05  (1.11 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ```math
 \min_{x}\ \tfrac12\sum_{\text{rays}}w\,(Ax-p)^2+\tfrac{\lambda_2}{2}\|x\|^2\qquad\min_{x\ge 0}\ \tfrac12\sum_{\text{rays}}w\,(Ax-p)^2+\lambda_{\mathrm{TV}}\mathrm{TV}_\epsilon(x),\qquad p=-\log(I/I_0),\ \ w=I/I_0

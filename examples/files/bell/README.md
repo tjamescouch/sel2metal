@@ -10,7 +10,7 @@
 
 Check: frequencies match a finite-difference Sturm–Liouville solve to 1e-4, the uniform string lands on 1:2:3 to 1e-6, the loaded one on the inharmonic 1:2.3049:3.5818, and the note's FFT peaks sit at f₀ times those ratios.
 
-*argmin m3: objective 45.6371 via AL[newton(30)], stationary, ||grad||_inf 5.3e-15, violation 2.2e-16  (9.9 ms) · backend `cpu-accelerate-f64`*
+*argmin m3: objective 45.6371 via AL[newton(30)], stationary, ||grad||_inf 5.3e-15, violation 2.2e-16  (10.1 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

@@ -10,7 +10,7 @@
 
 Check: the closed-form area and profile to 1e-4, H<sub>c</sub> = 1.3255, H<sub>g</sub> = 1.0554.
 
-*argmin catenoid: objective 5.9918 via lbfgs(600) >> newton(30), stationary, ||grad||_inf 2.1e-15  (89.6 ms) · backend `cpu-accelerate-f64`*
+*argmin catenoid: objective 5.9918 via lbfgs(600) >> newton(30), stationary, ||grad||_inf 2.1e-15  (92.7 ms) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{v}\ \int_{-1}^{1} 2\pi\,r\,\sqrt{(H/2)^2 + r'^2}\,dt,\qquad r = e^{-\mathrm{softplus}(v)\,(1-t^2)}

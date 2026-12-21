@@ -10,7 +10,7 @@
 
 Check: matches a 40-digit mpmath diagonalisation to 1 part in 10⁶ at every one of 16 separations (worst 1.0×10⁻⁷) while energy subtraction fails six orders earlier; parity purity, the eigen cross-route and the under-resolved-quadrature refusal are all asserted.
 
-*argmin w1: objective 0.948253 via AL[newton(30)], stationary, ||grad||_inf 4.4e-15  (93.0 ms) · backend `cpu-accelerate-f64`*
+*argmin w1: objective 0.948253 via AL[newton(30)], stationary, ||grad||_inf 3.6e-15, violation 1.1e-16  (96.6 ms) · backend `cpu-accelerate-f64`*
 
 ```math
 \Delta E \;=\; \frac{v_0(0)\,v_1'(0)}{2\int_0^{6} v_0\,v_1\,dx}\;\approx\;E_1-E_0,\qquad V(x)=\tfrac18\,(x^2-a^2)^2

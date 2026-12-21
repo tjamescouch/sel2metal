@@ -10,7 +10,7 @@
 
 Check: ladder == nodal solve == continued fraction (1e-10, heading for the golden-ratio conjugate); bridge |KCL| = 6e-11 with scipy's Newton pinned failing from a start the convex argmin shrugs off; rectifier vs stiff Radau 2.1e-3; both tunnel wells on the load line's roots.
 
-*argmin tran: objective 0.00276425 via lbfgs(300) >> newton(30), stationary, ||grad||_inf 4.8e-13  (94.9 ms) · backend `cpu-accelerate-f64`*
+*argmin tran: objective 0.00276425 via lbfgs(300) >> newton(30), stationary, ||grad||_inf 4.8e-13  (95.4 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

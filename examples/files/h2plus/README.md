@@ -10,7 +10,7 @@
 
 Check: lands on the exact Born–Oppenheimer equilibrium (E to 2e-5, R to 3e-6 measured); bond 1.0569 Å, well depth 2.793 eV; the clamped curve's curvature gives 2322 cm⁻¹ vs the measured ω_e = 2321.7.
 
-*argmin bond: objective -0.602635 via AL[newton(30)], stationary, ||grad||_inf 3.9e-09, violation 5.5e-10  (0.24 s) · backend `cpu-accelerate-f64`*
+*argmin bond: objective -0.602635 via AL[newton(30)], stationary, ||grad||_inf 2.5e-11, violation 3.8e-12  (2.89 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{v,\,R}\ \frac{2}{R^2}\!\int\!\big((x^2{-}1)\psi_x^2+(1{-}e^2)\psi_e^2\big)-\frac{4}{R}\!\int\! x\,\psi^2+\frac1R\quad\text{s.t.}\quad\int(x^2{-}e^2)\,\psi^2=1

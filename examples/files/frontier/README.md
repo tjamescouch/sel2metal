@@ -10,7 +10,7 @@
 
 Check: every portfolio matches its closed form (KKT, two-fund, tangency), and the long-only mandate matches scipy.
 
-*argmin long: objective 0.0167992 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.1e-13, violation 3.4e-10  (1.0 ms) · backend `cpu-accelerate-f64`*
+*argmin long: objective 0.0167992 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.1e-13, violation 3.4e-10  (1.1 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

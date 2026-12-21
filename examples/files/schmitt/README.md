@@ -10,7 +10,7 @@
 
 Check: both waveforms match scipy's integration within 0.05 V, the plain gate's transitions carry >1.5 V of excess travel vs <0.05 V for the trigger, and the trigger switches exactly at its own VT+ = 2.01 V and VT− = 1.29 V.
 
-*argmin schmitt: objective 0.00614004 via lbfgs(220), converged, ||grad||_inf 3.2e-04  (28.9 ms) · backend `cpu-accelerate-f64`*
+*argmin schmitt: objective 0.00614004 via lbfgs(220), converged, ||grad||_inf 3.2e-04  (29.5 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

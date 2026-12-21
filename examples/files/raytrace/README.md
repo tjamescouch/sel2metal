@@ -10,7 +10,7 @@
 
 Check: a separate renderer in numpy; all seven numbers to 1e-6.
 
-*argmin fit: objective 6.06395e-27 via lbfgs(2500), stationary, ||grad||_inf 7.6e-13  (30.1 ms) · backend `cpu-accelerate-f64`*
+*argmin fit: objective 6.06395e-27 via lbfgs(2500), stationary, ||grad||_inf 7.6e-13  (33.4 ms) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{c,\,r,\,a}\ \sum_{\text{pixels}}\big\lVert \mathrm{picture} - \mathrm{shade}(c, r, a)\big\rVert^2

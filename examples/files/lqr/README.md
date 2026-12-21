@@ -10,7 +10,7 @@
 
 Check: controls, trajectory and objective match dynamic programming to 8.7e-14 / 1.1e-14 / 2.8e-14; the strictly convex quadratic solves in newton's first step, Hessian certified positive definite.
 
-*argmin lqr: objective 69.2179 via newton(30), stationary, ||grad||_inf 2.4e-14  (9.7 ms) · backend `cpu-accelerate-f64`*
+*argmin lqr: objective 69.2179 via newton(30), stationary, ||grad||_inf 2.4e-14  (10.0 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
