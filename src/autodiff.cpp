@@ -1,5 +1,6 @@
 #include "autodiff.hpp"
 #include "ast.hpp"
+#include "exec_cpu.hpp"
 #include "ir_ops.hpp"
 #include <cmath>
 #include <optional>
@@ -793,6 +794,7 @@ void populate_selection_val_grad(CompiledTarget& target, double vjp_sign_scale) 
   for (ValueId& gid : target.grad_outputs) refs.push_back(&gid);
   if (target.vg_eq_output >= 0) refs.push_back(&target.vg_eq_output);
   if (target.vg_ineq_output >= 0) refs.push_back(&target.vg_ineq_output);
+  fold_constants(g);
   prune_dead_nodes(g, std::move(refs));
 }
 

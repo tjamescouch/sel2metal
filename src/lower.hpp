@@ -11,8 +11,17 @@ namespace sel2metal {
 struct LowerOptions {
   // Optional single target name to compile/run (empty = compile/run all top-level targets)
   std::string target_name;
+  // Optional list of target names to solve/evaluate in topological order in a single session
+  std::vector<std::string> target_names;
   // Base directory of the .sel file for resolving relative text/csv/npz/images/corpus paths
   std::string base_dir;
+  // Optional fallback directory (e.g. build/sel_data/<example>) checked if a relative data file
+  // is not present in base_dir (keeps imported $SEL_REPO read-only and clean)
+  std::string fallback_dir;
+  // Optional SEL definitions bound after solving `target_name` in execute_sel_program
+  std::string post_solve_sel;
+  // Optional tensor definitions evaluated in the live solved session after solving `target_name`
+  std::vector<std::string> extra_eval_targets;
   int seed = 0;
   // Planted-bug hooks for THESIS.md T4 falsifiability tests (defaults are 1.0 / 0 = exact):
   double vjp_sign_scale = 1.0;
@@ -27,8 +36,8 @@ CompiledProgram compile_sel_source(const std::string& src, const DataMap& data =
                                    const LowerOptions& opts = {});
 
 // Compiles and executes a .sel program sequentially, publishing solved selection values,
-// Chebyshev functions, trained module weights, and iterated selection recurrences into scope
-// for downstream selections and evaluated definitions.
+// Chebyshev functions, trained module weights, where-helpers, and iterated selection recurrences
+// into scope for downstream selections and evaluated definitions.
 std::vector<TargetResult> execute_sel_program(const std::string& src,
                                               const DataMap& data = {},
                                               const LowerOptions& lopts = {},

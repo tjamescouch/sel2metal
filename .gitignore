@@ -1,4 +1,4 @@
-# Build & Metal shader outputs
+# Build outputs, Metal shader artifacts, and generated synthetic data (build/sel_data/)
 build/
 out/
 *.o
@@ -8,14 +8,8 @@ out/
 *.metal
 *.dSYM/
 
-# Generated synthetic example data (recreated automatically by `make data` / `make test`
-# via tools/gen_example_data.mm; real physics data examples/xray/xray.npz is tracked)
-examples/*.npz
-examples/*/*.npz
-!examples/xray/xray.npz
-examples/corpus.txt
-examples/transformer/markov2.txt
-examples/imgs/
+# Generated example gallery images, HTML/Markdown sheets, and benchmark reports
+gallery/
 
 # Cache, editors, and OS metadata
 .cache/

@@ -2,7 +2,7 @@ CXX      := clang++
 CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter -DACCELERATE_NEW_LAPACK -Isrc
 OBJCXX   := clang++
 OBJCXXFLAGS := $(CXXFLAGS) -fobjc-arc
-LDFLAGS  := -framework Foundation -framework Metal -framework Accelerate -framework ImageIO -framework CoreGraphics -lz
+LDFLAGS  := -framework Foundation -framework Metal -framework Accelerate -framework ImageIO -framework CoreGraphics -framework CoreText -lz
 
 BUILD    := build
 
@@ -24,11 +24,12 @@ CORE_MM  := \
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(CORE_CPP)) \
              $(patsubst src/%.mm,$(BUILD)/%.mm.o,$(CORE_MM))
 
-BIN      := $(BUILD)/sel2metal
-TEST_BIN := $(BUILD)/test_sel2metal
-GEN_BIN  := $(BUILD)/gen_example_data
+BIN         := $(BUILD)/sel2metal
+TEST_BIN    := $(BUILD)/test_sel2metal
+GEN_BIN     := $(BUILD)/gen_example_data
+GALLERY_BIN := $(BUILD)/make_gallery
 
-.PHONY: all data test check-closed clean
+.PHONY: all data test gallery bench check-closed clean clean-all
 
 all: $(BIN)
 
@@ -47,8 +48,14 @@ $(BIN): $(CORE_OBJS) $(BUILD)/main.o
 $(BUILD)/gen_example_data.mm.o: tools/gen_example_data.mm | $(BUILD)
 	$(OBJCXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
 
-$(GEN_BIN): $(BUILD)/npz.o $(BUILD)/gen_example_data.mm.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ -framework Foundation -framework ImageIO -framework CoreGraphics -lz -o $@
+$(GEN_BIN): $(BUILD)/npz.o $(BUILD)/data_loader.mm.o $(BUILD)/gen_example_data.mm.o
+	$(OBJCXX) $(OBJCXXFLAGS) $^ -framework Foundation -framework ImageIO -framework CoreGraphics -framework CoreText -lz -o $@
+
+$(BUILD)/make_gallery.mm.o: tools/make_gallery.mm | $(BUILD)
+	$(OBJCXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
+
+$(GALLERY_BIN): $(CORE_OBJS) $(BUILD)/make_gallery.mm.o
+	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
 
 data: $(GEN_BIN)
 	./$(GEN_BIN)
@@ -65,7 +72,16 @@ check-closed:
 test: $(BIN) $(TEST_BIN) data check-closed
 	./$(TEST_BIN)
 
+gallery: $(GALLERY_BIN) data check-closed
+	sh scripts/make_gallery.sh
+
+bench: $(GALLERY_BIN) data check-closed
+	sh scripts/run_benchmark.sh
+
 clean:
 	rm -rf $(BUILD) out
 
--include $(CORE_OBJS:.o=.d) $(BUILD)/main.d $(BUILD)/test_main.d $(BUILD)/gen_example_data.mm.d
+clean-all: clean
+	rm -rf gallery
+
+-include $(CORE_OBJS:.o=.d) $(BUILD)/main.d $(BUILD)/test_main.d $(BUILD)/gen_example_data.mm.d $(BUILD)/make_gallery.mm.d

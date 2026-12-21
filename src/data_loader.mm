@@ -25,11 +25,58 @@ namespace sel2metal {
 
 namespace fs = std::filesystem;
 
-std::string resolve_data_path(const std::string& base_dir, const std::string& rel_or_abs) {
+std::string discover_sel_repo() {
+  std::vector<fs::path> cands;
+  if (const char* env_repo = std::getenv("SEL_REPO")) {
+    if (*env_repo) cands.emplace_back(env_repo);
+  }
+  cands.emplace_back("../selection-calculus/sel");
+  cands.emplace_back("../sel");
+  if (const char* home = std::getenv("HOME")) {
+    if (*home) {
+      cands.push_back(fs::path(home) / "dev" / "selection-calculus" / "sel");
+      cands.push_back(fs::path(home) / "dev" / "sel");
+    }
+  }
+  if (struct passwd* pw = getpwuid(getuid())) {
+    if (pw->pw_dir && *pw->pw_dir) {
+      cands.push_back(fs::path(pw->pw_dir) / "dev" / "selection-calculus" / "sel");
+    }
+  }
+  std::error_code ec;
+  for (const auto& c : cands) {
+    if (fs::exists(c / "examples" / "files", ec)) {
+      return fs::weakly_canonical(c, ec).string();
+    }
+  }
+  return "";
+}
+
+std::string resolve_data_path(const std::string& base_dir, const std::string& rel_or_abs,
+                              const std::string& fallback_dir) {
   if (rel_or_abs.empty()) return rel_or_abs;
   fs::path p(rel_or_abs);
-  if (p.is_absolute() || base_dir.empty()) return p.string();
-  return (fs::path(base_dir) / p).string();
+  if (p.is_absolute()) return p.string();
+  std::error_code ec;
+  if (!base_dir.empty()) {
+    fs::path c1 = fs::path(base_dir) / p;
+    if (fs::exists(c1, ec)) return c1.string();
+  }
+  if (!fallback_dir.empty()) {
+    fs::path c2 = fs::path(fallback_dir) / p;
+    if (fs::exists(c2, ec)) return c2.string();
+    fs::path c2p = fs::path(fallback_dir).parent_path() / p;
+    if (fs::exists(c2p, ec)) return c2p.string();
+  }
+  if (const char* env_dd = std::getenv("SEL2METAL_DATA_DIR")) {
+    if (*env_dd) {
+      fs::path c3 = fs::path(env_dd) / p;
+      if (fs::exists(c3, ec)) return c3.string();
+    }
+  }
+  if (!base_dir.empty()) return (fs::path(base_dir) / p).string();
+  if (!fallback_dir.empty()) return (fs::path(fallback_dir) / p).string();
+  return p.string();
 }
 
 namespace {
@@ -194,11 +241,18 @@ CorpusData load_text_corpus(const std::string& path, const std::string& level) {
 }
 
 CorpusData load_named_corpus(const std::string& name, const std::string& base_dir,
-                             const std::string& level) {
+                             const std::string& level, const std::string& fallback_dir) {
   std::vector<fs::path> candidates;
   if (!base_dir.empty()) {
     candidates.push_back(fs::path(base_dir) / (name + ".txt"));
     candidates.push_back(fs::path(base_dir).parent_path() / (name + ".txt"));
+  }
+  if (!fallback_dir.empty()) {
+    candidates.push_back(fs::path(fallback_dir) / (name + ".txt"));
+    candidates.push_back(fs::path(fallback_dir).parent_path() / (name + ".txt"));
+  }
+  if (const char* env_dd = std::getenv("SEL2METAL_DATA_DIR")) {
+    if (*env_dd) candidates.push_back(fs::path(env_dd) / (name + ".txt"));
   }
   if (const char* env_cache = std::getenv("SEL_CACHE")) {
     if (*env_cache) candidates.push_back(fs::path(env_cache) / (name + ".txt"));

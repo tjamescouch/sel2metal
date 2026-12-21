@@ -17,4 +17,8 @@ struct ExecutionInputs {
 // with `g.outputs`.
 std::vector<std::vector<double>> execute_ir_cpu(const IRGraph& g, const ExecutionInputs& in);
 
+// Evaluates parameter- and input-independent subgraphs once at compile time and replaces
+// their frontier outputs with OpKind::Const nodes.
+void fold_constants(IRGraph& g);
+
 }  // namespace sel2metal

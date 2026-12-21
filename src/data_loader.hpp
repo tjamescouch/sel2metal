@@ -13,16 +13,23 @@ struct CorpusData {
   std::vector<int32_t> ids;
 };
 
-// Resolves `rel_or_abs` against `base_dir` if relative and `base_dir` is non-empty.
-std::string resolve_data_path(const std::string& base_dir, const std::string& rel_or_abs);
+// Auto-discovers a local `sel` checkout ($SEL_REPO, ../selection-calculus/sel, ../sel,
+// ~/dev/selection-calculus/sel). Returns empty string if not present.
+std::string discover_sel_repo();
+
+// Resolves `rel_or_abs` against `base_dir` (and optional `fallback_dir` or $SEL2METAL_DATA_DIR)
+// when relative.
+std::string resolve_data_path(const std::string& base_dir, const std::string& rel_or_abs,
+                              const std::string& fallback_dir = "");
 
 // Reads and tokenizes a UTF-8 text file at character ("char") or word ("word") level.
 CorpusData load_text_corpus(const std::string& path, const std::string& level = "char");
 
-// Resolves a named corpus (e.g. "tinyshakespeare", "tinystories") from base_dir or
-// $SEL_CACHE / ~/.cache/sel/<name>.txt, and tokenizes it.
+// Resolves a named corpus (e.g. "tinyshakespeare", "tinystories") from base_dir, fallback_dir,
+// $SEL_CACHE, or ~/.cache/sel/<name>.txt, and tokenizes it.
 CorpusData load_named_corpus(const std::string& name, const std::string& base_dir,
-                             const std::string& level = "char");
+                             const std::string& level = "char",
+                             const std::string& fallback_dir = "");
 
 // Reads a CSV table into an [N, C] float64 TensorData (encoding non-numeric columns as sorted
 // 0-based integer category codes, matching sel.data.read_csv).

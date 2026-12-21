@@ -1,5 +1,6 @@
 #include "ast.hpp"
 #include "autodiff.hpp"
+#include "data_loader.hpp"
 #include "exec_cpu.hpp"
 #include "ir.hpp"
 #include "lexer.hpp"
@@ -198,22 +199,12 @@ I = int[x: 0..1] sin(pi x)^2
 }
 
 void test_sibling_sel_corpus_90_files() {
-  std::vector<fs::path> candidates = {
-      "../selection-calculus/sel/examples/files",
-      "../sel/examples/files",
-      "/Users/jamescouch/dev/selection-calculus/sel/examples/files",
-  };
-  fs::path corpus_dir;
-  for (const auto& c : candidates) {
-    if (fs::exists(c)) {
-      corpus_dir = c;
-      break;
-    }
-  }
-  if (corpus_dir.empty()) {
+  std::string sel_repo = discover_sel_repo();
+  if (sel_repo.empty()) {
     std::cout << "    (sibling sel corpus not present on this runner; skipping external scan)\n";
     return;
   }
+  fs::path corpus_dir = fs::path(sel_repo) / "examples" / "files";
 
   std::vector<fs::path> sel_files;
   for (const auto& entry : fs::recursive_directory_iterator(corpus_dir)) {
@@ -630,21 +621,42 @@ void test_planted_bug_falsifiability_t4() {
   }
 }
 
-void test_local_examples_corpus_95_files() {
+void test_local_and_imported_sel_corpus() {
   fs::path ex_dir = "examples";
   CHECK(fs::exists(ex_dir));
 
-  std::vector<fs::path> sel_files;
+  std::vector<std::pair<fs::path, fs::path>> sel_entries; // {sel_path, fallback_data_dir}
   for (const auto& entry : fs::recursive_directory_iterator(ex_dir)) {
     if (entry.is_regular_file() && entry.path().extension() == ".sel") {
-      sel_files.push_back(entry.path());
+      sel_entries.push_back({entry.path(), fs::path("build/sel_data")});
     }
   }
-  std::sort(sel_files.begin(), sel_files.end());
-  CHECK(sel_files.size() == 95);
+  std::sort(sel_entries.begin(), sel_entries.end());
+  CHECK(sel_entries.size() == 5);
+
+  std::string sel_repo = discover_sel_repo();
+  size_t imported_count = 0;
+  if (!sel_repo.empty()) {
+    fs::path imp_dir = fs::path(sel_repo) / "examples" / "files";
+    std::vector<fs::path> imp_files;
+    for (const auto& entry : fs::recursive_directory_iterator(imp_dir)) {
+      if (entry.is_regular_file() && entry.path().extension() == ".sel") {
+        imp_files.push_back(entry.path());
+      }
+    }
+    std::sort(imp_files.begin(), imp_files.end());
+    CHECK(imp_files.size() >= 90);
+    imported_count = imp_files.size();
+    for (const auto& p : imp_files) {
+      fs::path rel_parent = fs::relative(p.parent_path(), imp_dir);
+      fs::path fb = (rel_parent == ".") ? fs::path("build/sel_data")
+                                        : (fs::path("build/sel_data") / rel_parent);
+      sel_entries.push_back({p, fb});
+    }
+  }
 
   int runnable_count = 0;
-  for (const auto& p : sel_files) {
+  for (const auto& [p, fb_dir] : sel_entries) {
     std::string src = read_file_str(p);
     auto stmts = parse_program(src);
     if (!program_equal(parse_program(to_ascii(stmts)), stmts)) {
@@ -660,19 +672,27 @@ void test_local_examples_corpus_95_files() {
 
     DataMap data;
     fs::path dir = p.parent_path();
-    fs::path stem_npz = dir / (p.stem().string() + ".npz");
-    fs::path data_npz = dir / "data.npz";
-    if (fs::exists(stem_npz) && fs::is_regular_file(stem_npz)) {
-      data = load_data_file(stem_npz.string());
-    } else if (fs::exists(data_npz) && fs::is_regular_file(data_npz)) {
-      data = load_data_file(data_npz.string());
+    auto try_load_npz = [&](const fs::path& d) -> bool {
+      fs::path stem_npz = d / (p.stem().string() + ".npz");
+      fs::path data_npz = d / "data.npz";
+      if (fs::exists(stem_npz) && fs::is_regular_file(stem_npz)) {
+        data = load_data_file(stem_npz.string());
+        return true;
+      }
+      if (fs::exists(data_npz) && fs::is_regular_file(data_npz)) {
+        data = load_data_file(data_npz.string());
+        return true;
+      }
+      return false;
+    };
+    if (!try_load_npz(fb_dir)) {
+      (void)try_load_npz(dir);
     }
 
     LowerOptions lopts;
     lopts.base_dir = dir.string();
+    lopts.fallback_dir = fb_dir.string();
     if (p.filename() == "teapot.sel") {
-      // teapot.sel has 33 top-level raytracing bindings sharing the full 200-step SDF + AD pipeline;
-      // compile the full tone-mapped channel target once so the test suite runs in ~12s instead of 50s.
       lopts.target_name = "green";
     }
 
@@ -689,8 +709,14 @@ void test_local_examples_corpus_95_files() {
     }
     ++runnable_count;
   }
-  CHECK(runnable_count == 94);
-  std::cout << "    (verified 95/95 local .sel AST round-trips + 94/94 F32 & DF64 MSL compilations)\n";
+  if (imported_count > 0) {
+    CHECK(runnable_count == static_cast<int>(5 + imported_count - 1));
+    std::cout << "    (verified 5 local + " << imported_count
+              << " imported sel .sel files: AST + " << runnable_count
+              << " F32 & DF64 MSL compilations)\n";
+  } else {
+    CHECK(runnable_count == 5);
+  }
 }
 
 void test_stage2_cheb_constrained_saddle_bilevel_and_mutual_scan() {
@@ -774,15 +800,20 @@ eq = @[x: [2]] ^[y: [2]] (0.5 * ||x - a||^2 + (x . (M y)) - 0.5 * ||y - b||^2)
   verify_msl_and_optional_gpu(p_sad.targets[0].val_grad_graph,
                               ExecutionInputs{{{0.3, -0.2}, {0.1, 0.4}}, {}}, 2e-4, 1e-10);
 
-  // 5. Nested bilevel inner selection + Scan BPTT (`examples/bilevel/oscillator.sel`)
-  DataMap osc_data = load_data_file("examples/bilevel/data.npz");
-  LowerOptions osc_lopts;
-  osc_lopts.base_dir = "examples/bilevel";
-  auto r_osc = execute_sel_program(read_file_str("examples/bilevel/oscillator.sel"), osc_data, osc_lopts);
-  CHECK(!r_osc.empty());
-  CHECK(r_osc[0].params[0].values.size() == 2);
-  CHECK_NEAR(r_osc[0].params[0].values[0], 0.4, 1e-4);
-  CHECK_NEAR(r_osc[0].params[0].values[1], 2.5, 1e-4);
+  // 5. Nested bilevel inner selection + Scan BPTT (imported live from $SEL_REPO/examples/files/bilevel/oscillator.sel)
+  std::string sel_repo = discover_sel_repo();
+  if (!sel_repo.empty()) {
+    fs::path osc_sel = fs::path(sel_repo) / "examples" / "files" / "bilevel" / "oscillator.sel";
+    DataMap osc_data = load_data_file("build/sel_data/bilevel/data.npz");
+    LowerOptions osc_lopts;
+    osc_lopts.base_dir = osc_sel.parent_path().string();
+    osc_lopts.fallback_dir = "build/sel_data/bilevel";
+    auto r_osc = execute_sel_program(read_file_str(osc_sel), osc_data, osc_lopts);
+    CHECK(!r_osc.empty());
+    CHECK(r_osc[0].params[0].values.size() == 2);
+    CHECK_NEAR(r_osc[0].params[0].values[0], 0.4, 1e-4);
+    CHECK_NEAR(r_osc[0].params[0].values[1], 2.5, 1e-4);
+  }
 
   // 6. Coupled mutual recurrence + Stage-2 math ops (erf, atan2, log1p, expm1) VJP vs FD (< 1e-8)
   const char* mut_src = R"(
@@ -827,8 +858,8 @@ int main() {
              test_frontend_grammar_and_roundtrip);
     run_test("T1: sibling sel corpus (90 .sel files) 100% AST round-trip",
              test_sibling_sel_corpus_90_files);
-    run_test("T1/T3: local examples corpus (95 .sel files) AST + F32/DF64 MSL compilation",
-             test_local_examples_corpus_95_files);
+    run_test("T1/T3: 5 local + 90 live-imported sel .sel files AST + F32/DF64 MSL compilation",
+             test_local_and_imported_sel_corpus);
     run_test("Native .npy / .npz tensor archive round-trip & evaluation",
              test_npz_roundtrip);
     run_test("T2: analytical reverse-mode AD (VJP + ScanBwd BPTT) vs finite differences (<1e-8)",

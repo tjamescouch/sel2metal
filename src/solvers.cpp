@@ -1292,20 +1292,6 @@ int run_augmented_lagrangian(GraphRunner& runner,
   const bool has_eq = m_eq > 0;
   const bool has_ineq = m_ineq > 0;
 
-  // Fast direct KKT path when problem is low-dimensional equality-only and solver is newton/lsq!
-  bool wants_direct_newton =
-      !stages.empty() && (stages.back().method == "newton" || stages.back().method == "lsq");
-  if (has_eq && !has_ineq && !layout.any_bounds && layout.total_dim <= 512 && m_eq <= 256 &&
-      wants_direct_newton) {
-    std::vector<double> lam(m_eq, 0.0);
-    ValGrad vgk;
-    int kkt_it = run_kkt_newton_polish(runner, layout, x, lam, vgk, m_eq, tol);
-    if (std::max(max_abs_vec(vgk.grad), max_abs_vec(vgk.eq_res)) <= std::max(1e-8, tol * 100.0)) {
-      vg_out = std::move(vgk);
-      return kkt_it;
-    }
-  }
-
   ALContext al;
   al.active = true;
   al.scale = 1.0;
@@ -1347,14 +1333,36 @@ int run_augmented_lagrangian(GraphRunner& runner,
     }
   }
 
+  // Fast direct KKT path when problem is low-dimensional equality-only and solver is pure newton/lsq!
+  bool wants_direct_newton =
+      stages.size() == 1 && (stages[0].method == "newton" || stages[0].method == "lsq");
+  if (has_eq && !has_ineq && !layout.any_bounds && layout.total_dim <= 512 && m_eq <= 256 &&
+      wants_direct_newton) {
+    std::vector<double> lam = al.lam;
+    ValGrad vgk;
+    int kkt_it = run_kkt_newton_polish(runner, layout, x, lam, vgk, m_eq, tol);
+    if (std::max(max_abs_vec(vgk.grad), max_abs_vec(vgk.eq_res)) <= std::max(1e-8, tol * 100.0)) {
+      vg_out = std::move(vgk);
+      return kkt_it;
+    }
+  }
+
+  // When equality-only and unbounded with D <= 512, run_kkt_newton_polish handles exact
+  // second-order constrained Newton at the end; skip redundant dense penalty Newton inside outer AL.
+  std::vector<SolverStageSpec> al_stages = stages;
+  if (has_eq && !has_ineq && !layout.any_bounds && layout.total_dim <= 512 && m_eq <= 256 &&
+      al_stages.size() > 1 && al_stages.back().method == "newton") {
+    al_stages.pop_back();
+  }
+
   int total_iters = 0;
   double prev_viol = std::numeric_limits<double>::infinity();
   const double c_tol = (runner.resolved == EvalBackend::MetalF32) ? 1e-4 : 1e-9;
 
   for (int outer = 0; outer < 12; ++outer) {
     double inner_tol = std::max(tol, 1e-3 * std::pow(0.2, static_cast<double>(outer)));
-    total_iters += dispatch_stage_list(runner, target, opts, layout, stages, x, vg_out, inner_tol,
-                                       seed, &al, has_eq, has_ineq);
+    total_iters += dispatch_stage_list(runner, target, opts, layout, al_stages, x, vg_out,
+                                       inner_tol, seed, &al, has_eq, has_ineq);
 
     double viol = max_constraint_viol(vg_out);
     double pg = layout.projected_grad_inf(x, vg_out.grad);
@@ -1764,6 +1772,11 @@ TargetResult solve_eigen_target(const CompiledTarget& target, const RunOptions& 
   res.constraint_violation = max_constraint_viol(vg_star);
   res.iterations = 1;
   res.eval_calls = runner.calls;
+  double eig_obj_scale = 0.5 * ((norm_i >= 0) ? (-norm_r0) : 1.0) * (target.maximize ? -1.0 : 1.0);
+  res.spectrum.resize(lam.size());
+  for (size_t i = 0; i < lam.size(); ++i) {
+    res.spectrum[i] = eig_obj_scale * lam[i];
+  }
 
   auto unflat = layout.unflatten(v_star);
   for (size_t p = 0; p < g.params.size(); ++p) {

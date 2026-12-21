@@ -1,7 +1,0 @@
-tran = @[h: R -> R]
-  int[t: 0.0..T] (C * vp(t) - isat * (exp((vs(t) - v(t)) / vt) - 1) + v(t) / R)^2
-  where v(t)  = t * h(t)
-        vp(t) = '[t] v(t)
-        vs(t) = Vm * sin(2 * pi * t)
-
-tran via lbfgs(1200) >> newton disc h: cheb(128) quad 300

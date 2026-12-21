@@ -1,4 +1,5 @@
 #include "ast.hpp"
+#include "data_loader.hpp"
 #include "ir.hpp"
 #include "lower.hpp"
 #include "metal_runtime.hpp"
@@ -39,18 +40,49 @@ void write_text_file(const std::string& path, const std::string& text) {
   ofs << text;
 }
 
-std::string discover_companion_npz(const std::string& sel_file) {
+std::string infer_fallback_data_dir(const std::string& sel_file, const std::string& explicit_dir) {
+  if (!explicit_dir.empty()) return explicit_dir;
+  if (const char* env_dd = std::getenv("SEL2METAL_DATA_DIR")) {
+    if (*env_dd) return std::string(env_dd);
+  }
+  fs::path p(sel_file);
+  std::string topic = p.parent_path().filename().string();
+  std::error_code ec;
+  if (!topic.empty()) {
+    fs::path cand = fs::path("build") / "sel_data" / topic;
+    if (fs::exists(cand, ec) && fs::is_directory(cand, ec)) return cand.string();
+  }
+  fs::path root_cand = fs::path("build") / "sel_data";
+  if (fs::exists(root_cand, ec) && fs::is_directory(root_cand, ec)) return root_cand.string();
+  return "";
+}
+
+std::string discover_companion_npz(const std::string& sel_file, const std::string& fallback_dir) {
   fs::path p(sel_file);
   fs::path dir = p.parent_path();
   std::string stem = p.stem().string();
   std::error_code ec;
-  fs::path stem_npz = dir.empty() ? fs::path(stem + ".npz") : (dir / (stem + ".npz"));
-  if (fs::exists(stem_npz, ec) && fs::is_regular_file(stem_npz, ec)) {
-    return stem_npz.string();
+
+  auto try_dir = [&](const fs::path& d) -> std::string {
+    if (d.empty()) return "";
+    fs::path stem_npz = d / (stem + ".npz");
+    if (fs::exists(stem_npz, ec) && fs::is_regular_file(stem_npz, ec)) {
+      return stem_npz.string();
+    }
+    fs::path data_npz = d / "data.npz";
+    if (fs::exists(data_npz, ec) && fs::is_regular_file(data_npz, ec)) {
+      return data_npz.string();
+    }
+    return "";
+  };
+
+  if (!fallback_dir.empty()) {
+    if (std::string found = try_dir(fs::path(fallback_dir)); !found.empty()) {
+      return found;
+    }
   }
-  fs::path data_npz = dir.empty() ? fs::path("data.npz") : (dir / "data.npz");
-  if (fs::exists(data_npz, ec) && fs::is_regular_file(data_npz, ec)) {
-    return data_npz.string();
+  if (std::string found = try_dir(dir.empty() ? fs::path(".") : dir); !found.empty()) {
+    return found;
   }
   return "";
 }
@@ -59,9 +91,9 @@ void print_usage(std::ostream& os) {
   os << "sel2metal — native Selection Calculus (.sel) to Metal Shading Language (.metal) compiler\n"
      << "Zero Python, zero JAX, zero external runtime dependencies.\n\n"
      << "Usage:\n"
-     << "  sel2metal run   <file.sel> [target] [--data in.npz] [--backend auto|metal-df64|metal-f32|cpu] [--out out.npz]\n"
-     << "  sel2metal emit  <file.sel> [target] [-o out.metal] [--precision df64|f32] [--data in.npz]\n"
-     << "  sel2metal ir    <file.sel> [target] [--data in.npz]\n"
+     << "  sel2metal run   <file.sel> [target] [--data in.npz] [--data-dir dir] [--backend auto|metal-df64|metal-f32|cpu] [--out out.npz]\n"
+     << "  sel2metal emit  <file.sel> [target] [-o out.metal] [--precision df64|f32] [--data in.npz] [--data-dir dir]\n"
+     << "  sel2metal ir    <file.sel> [target] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal parse <file.sel> [--unicode]\n"
      << "  sel2metal info\n";
 }
@@ -100,6 +132,8 @@ int main(int argc, char** argv) {
     std::cout << "sel2metal 0.2.0 (C++20 / Objective-C++ / Metal.framework + Accelerate.framework)\n";
     std::cout << "Metal GPU available: " << (metal_gpu_available() ? "yes" : "no") << " ("
               << metal_device_name() << ")\n";
+    std::string sel_repo = discover_sel_repo();
+    std::cout << "Discovered sel repo: " << (sel_repo.empty() ? "(not found)" : sel_repo) << "\n";
     return 0;
   }
 
@@ -107,6 +141,7 @@ int main(int argc, char** argv) {
     std::string sel_file;
     std::string target_name;
     std::string data_path;
+    std::string data_dir;
     std::string out_path;
     std::string backend_str = "auto";
     std::string prec_str = "df64";
@@ -121,6 +156,8 @@ int main(int argc, char** argv) {
       std::string a = argv[i];
       if ((a == "--data" || a == "-d") && i + 1 < argc) {
         data_path = argv[++i];
+      } else if (a == "--data-dir" && i + 1 < argc) {
+        data_dir = argv[++i];
       } else if ((a == "-o" || a == "--out") && i + 1 < argc) {
         out_path = argv[++i];
       } else if (a == "--backend" && i + 1 < argc) {
@@ -155,8 +192,9 @@ int main(int argc, char** argv) {
       return 0;
     }
 
+    std::string fallback_dir = infer_fallback_data_dir(sel_file, data_dir);
     if (data_path.empty()) {
-      data_path = discover_companion_npz(sel_file);
+      data_path = discover_companion_npz(sel_file, fallback_dir);
     }
 
     DataMap data;
@@ -167,6 +205,7 @@ int main(int argc, char** argv) {
     LowerOptions lopts;
     lopts.target_name = target_name;
     lopts.base_dir = fs::path(sel_file).parent_path().string();
+    lopts.fallback_dir = fallback_dir;
 
     if (cmd == "run") {
       RunOptions ropts;

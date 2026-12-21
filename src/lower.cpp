@@ -966,9 +966,8 @@ class Lowerer {
   }
 
   ValueId materialize_slot(const std::shared_ptr<SlotDef>& slot) {
-    if (outer_graph_for_capture && g != outer_graph_for_capture) {
-      ValueId outer_id =
-          materialize_slot_in(outer_graph_for_capture, *outer_slot_cache_for_capture, slot);
+    if (outer_graph_for_capture && g != outer_graph_for_capture && outer_materialize_slot_fn) {
+      ValueId outer_id = outer_materialize_slot_fn(slot);
       return capture_outer_value(outer_id);
     }
     return materialize_slot_in(g, slot_param_cache, slot);
@@ -1043,9 +1042,8 @@ class Lowerer {
   }
 
   ValueId get_data_input(const std::string& name, const TensorData& td) {
-    if (outer_graph_for_capture && g != outer_graph_for_capture) {
-      ValueId outer_id =
-          get_data_input_in(outer_graph_for_capture, *outer_data_cache_for_capture, name, td);
+    if (outer_graph_for_capture && g != outer_graph_for_capture && outer_get_data_input_fn) {
+      ValueId outer_id = outer_get_data_input_fn(name, td);
       return capture_outer_value(outer_id);
     }
     return get_data_input_in(g, data_input_cache, name, td);
@@ -1131,7 +1129,10 @@ class Lowerer {
   }
 
   LVal lookup(const LEnvPtr& env, const std::string& name) {
-    LEnv* cur = env.get();
+    return lookup_from_raw(env.get(), name);
+  }
+
+  LVal lookup_from_raw(LEnv* cur, const std::string& name) {
     while (cur) {
       auto vit = cur->vars.find(name);
       if (vit != cur->vars.end()) {
@@ -1182,6 +1183,10 @@ class Lowerer {
       cur = cur->parent.get();
     }
 
+    auto tit_pub = published_tensors.find(name);
+    if (tit_pub != published_tensors.end()) {
+      return make_const_tensor(tit_pub->second.shape, tit_pub->second.values);
+    }
     auto pit = published_vars.find(name);
     if (pit != published_vars.end()) return pit->second;
 
@@ -1913,8 +1918,78 @@ class Lowerer {
     auto prev_slot_ptr = outer_slot_cache_for_capture;
     auto prev_scan_root = scan_root_env;
     auto prev_capture_fn = capture_outer_value;
+    auto prev_mat_fn = outer_materialize_slot_fn;
+    auto prev_gdi_fn = outer_get_data_input_fn;
+    auto prev_eth_fn = eval_outer_thunk_fn;
 
     auto step_root_env = env->child();
+
+    auto restore_outer = [&]() {
+      g = outer_g;
+      g_current_env_graph = outer_g;
+      data_input_cache = saved_data_cache;
+      slot_param_cache = saved_slot_cache;
+      outer_graph_for_capture = prev_capture_hook;
+      outer_data_cache_for_capture = prev_data_ptr;
+      outer_slot_cache_for_capture = prev_slot_ptr;
+      scan_root_env = prev_scan_root;
+      capture_outer_value = prev_capture_fn;
+      outer_materialize_slot_fn = prev_mat_fn;
+      outer_get_data_input_fn = prev_gdi_fn;
+      eval_outer_thunk_fn = prev_eth_fn;
+    };
+
+    auto run_in_outer = [&](auto&& fn) {
+      IRGraph* sub_g = g;
+      auto sub_dc = data_input_cache;
+      auto sub_sc = slot_param_cache;
+      auto cur_cap_hook = outer_graph_for_capture;
+      auto cur_data_ptr = outer_data_cache_for_capture;
+      auto cur_slot_ptr = outer_slot_cache_for_capture;
+      auto cur_scan_root = scan_root_env;
+      auto cur_cap_fn = capture_outer_value;
+      auto cur_mat_fn = outer_materialize_slot_fn;
+      auto cur_gdi_fn = outer_get_data_input_fn;
+      auto cur_eth_fn = eval_outer_thunk_fn;
+      restore_outer();
+      struct Reenter {
+        Lowerer* self;
+        std::unordered_map<std::string, ValueId>& saved_dc_ref;
+        std::unordered_map<SlotDef*, ValueId>& saved_sc_ref;
+        IRGraph* sub_g;
+        std::unordered_map<std::string, ValueId> sub_dc;
+        std::unordered_map<SlotDef*, ValueId> sub_sc;
+        IRGraph* cur_cap_hook;
+        std::unordered_map<std::string, ValueId>* cur_data_ptr;
+        std::unordered_map<SlotDef*, ValueId>* cur_slot_ptr;
+        const LEnv* cur_scan_root;
+        std::function<ValueId(ValueId)> cur_cap_fn;
+        std::function<ValueId(const std::shared_ptr<SlotDef>&)> cur_mat_fn;
+        std::function<ValueId(const std::string&, const TensorData&)> cur_gdi_fn;
+        std::function<LVal(LEnv*, const std::string&)> cur_eth_fn;
+        ~Reenter() {
+          saved_dc_ref = self->data_input_cache;
+          saved_sc_ref = self->slot_param_cache;
+          self->g = sub_g;
+          g_current_env_graph = sub_g;
+          self->data_input_cache = std::move(sub_dc);
+          self->slot_param_cache = std::move(sub_sc);
+          self->outer_graph_for_capture = cur_cap_hook;
+          self->outer_data_cache_for_capture = cur_data_ptr;
+          self->outer_slot_cache_for_capture = cur_slot_ptr;
+          self->scan_root_env = cur_scan_root;
+          self->capture_outer_value = std::move(cur_cap_fn);
+          self->outer_materialize_slot_fn = std::move(cur_mat_fn);
+          self->outer_get_data_input_fn = std::move(cur_gdi_fn);
+          self->eval_outer_thunk_fn = std::move(cur_eth_fn);
+        }
+      } reenter{this,          saved_data_cache, saved_slot_cache, sub_g,       std::move(sub_dc),
+                std::move(sub_sc), cur_cap_hook,     cur_data_ptr,     cur_slot_ptr, cur_scan_root,
+                std::move(cur_cap_fn), std::move(cur_mat_fn), std::move(cur_gdi_fn),
+                std::move(cur_eth_fn)};
+      return fn();
+    };
+
     outer_graph_for_capture = outer_g;
     outer_data_cache_for_capture = &saved_data_cache;
     outer_slot_cache_for_capture = &saved_slot_cache;
@@ -1932,18 +2007,15 @@ class Lowerer {
       sub->cap_in.push_back(sub_cid);
       return sub_cid;
     };
-
-    auto restore_outer = [&]() {
-      g = outer_g;
-      g_current_env_graph = outer_g;
-      axes = saved_axes;
-      data_input_cache = saved_data_cache;
-      slot_param_cache = saved_slot_cache;
-      outer_graph_for_capture = prev_capture_hook;
-      outer_data_cache_for_capture = prev_data_ptr;
-      outer_slot_cache_for_capture = prev_slot_ptr;
-      scan_root_env = prev_scan_root;
-      capture_outer_value = prev_capture_fn;
+    outer_materialize_slot_fn = [&](const std::shared_ptr<SlotDef>& sl) -> ValueId {
+      return run_in_outer([&]() { return materialize_slot(sl); });
+    };
+    outer_get_data_input_fn = [&](const std::string& nm, const TensorData& td) -> ValueId {
+      return run_in_outer([&]() { return get_data_input(nm, td); });
+    };
+    eval_outer_thunk_fn = [&](LEnv* outer_cur, const std::string& nm) -> LVal {
+      LVal outer_lv = run_in_outer([&]() { return lookup_from_raw(outer_cur, nm); });
+      return capture_lval_from_outer(outer_lv);
     };
 
     std::vector<ValueId> step_out_parts;
@@ -2029,9 +2101,26 @@ class Lowerer {
   std::unordered_map<SlotDef*, ValueId>* outer_slot_cache_for_capture = nullptr;
   const LEnv* scan_root_env = nullptr;
   std::function<ValueId(ValueId)> capture_outer_value;
+  std::function<ValueId(const std::shared_ptr<SlotDef>&)> outer_materialize_slot_fn;
+  std::function<ValueId(const std::string&, const TensorData&)> outer_get_data_input_fn;
+  std::function<LVal(LEnv*, const std::string&)> eval_outer_thunk_fn;
+
+  static bool is_strict_ancestor_env(const LEnv* anc, const LEnv* desc) {
+    if (!anc || !desc || anc == desc) return false;
+    const LEnv* p = desc->parent.get();
+    while (p) {
+      if (p == anc) return true;
+      p = p->parent.get();
+    }
+    return false;
+  }
 
   LVal capture_lval_from_outer(const LVal& lv) {
     if (auto* bt = std::get_if<BatchedTensor>(&lv.v)) {
+      if (bt->scalar_const.has_value() && bt->batch_axes.empty() && outer_graph_for_capture &&
+          outer_graph_for_capture->node(bt->val).op == OpKind::Const) {
+        return make_scalar(*bt->scalar_const);
+      }
       BatchedTensor cap = *bt;
       cap.val = capture_outer_value(bt->val);
       return cap;
@@ -2584,23 +2673,28 @@ class Lowerer {
     return out;
   }
 
-  std::optional<BatchedTensor> try_contract_over_axis(const BatchedTensor& u,
-                                                      const BatchedTensor& v, int contract_ax) {
-    bool u_has = std::find(u.batch_axes.begin(), u.batch_axes.end(), contract_ax) !=
-                 u.batch_axes.end();
-    bool v_has = std::find(v.batch_axes.begin(), v.batch_axes.end(), contract_ax) !=
-                 v.batch_axes.end();
-    if (!u_has || !v_has) return std::nullopt;
+  std::optional<BatchedTensor> try_contract_over_axes(
+      const BatchedTensor& u, const BatchedTensor& v, const std::vector<int>& contract_axes) {
+    if (contract_axes.empty()) return std::nullopt;
+    auto in_contract = [&](int ax) {
+      return std::find(contract_axes.begin(), contract_axes.end(), ax) != contract_axes.end();
+    };
+    for (int cax : contract_axes) {
+      bool u_has = std::find(u.batch_axes.begin(), u.batch_axes.end(), cax) != u.batch_axes.end();
+      bool v_has = std::find(v.batch_axes.begin(), v.batch_axes.end(), cax) != v.batch_axes.end();
+      if (!u_has || !v_has) return std::nullopt;
+    }
 
     Shape iu = u.item_shape(*g);
     Shape iv = v.item_shape(*g);
     if (!iu.empty() && !iv.empty()) return std::nullopt;
-    if (!iu.empty()) return try_contract_over_axis(v, u, contract_ax);
+    if (!iu.empty()) return try_contract_over_axes(v, u, contract_axes);
 
-    int64_t K = axes.size(contract_ax);
+    int64_t K = 1;
+    for (int cax : contract_axes) K *= axes.size(cax);
     std::vector<int> b_shared, b_u, b_v;
     for (int ax : u.batch_axes) {
-      if (ax == contract_ax) continue;
+      if (in_contract(ax)) continue;
       if (std::find(v.batch_axes.begin(), v.batch_axes.end(), ax) != v.batch_axes.end()) {
         b_shared.push_back(ax);
       } else {
@@ -2608,7 +2702,7 @@ class Lowerer {
       }
     }
     for (int ax : v.batch_axes) {
-      if (ax == contract_ax) continue;
+      if (in_contract(ax)) continue;
       if (std::find(b_shared.begin(), b_shared.end(), ax) == b_shared.end()) {
         b_v.push_back(ax);
       }
@@ -2616,10 +2710,10 @@ class Lowerer {
 
     std::vector<int> ord_u = b_shared;
     ord_u.insert(ord_u.end(), b_u.begin(), b_u.end());
-    ord_u.push_back(contract_ax);
+    ord_u.insert(ord_u.end(), contract_axes.begin(), contract_axes.end());
 
     std::vector<int> ord_v = b_shared;
-    ord_v.push_back(contract_ax);
+    ord_v.insert(ord_v.end(), contract_axes.begin(), contract_axes.end());
     ord_v.insert(ord_v.end(), b_v.begin(), b_v.end());
 
     BatchedTensor ua = align_batch_axes(*g, u, ord_u, axes);
@@ -2661,6 +2755,11 @@ class Lowerer {
     out.batch_axes.insert(out.batch_axes.end(), b_u.begin(), b_u.end());
     out.batch_axes.insert(out.batch_axes.end(), b_v.begin(), b_v.end());
     return out;
+  }
+
+  std::optional<BatchedTensor> try_contract_over_axis(const BatchedTensor& u,
+                                                      const BatchedTensor& v, int contract_ax) {
+    return try_contract_over_axes(u, v, {contract_ax});
   }
 
   BatchedTensor arith_tensors(const std::string& op, const BatchedTensor& a,
@@ -3336,13 +3435,15 @@ class Lowerer {
         if (!s1) throw RefuseError(name + ": level must be \"char\" or \"word\"");
         level = s1->value;
       }
-      std::string key_path = (name == "text") ? resolve_data_path(opts.base_dir, s0->value)
-                                              : ("@corpus:" + s0->value);
+      std::string key_path =
+          (name == "text") ? resolve_data_path(opts.base_dir, s0->value, opts.fallback_dir)
+                           : ("@corpus:" + s0->value);
       auto cache_key = std::make_pair(key_path, level);
       auto it = corpus_cache.find(cache_key);
       if (it == corpus_cache.end()) {
-        CorpusData cd = (name == "text") ? load_text_corpus(key_path, level)
-                                         : load_named_corpus(s0->value, opts.base_dir, level);
+        CorpusData cd = (name == "text")
+                            ? load_text_corpus(key_path, level)
+                            : load_named_corpus(s0->value, opts.base_dir, level, opts.fallback_dir);
         auto ptr = std::make_shared<CorpusData>(std::move(cd));
         corpus_cache[cache_key] = ptr;
         return CorpusVal{ptr};
@@ -3389,7 +3490,8 @@ class Lowerer {
       if (raw_args.size() != 1 || !std::holds_alternative<StringVal>(raw_args[0].v)) {
         throw RefuseError("csv(path) takes 1 string path");
       }
-      std::string p = resolve_data_path(opts.base_dir, std::get<StringVal>(raw_args[0].v).value);
+      std::string p = resolve_data_path(opts.base_dir, std::get<StringVal>(raw_args[0].v).value,
+                                        opts.fallback_dir);
       auto it = csv_cache.find(p);
       if (it == csv_cache.end()) {
         it = csv_cache.emplace(p, load_csv_table(p)).first;
@@ -3402,7 +3504,8 @@ class Lowerer {
           !std::holds_alternative<StringVal>(raw_args[0].v)) {
         throw RefuseError("npz(path, [key]) takes a path string and optional key string");
       }
-      std::string p = resolve_data_path(opts.base_dir, std::get<StringVal>(raw_args[0].v).value);
+      std::string p = resolve_data_path(opts.base_dir, std::get<StringVal>(raw_args[0].v).value,
+                                        opts.fallback_dir);
       DataMap dm = load_data_file(p);
       if (raw_args.size() == 2) {
         auto* ks = std::get_if<StringVal>(&raw_args[1].v);
@@ -3423,7 +3526,8 @@ class Lowerer {
           !std::holds_alternative<StringVal>(raw_args[0].v)) {
         throw RefuseError("images(path, [size], [mode]) expects a directory path string");
       }
-      std::string p = resolve_data_path(opts.base_dir, std::get<StringVal>(raw_args[0].v).value);
+      std::string p = resolve_data_path(opts.base_dir, std::get<StringVal>(raw_args[0].v).value,
+                                        opts.fallback_dir);
       int tw = 0, th = 0;
       if (raw_args.size() >= 2) {
         if (auto* tup = std::get_if<TupleVal>(&raw_args[1].v)) {
@@ -4092,12 +4196,19 @@ class Lowerer {
               while (cur) {
                 auto vit = cur->vars.find(node.id);
                 if (vit != cur->vars.end()) {
-                  if (cur->created_graph == outer_graph_for_capture) {
+                  if (cur->created_graph == outer_graph_for_capture ||
+                      is_strict_ancestor_env(cur, scan_root_env)) {
                     return capture_lval_from_outer(vit->second);
                   }
                   break;
                 }
-                if (cur->thunks.count(node.id)) break;
+                if (cur->thunks.count(node.id)) {
+                  if (probe_depth == 0 && eval_outer_thunk_fn &&
+                      is_strict_ancestor_env(cur, scan_root_env)) {
+                    return eval_outer_thunk_fn(const_cast<LEnv*>(cur), node.id);
+                  }
+                  break;
+                }
                 cur = cur->parent.get();
               }
             }
@@ -4612,7 +4723,7 @@ class Lowerer {
     std::unordered_map<std::string, std::pair<int64_t, int64_t>> fixed;
     parse_binder_index_ranges(node, env, names, fixed);
 
-    if (node.kind == "sum" && names.size() == 1) {
+    if (node.kind == "sum" && !names.empty()) {
       ExprPtr lhs_ptr, rhs_ptr;
       if (auto* bo = std::get_if<EBinOp>(&node.body->v)) {
         if (bo->op == "*") {
@@ -4625,9 +4736,12 @@ class Lowerer {
       }
       if (lhs_ptr && rhs_ptr) {
         auto penv = env->child();
-        auto rec = std::make_shared<ProbeRecord>();
-        rec->name = names[0];
-        penv->vars[names[0]] = ProbeVal{rec, 0};
+        std::vector<std::shared_ptr<ProbeRecord>> recs(names.size());
+        for (size_t m = 0; m < names.size(); ++m) {
+          recs[m] = std::make_shared<ProbeRecord>();
+          recs[m]->name = names[m];
+          penv->vars[names[m]] = ProbeVal{recs[m], 0};
+        }
         size_t saved = g->nodes.size();
         LVal rep;
         {
@@ -4638,27 +4752,41 @@ class Lowerer {
           } dec{probe_depth};
           rep = coerce_value(eval(node.body, penv));
         }
-        bool ok_probe = !is_poison(rep) && !is_uninit(rep) &&
-                        (fixed.count(names[0]) || rec->hi.has_value());
+        bool ok_probe = !is_poison(rep) && !is_uninit(rep);
+        for (size_t m = 0; ok_probe && m < names.size(); ++m) {
+          if (!fixed.count(names[m]) && !recs[m]->hi.has_value()) ok_probe = false;
+        }
         if (ok_probe) {
           try_rewind_probe_nodes(saved);
 
-          auto [lo, hi] =
-              fixed.count(names[0]) ? fixed[names[0]] : std::make_pair(rec->lo, *rec->hi);
-          int64_t len = hi - lo;
-          int ax_id = axes.create(names[0], len);
-          std::vector<double> coords(static_cast<size_t>(len));
-          for (int64_t j = 0; j < len; ++j) {
-            coords[static_cast<size_t>(j)] = static_cast<double>(lo + j);
-          }
-          BatchedTensor cbt;
-          cbt.val = g->add_const({len}, std::move(coords));
-          cbt.batch_axes = {ax_id};
-          cbt.pure_axis_id = ax_id;
-          cbt.pure_axis_offset = lo;
-
           auto venv = env->child();
-          venv->vars[names[0]] = cbt;
+          std::vector<int> ax_ids;
+          ax_ids.reserve(names.size());
+          for (size_t m = 0; m < names.size(); ++m) {
+            auto [lo, hi] = fixed.count(names[m])
+                                ? fixed[names[m]]
+                                : std::make_pair(recs[m]->lo, *recs[m]->hi);
+            int64_t len = hi - lo;
+            int ax_id = axes.create(names[m], len);
+            ax_ids.push_back(ax_id);
+            std::vector<double> coords(static_cast<size_t>(len));
+            for (int64_t j = 0; j < len; ++j) {
+              coords[static_cast<size_t>(j)] = static_cast<double>(lo + j);
+            }
+            BatchedTensor cbt;
+            cbt.val = g->add_const({len}, std::move(coords));
+            cbt.batch_axes = {ax_id};
+            cbt.pure_axis_id = ax_id;
+            cbt.pure_axis_offset = lo;
+            venv->vars[names[m]] = cbt;
+          }
+
+          auto wit = expr_where_map.find(node.body.get());
+          if (wit != expr_where_map.end()) {
+            venv = venv->child();
+            bind_defs(venv, wit->second);
+          }
+
           LVal lv = eval(lhs_ptr, venv);
           LVal rv = eval(rhs_ptr, venv);
           LVal cl = coerce_value(lv), cr = coerce_value(rv);
@@ -4667,7 +4795,7 @@ class Lowerer {
             const auto& btl = std::get<BatchedTensor>(cl.v);
             const auto& btr = std::get<BatchedTensor>(cr.v);
             if (btl.item_shape(*g).empty() || btr.item_shape(*g).empty()) {
-              if (auto contracted = try_contract_over_axis(btl, btr, ax_id)) {
+              if (auto contracted = try_contract_over_axes(btl, btr, ax_ids)) {
                 return *contracted;
               }
             }
@@ -4675,7 +4803,7 @@ class Lowerer {
           LVal prod_v = std::holds_alternative<EApp>(node.body->v) ? apply_fn_or_tensor(lv, rv)
                                                                    : eval_arith("*", lv, rv);
           BatchedTensor pbt = require_tensor(prod_v, "sum body");
-          return reduce_over_batch_axes(node.kind, pbt, {ax_id});
+          return reduce_over_batch_axes(node.kind, pbt, ax_ids);
         }
       }
     }
@@ -6358,6 +6486,25 @@ class Lowerer {
           ThunkEntry{[this, solved_obj]() -> LVal { return make_scalar(solved_obj); }});
     }
 
+    // Expose selection where-helpers (e.g. `u(x, y)` in soapfilm, `phi(x)` in solitons)
+    // into fallback scope when they don't shadow top-level definitions!
+    if (!sv.where_defs.empty()) {
+      auto where_env = env->child();
+      bind_defs(where_env, sv.where_defs);
+      for (const auto& wd : sv.where_defs) {
+        if (!env->vars.count(wd.name) && !env->thunks.count(wd.name)) {
+          if (where_env->vars.count(wd.name)) {
+            published_vars[wd.name] = where_env->vars.at(wd.name);
+            published_tensors.erase(wd.name);
+          } else if (where_env->thunks.count(wd.name)) {
+            std::string wnm = wd.name;
+            env->thunks[wnm] = std::make_shared<ThunkEntry>(
+                ThunkEntry{[this, where_env, wnm]() -> LVal { return lookup(where_env, wnm); }});
+          }
+        }
+      }
+    }
+
     // Clear cached plain/graph thunks in `env` that might have depended on `sel_name` or modules!
     for (auto& [k, th] : env->thunks) {
       if (k != sel_name) {
@@ -6524,6 +6671,26 @@ ProgramPlan setup_program_env(Lowerer& lw, const LEnvPtr& env, const std::vector
           } else if constexpr (std::is_same_v<T, SModule>) {
             lw.bind_module(env, node);
           } else if constexpr (std::is_same_v<T, STypeDecl>) {
+            auto dit = lw.ext_data.find(node.name);
+            if (dit != lw.ext_data.end()) {
+              const std::vector<ExprPtr>* dims_ptr = nullptr;
+              if (auto* ts = std::get_if<TShape>(&node.type->v)) {
+                dims_ptr = &ts->shape;
+              } else if (auto* tb = std::get_if<TBase>(&node.type->v)) {
+                if (tb->shape.has_value()) dims_ptr = &(*tb->shape);
+              }
+              if (dims_ptr && dims_ptr->size() == dit->second.shape.size()) {
+                for (size_t ax = 0; ax < dims_ptr->size(); ++ax) {
+                  if (auto* dn = std::get_if<EName>(&(*dims_ptr)[ax]->v)) {
+                    if (!env->has(dn->id)) {
+                      double dval = static_cast<double>(dit->second.shape[ax]);
+                      env->thunks[dn->id] = std::make_shared<ThunkEntry>(
+                          ThunkEntry{[&lw, dval]() -> LVal { return lw.make_scalar(dval); }});
+                    }
+                  }
+                }
+              }
+            }
           } else if constexpr (std::is_same_v<T, SExprStmt>) {
             plan.bare_exprs.push_back(
                 {"_expr" + std::to_string(plan.bare_exprs.size()), node.expr});
@@ -6712,12 +6879,17 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
 
   std::vector<TargetResult> results;
 
-  if (!lopts.target_name.empty()) {
-    if (!env->has(lopts.target_name)) {
-      throw RefuseError("unknown target '" + lopts.target_name + "'");
+  if (!lopts.target_name.empty() || !lopts.target_names.empty()) {
+    std::vector<std::string> req_targets = lopts.target_names;
+    if (req_targets.empty()) req_targets.push_back(lopts.target_name);
+    std::set<std::string> req_set(req_targets.begin(), req_targets.end());
+    for (const auto& tnm : req_targets) {
+      if (!env->has(tnm)) {
+        throw RefuseError("unknown target '" + tnm + "'");
+      }
     }
 
-    // Build transitive dependency set of `lopts.target_name` so only needed upstream selections run!
+    // Build transitive dependency set of requested targets so only needed upstream selections run!
     std::unordered_map<std::string, std::set<std::string>> def_mentions;
     for (const auto& d : plan.all_defs) {
       auto fn = expr_free_names(d.body);
@@ -6755,7 +6927,7 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
     }
 
     std::set<std::string> needed;
-    std::vector<std::string> q = {lopts.target_name};
+    std::vector<std::string> q = req_targets;
     while (!q.empty()) {
       std::string cur = q.back();
       q.pop_back();
@@ -6769,29 +6941,51 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
       }
     }
 
+    std::unordered_map<std::string, TargetResult> solved_map;
+    size_t remaining_req = req_set.size();
     for (const auto& nm : plan.top_order) {
-      if (nm == lopts.target_name) break;
-      if (!needed.count(nm)) continue;
+      if (!needed.count(nm) && !req_set.count(nm)) continue;
       IRGraph pg;
       lw.reset_graph_context(&pg);
       LVal v = lw.lookup(env, nm);
-      if (std::holds_alternative<SelectionVal>(v.v) ||
-          std::holds_alternative<IteratedSelectionVal>(v.v)) {
+      bool is_sel = std::holds_alternative<SelectionVal>(v.v) ||
+                    std::holds_alternative<IteratedSelectionVal>(v.v);
+      if (req_set.count(nm)) {
+        if (is_sel) {
+          solved_map[nm] = solve_and_publish_sel(nm);
+        } else if (is_non_runnable_meta_val(v)) {
+          throw RefuseError("'" + nm +
+                            "' is a function/module or dataset, not a runnable tensor or selection");
+        } else {
+          solved_map[nm] = eval_tensor_def(nm);
+        }
+        if (--remaining_req == 0) break;
+      } else if (is_sel) {
         (void)solve_and_publish_sel(nm);
       }
     }
 
-    IRGraph pg;
-    lw.reset_graph_context(&pg);
-    LVal val = lw.lookup(env, lopts.target_name);
-    if (std::holds_alternative<SelectionVal>(val.v) ||
-        std::holds_alternative<IteratedSelectionVal>(val.v)) {
-      results.push_back(solve_and_publish_sel(lopts.target_name));
-    } else if (is_non_runnable_meta_val(val)) {
-      throw RefuseError("'" + lopts.target_name +
-                        "' is a function/module or dataset, not a runnable tensor or selection");
-    } else {
-      results.push_back(eval_tensor_def(lopts.target_name));
+    for (const auto& tnm : req_targets) {
+      results.push_back(solved_map.at(tnm));
+    }
+    if (!lopts.post_solve_sel.empty()) {
+      auto extra_stmts = parse_program(lopts.post_solve_sel);
+      std::vector<SDef> extra_defs;
+      for (const auto& st : extra_stmts) {
+        if (auto* sd = std::get_if<SDef>(&st->v)) {
+          env->vars.erase(sd->name);
+          env->thunks.erase(sd->name);
+          extra_defs.push_back(*sd);
+        }
+      }
+      if (!extra_defs.empty()) lw.bind_defs(env, extra_defs);
+      for (auto& [k, th] : env->thunks) {
+        th->graph_cached.reset();
+        th->cached_graph = nullptr;
+      }
+    }
+    for (const auto& enm : lopts.extra_eval_targets) {
+      results.push_back(eval_tensor_def(enm));
     }
     return results;
   }
@@ -6836,6 +7030,26 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
       CompiledTarget ct = lw.compile_eval_target(enm, ex, env);
       results.push_back(run_target(ct, ropts));
     }
+  }
+
+  if (!lopts.post_solve_sel.empty()) {
+    auto extra_stmts = parse_program(lopts.post_solve_sel);
+    std::vector<SDef> extra_defs;
+    for (const auto& st : extra_stmts) {
+      if (auto* sd = std::get_if<SDef>(&st->v)) {
+        env->vars.erase(sd->name);
+        env->thunks.erase(sd->name);
+        extra_defs.push_back(*sd);
+      }
+    }
+    if (!extra_defs.empty()) lw.bind_defs(env, extra_defs);
+    for (auto& [k, th] : env->thunks) {
+      th->graph_cached.reset();
+      th->cached_graph = nullptr;
+    }
+  }
+  for (const auto& enm : lopts.extra_eval_targets) {
+    results.push_back(eval_tensor_def(enm));
   }
 
   return results;

@@ -390,6 +390,51 @@ struct MetalCompiledGraph::Impl {
   }
 };
 
+id<MTLCommandQueue> shared_metal_queue() {
+  id<MTLDevice> dev = shared_metal_device();
+  if (!dev) return nil;
+  static id<MTLCommandQueue> q = [dev newCommandQueue];
+  return q;
+}
+
+struct CachedShaderEntry {
+  id<MTLLibrary> library = nil;
+  std::unordered_map<std::string, id<MTLComputePipelineState>> pipelines;
+};
+
+CachedShaderEntry& get_or_compile_shader_library(id<MTLDevice> dev, const std::string& msl_source) {
+  static std::unordered_map<std::string, CachedShaderEntry> s_cache;
+  auto it = s_cache.find(msl_source);
+  if (it != s_cache.end()) return it->second;
+
+  if (s_cache.size() >= 256) {
+    s_cache.clear();
+  }
+
+  MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+  // Preserve exact IEEE-754 rounding so Knuth 2Sum `(a - (s - v)) + (b - v)` in DF64
+  // is never algebraically folded by fast-math optimizations!
+  if (@available(macOS 15.0, *)) {
+    opts.mathMode = MTLMathModeSafe;
+    opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+  } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    opts.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+  }
+
+  NSString* mslSrc = [NSString stringWithUTF8String:msl_source.c_str()];
+  NSError* err = nil;
+  id<MTLLibrary> lib = [dev newLibraryWithSource:mslSrc options:opts error:&err];
+  if (!lib) {
+    std::string msg = err ? [[err localizedDescription] UTF8String] : "unknown error";
+    throw std::runtime_error("Metal shader compilation failed: " + msg);
+  }
+  auto [ins_it, _] = s_cache.emplace(msl_source, CachedShaderEntry{lib, {}});
+  return ins_it->second;
+}
+
 MetalCompiledGraph::MetalCompiledGraph(const IRGraph& g, const CompiledMSL& compiled)
     : impl_(std::make_unique<Impl>()) {
   @autoreleasepool {
@@ -401,31 +446,14 @@ MetalCompiledGraph::MetalCompiledGraph(const IRGraph& g, const CompiledMSL& comp
       throw std::runtime_error(
           "Metal GPU device unavailable (MTLCreateSystemDefaultDevice returned nil)");
     }
-    impl_->queue = [impl_->device newCommandQueue];
+    impl_->queue = shared_metal_queue();
     if (!impl_->queue) {
       throw std::runtime_error("Metal command queue creation failed");
     }
 
-    MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-    // Preserve exact IEEE-754 rounding so Knuth 2Sum `(a - (s - v)) + (b - v)` in DF64
-    // is never algebraically folded by fast-math optimizations!
-    if (@available(macOS 15.0, *)) {
-      opts.mathMode = MTLMathModeSafe;
-      opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
-    } else {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-      opts.fastMathEnabled = NO;
-#pragma clang diagnostic pop
-    }
-
-    NSString* mslSrc = [NSString stringWithUTF8String:compiled.msl_source.c_str()];
-    NSError* err = nil;
-    impl_->library = [impl_->device newLibraryWithSource:mslSrc options:opts error:&err];
-    if (!impl_->library) {
-      std::string msg = err ? [[err localizedDescription] UTF8String] : "unknown error";
-      throw std::runtime_error("Metal shader compilation failed: " + msg);
-    }
+    auto& cached = get_or_compile_shader_library(impl_->device, compiled.msl_source);
+    impl_->library = cached.library;
+    impl_->pipelines = cached.pipelines;
 
     impl_->pso_zero = impl_->build_pso("k_util_zero");
     impl_->pso_copy_slice = impl_->build_pso("k_util_copy_slice");
@@ -434,6 +462,7 @@ MetalCompiledGraph::MetalCompiledGraph(const IRGraph& g, const CompiledMSL& comp
     impl_->pso_bwd_shift_adj = impl_->build_pso("k_util_bwd_shift_adj");
 
     impl_->root_rt = impl_->init_plan_runtime(impl_->compiled.root_plan);
+    cached.pipelines = impl_->pipelines;
   }
 }
 

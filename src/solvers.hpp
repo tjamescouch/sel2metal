@@ -48,6 +48,7 @@ struct TargetResult {
   int iterations = 0;
   int eval_calls = 0;
   int winning_seed = 0;
+  std::vector<double> spectrum;
   std::vector<ParamResult> params;
 };
 

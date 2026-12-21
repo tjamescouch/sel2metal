@@ -1,7 +1,0 @@
-B : [m, nf]
-g : [m]
-I : [nf]
-
-op = @[v: [nf]] 0.5 * sum(g * (B v)^2) - sum(I * v)
-
-op via newton
