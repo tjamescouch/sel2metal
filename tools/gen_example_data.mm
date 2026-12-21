@@ -7,9 +7,13 @@
 #include "ir.hpp"
 #include "npz.hpp"
 
+#include <pwd.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -71,6 +75,94 @@ bool should_write(const fs::path& p, bool force) {
 void save_npz(const fs::path& p, const DataMap& m) {
   fs::create_directories(p.parent_path());
   sel2metal::write_npz_uncompressed(p.string(), m);
+}
+
+bool read_f32_bin(const fs::path& p, size_t expected_elems, std::vector<double>& out) {
+  std::error_code ec;
+  if (!fs::exists(p, ec)) return false;
+  std::ifstream ifs(p, std::ios::binary);
+  if (!ifs) return false;
+  std::vector<float> buf(expected_elems);
+  ifs.read(reinterpret_cast<char*>(buf.data()),
+           static_cast<std::streamsize>(expected_elems * sizeof(float)));
+  if (static_cast<size_t>(ifs.gcount()) != expected_elems * sizeof(float)) return false;
+  out.resize(expected_elems);
+  for (size_t i = 0; i < expected_elems; ++i) out[i] = static_cast<double>(buf[i]);
+  return true;
+}
+
+fs::path find_sibling_sellab() {
+  std::vector<fs::path> cands = {"../sellab"};
+  if (const char* home = std::getenv("HOME")) {
+    if (*home) cands.push_back(fs::path(home) / "dev" / "sellab");
+  }
+  if (struct passwd* pw = getpwuid(getuid())) {
+    if (pw->pw_dir && *pw->pw_dir) cands.push_back(fs::path(pw->pw_dir) / "dev" / "sellab");
+  }
+  std::error_code ec;
+  for (const auto& c : cands) {
+    if (fs::exists(c / "examples", ec)) return c;
+  }
+  return {};
+}
+
+// Loads Grace Hopper sample portrait in grayscale [0, 1] via macOS ImageIO if present on disk.
+bool try_load_grace_hopper_gray(std::vector<double>& pixels, int& H, int& W) {
+  std::error_code ec;
+  fs::path sellab = find_sibling_sellab();
+  fs::path found;
+  if (!sellab.empty() && fs::exists(sellab / ".venv" / "lib", ec)) {
+    for (const auto& entry : fs::directory_iterator(sellab / ".venv" / "lib", ec)) {
+      if (!entry.is_directory(ec)) continue;
+      fs::path cand = entry.path() / "site-packages" / "matplotlib" / "mpl-data" / "sample_data" /
+                      "grace_hopper.jpg";
+      if (fs::exists(cand, ec)) {
+        found = cand;
+        break;
+      }
+    }
+  }
+  if (found.empty()) return false;
+
+  NSString* ns_path = [NSString stringWithUTF8String:found.string().c_str()];
+  NSURL* url = [NSURL fileURLWithPath:ns_path];
+  CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, nullptr);
+  if (!src) return false;
+  CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, nullptr);
+  CFRelease(src);
+  if (!img) return false;
+
+  W = static_cast<int>(CGImageGetWidth(img));
+  H = static_cast<int>(CGImageGetHeight(img));
+  if (W < 512 || H < 512) {
+    CGImageRelease(img);
+    return false;
+  }
+
+  CGColorSpaceRef rgb_cs = CGColorSpaceCreateDeviceRGB();
+  std::vector<uint8_t> rgba(static_cast<size_t>(H * W * 4), 0);
+  uint32_t binfo = static_cast<uint32_t>(kCGImageAlphaPremultipliedLast) |
+                   static_cast<uint32_t>(kCGBitmapByteOrder32Big);
+  CGContextRef ctx = CGBitmapContextCreate(rgba.data(), static_cast<size_t>(W),
+                                           static_cast<size_t>(H), 8, static_cast<size_t>(W * 4),
+                                           rgb_cs, binfo);
+  CGColorSpaceRelease(rgb_cs);
+  if (!ctx) {
+    CGImageRelease(img);
+    return false;
+  }
+  CGContextDrawImage(ctx, CGRectMake(0, 0, W, H), img);
+  CGContextRelease(ctx);
+  CGImageRelease(img);
+
+  pixels.resize(static_cast<size_t>(H * W));
+  for (int i = 0; i < H * W; ++i) {
+    double r = rgba[static_cast<size_t>(i * 4 + 0)] / 255.0;
+    double g = rgba[static_cast<size_t>(i * 4 + 1)] / 255.0;
+    double b = rgba[static_cast<size_t>(i * 4 + 2)] / 255.0;
+    pixels[static_cast<size_t>(i)] = 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+  return true;
 }
 
 void write_gray_png(const fs::path& path, int w, int h, const std::vector<uint8_t>& pixels) {
@@ -371,24 +463,50 @@ void gen_programs_and_root_assets(const fs::path& ex, bool force) {
     ofs << text;
   }
 
-  // Fallback offline tinyshakespeare.txt if ~/.cache/sel/tinyshakespeare.txt is absent
+  // Prefer ~/.cache/sel/tinyshakespeare.txt if present; otherwise write a rich 65-char Shakespeare
+  // corpus so vocab(C) == 65 (matching `lp[a: 0..64, b: 0..64]`).
   fs::path p_shake = ex / "hello" / "tinyshakespeare.txt";
   if (should_write(p_shake, force)) {
-    const char* stanza =
-        "First Citizen:\nBefore we proceed any further, hear me speak.\n\n"
-        "All:\nSpeak, speak.\n\n"
-        "First Citizen:\nYou are all resolved rather to die than to famish?\n\n"
-        "All:\nResolved. resolved.\n\n"
-        "HAMLET:\nTo be, or not to be, that is the question:\n"
-        "Whether 'tis nobler in the mind to suffer\n"
-        "The slings and arrows of outrageous fortune,\n"
-        "Or to take arms against a sea of troubles,\n"
-        "And by opposing end them?\n\n";
-    std::string out;
-    while (out.size() < 24000) out += stanza;
+    std::error_code ec;
+    fs::path cached_shake;
+    if (const char* home = std::getenv("HOME")) {
+      if (*home) {
+        fs::path c = fs::path(home) / ".cache" / "sel" / "tinyshakespeare.txt";
+        if (fs::exists(c, ec)) cached_shake = c;
+      }
+    }
+    if (cached_shake.empty()) {
+      if (struct passwd* pw = getpwuid(getuid())) {
+        if (pw->pw_dir && *pw->pw_dir) {
+          fs::path c = fs::path(pw->pw_dir) / ".cache" / "sel" / "tinyshakespeare.txt";
+          if (fs::exists(c, ec)) cached_shake = c;
+        }
+      }
+    }
     fs::create_directories(p_shake.parent_path());
-    std::ofstream ofs(p_shake, std::ios::binary);
-    ofs << out;
+    if (!cached_shake.empty()) {
+      fs::copy_file(cached_shake, p_shake, fs::copy_options::overwrite_existing, ec);
+    } else {
+      const char* stanza =
+          "First Citizen:\nBefore we proceed any further, hear me speak!\n\n"
+          "All:\nSpeak, speak.\n\n"
+          "First Citizen:\nYou are all resolved rather to die than to famish?\n\n"
+          "All:\nResolved. resolved.\n\n"
+          "KING RICHARD III:\nNow is the winter of our discontent\n"
+          "Made glorious summer by this sun of York;\n"
+          "And all the clouds that lour'd upon our house\n"
+          "In the deep bosom of the ocean buried. $3 & 'twixt Zounds, Quick-vex'd!\n"
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\n\n"
+          "HAMLET:\nTo be, or not to be: that is the question:\n"
+          "Whether 'tis nobler in the mind to suffer\n"
+          "The slings and arrows of outrageous fortune,\n"
+          "Or to take arms against a sea of troubles,\n"
+          "And by opposing end them?\n\n";
+      std::string out;
+      while (out.size() < 48000) out += stanza;
+      std::ofstream ofs(p_shake, std::ios::binary);
+      ofs << out;
+    }
   }
 
   fs::path p_tm2 = ex / "transformer" / "markov2.txt";
@@ -436,8 +554,43 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
   std::mt19937_64 rng(20260201ULL);
   std::normal_distribution<double> nd(0.0, 1.0);
   std::uniform_real_distribution<double> ud(0.0, 1.0);
+  fs::path sellab = find_sibling_sellab();
 
-  // 1. bilevel/data.npz (fallback if $SEL_REPO/examples/files/bilevel/data.npz is absent)
+  std::vector<double> hopper_gray;
+  int hopper_h = 0, hopper_w = 0;
+  bool has_hopper = try_load_grace_hopper_gray(hopper_gray, hopper_h, hopper_w);
+
+  auto portrait_pixel = [&](int r, int c) -> double {
+    if (has_hopper) {
+      int rr = std::clamp(r, 0, hopper_h - 1);
+      int cc = std::clamp(c, 0, hopper_w - 1);
+      return hopper_gray[static_cast<size_t>(rr * hopper_w + cc)];
+    }
+    double y = (static_cast<double>(r) - 288.0) / 260.0;
+    double x = (static_cast<double>(c) - 256.0) / 230.0;
+    double bg = 0.22 + 0.12 * y - 0.08 * x;
+    double head = (x * x / 0.18 + (y + 0.18) * (y + 0.18) / 0.26 <= 1.0) ? 0.78 : bg;
+    if (y > 0.28 && (x * x / 0.55 + (y - 0.55) * (y - 0.55) / 0.35 <= 1.0)) head = 0.14;
+    if (std::abs(x) < 0.14 && y > 0.22 && y < 0.48 && std::abs(x) < (y - 0.18) * 0.6) head = 0.88;
+    double eye_l = (x + 0.14) * (x + 0.14) + (y + 0.22) * (y + 0.22);
+    double eye_r = (x - 0.14) * (x - 0.14) + (y + 0.22) * (y + 0.22);
+    if (eye_l < 0.004 || eye_r < 0.004) head = 0.18;
+    head += 0.04 * std::sin(14.0 * x) * std::cos(14.0 * y);
+    return std::clamp(head, 0.0, 1.0);
+  };
+
+  auto portrait_bilinear = [&](double r, double c) -> double {
+    double r0f = std::floor(r), c0f = std::floor(c);
+    int r0 = static_cast<int>(r0f), c0 = static_cast<int>(c0f);
+    double fr = r - r0f, fc = c - c0f;
+    double v00 = portrait_pixel(r0, c0);
+    double v01 = portrait_pixel(r0, c0 + 1);
+    double v10 = portrait_pixel(r0 + 1, c0);
+    double v11 = portrait_pixel(r0 + 1, c0 + 1);
+    return (1.0 - fr) * ((1.0 - fc) * v00 + fc * v01) + fr * ((1.0 - fc) * v10 + fc * v11);
+  };
+
+  // 1. bilevel/data.npz
   if (should_write(ex / "bilevel" / "data.npz", force)) {
     std::error_code ec;
     fs::path repo_bilevel = fs::path(sel_repo) / "examples" / "files" / "bilevel" / "data.npz";
@@ -498,8 +651,7 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     }
   }
 
-  // 2. xray/xray.npz (maps raw keys E, m_al, m_cu, sigma from $SEL_REPO/examples/files/xray/xray.npz
-  // to the variable names Ev, mA, mC, sg, K, lam expected by xray.sel)
+  // 2. xray/xray.npz
   if (should_write(ex / "xray" / "xray.npz", force)) {
     std::error_code ec;
     fs::path repo_xray = fs::path(sel_repo) / "examples" / "files" / "xray" / "xray.npz";
@@ -560,28 +712,16 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(ex / "circuit" / "tunnel.npz", dm);
   }
 
-  // 4. codec/{codec,decode}.npz — structured 576x512 portrait-style multi-scale geometric image
-  // decomposed into overlapping 32x32 zero-mean patches (35 x 31 = 1085 or 36 x 31 = 1116 patches)
-  auto synth_portrait_pixel = [](int r, int c) -> double {
-    double y = (static_cast<double>(r) - 288.0) / 260.0;
-    double x = (static_cast<double>(c) - 256.0) / 230.0;
-    double bg = 0.22 + 0.12 * y - 0.08 * x;
-    // Head & shoulders silhouette + collar + glasses/features
-    double head = (x * x / 0.18 + (y + 0.18) * (y + 0.18) / 0.26 <= 1.0) ? 0.78 : bg;
-    if (y > 0.28 && (x * x / 0.55 + (y - 0.55) * (y - 0.55) / 0.35 <= 1.0)) head = 0.14;
-    if (std::abs(x) < 0.14 && y > 0.22 && y < 0.48 && std::abs(x) < (y - 0.18) * 0.6) head = 0.88;
-    double eye_l = (x + 0.14) * (x + 0.14) + (y + 0.22) * (y + 0.22);
-    double eye_r = (x - 0.14) * (x - 0.14) + (y + 0.22) * (y + 0.22);
-    if (eye_l < 0.004 || eye_r < 0.004) head = 0.18;
-    head += 0.04 * std::sin(14.0 * x) * std::cos(14.0 * y);
-    return std::clamp(head, 0.0, 1.0);
-  };
+  // 4. codec/{codec,decode}.npz — Grace Hopper portrait (600x512 -> 36 x 31 = 1116 zero-mean 32x32 patches)
   if (should_write(ex / "codec" / "codec.npz", force)) {
-    const int H_im = 592, W_im = 512, P = 32, step = 16;
-    const int nr = (H_im - P) / step + 1; // 36
-    const int nc = (W_im - P) / step + 1; // 31 -> 36 * 31 = 1116 patches!
+    const int H_im = has_hopper ? hopper_h : 600;
+    const int W_im = has_hopper ? hopper_w : 512;
+    const int P = 32, step = 16;
+    const int nr = (H_im - P) / step + 1;
+    const int nc = (W_im - P) / step + 1;
     const int64_t R = static_cast<int64_t>(nr * nc), D = 1024, Hh = 96, K = 16;
     std::vector<double> X(static_cast<size_t>(R * D), 0.0);
+    std::vector<double> means(static_cast<size_t>(R), 0.0);
     int64_t pidx = 0;
     for (int pr = 0; pr < nr; ++pr) {
       for (int pc = 0; pc < nc; ++pc, ++pidx) {
@@ -589,15 +729,17 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
         size_t base = static_cast<size_t>(pidx * D);
         for (int dr = 0; dr < P; ++dr) {
           for (int dc = 0; dc < P; ++dc) {
-            double v = synth_portrait_pixel(pr * step + dr, pc * step + dc);
+            double v = portrait_pixel(pr * step + dr, pc * step + dc);
             X[base + static_cast<size_t>(dr * P + dc)] = v;
             mean += v;
           }
         }
         mean /= static_cast<double>(D);
+        means[static_cast<size_t>(pidx)] = mean;
         for (int64_t k = 0; k < D; ++k) X[base + static_cast<size_t>(k)] -= mean;
       }
     }
+    std::mt19937_64 c_rng(0);
     DataMap dm;
     dm["R"] = scalar_td(static_cast<double>(R));
     dm["D"] = scalar_td(static_cast<double>(D));
@@ -605,7 +747,8 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     dm["K"] = scalar_td(static_cast<double>(K));
     dm["s2"] = scalar_td(0.003);
     dm["X"] = TensorData{{R, D}, std::move(X)};
-    dm["Ns"] = normal_td(rng, {R, K});
+    dm["means"] = vec_td(std::move(means));
+    dm["Ns"] = normal_td(c_rng, {R, K});
     save_npz(ex / "codec" / "codec.npz", dm);
   }
   if (should_write(ex / "codec" / "decode.npz", force)) {
@@ -616,7 +759,7 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
       double mean = 0.0;
       for (int dr = 0; dr < 32; ++dr) {
         for (int dc = 0; dc < 32; ++dc) {
-          double v = synth_portrait_pixel(pr + dr, pc + dc);
+          double v = portrait_pixel(pr + dr, pc + dc);
           Xe[static_cast<size_t>(p * D + dr * 32 + dc)] = v;
           mean += v;
         }
@@ -642,36 +785,90 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(ex / "codec" / "decode.npz", dm);
   }
 
-  // 5. ct/ct.npz (48x48, 30 views) & dicom/dicom.npz (64x64, 60 views thoracic slice)
+  // 5. ct/ct.npz & dicom/dicom.npz (real CT_small.dcm sinogram from sellab if present!)
   if (should_write(ex / "ct" / "ct.npz", force)) {
     make_ct_sinogram_npz(ex / "ct" / "ct.npz", 48, 30, 5000.0, 20260204ULL, false);
   }
   if (should_write(ex / "dicom" / "dicom.npz", force)) {
-    make_ct_sinogram_npz(ex / "dicom" / "dicom.npz", 64, 60, 20000.0, 20260205ULL, true);
+    bool wrote_real = false;
+    if (!sellab.empty()) {
+      fs::path dd = sellab / "examples" / "files" / "dicom" / "data";
+      std::vector<double> I_vec, th_vec, s_vec, c_vec;
+      if (read_f32_bin(dd / "1-data.I.bin", 90 * 95, I_vec) &&
+          read_f32_bin(dd / "3-data.th.bin", 90, th_vec) &&
+          read_f32_bin(dd / "4-data.s.bin", 95, s_vec) &&
+          read_f32_bin(dd / "5-data.c.bin", 64, c_vec)) {
+        DataMap dm;
+        dm["I"] = TensorData{{90, 95}, std::move(I_vec)};
+        dm["I0"] = scalar_td(20000.0);
+        dm["th"] = vec_td(std::move(th_vec));
+        dm["s"] = vec_td(std::move(s_vec));
+        dm["c"] = vec_td(std::move(c_vec));
+        dm["m"] = scalar_td(64.0);
+        dm["V"] = scalar_td(90.0);
+        dm["l2"] = scalar_td(12.0);
+        dm["ltv"] = scalar_td(0.024);
+        dm["eps"] = scalar_td(1e-8);
+        save_npz(ex / "dicom" / "dicom.npz", dm);
+        wrote_real = true;
+      }
+    }
+    if (!wrote_real) {
+      make_ct_sinogram_npz(ex / "dicom" / "dicom.npz", 64, 60, 20000.0, 20260205ULL, true);
+    }
   }
 
-  // 6. diffusion/ddpm.npz
+  // 6. diffusion/ddpm.npz — exact 40-step DDPM schedule matching diffusion/reference.py!
   if (should_write(ex / "diffusion" / "ddpm.npz", force)) {
-    const int64_t N = 2048, Dout = 64, Din = 72;
+    const int T = 40;
+    std::vector<double> betas(T), alpha_bar(T);
+    double prod = 1.0;
+    for (int t = 0; t < T; ++t) {
+      betas[static_cast<size_t>(t)] = 1e-4 + (0.25 - 1e-4) * static_cast<double>(t) / 39.0;
+      prod *= (1.0 - betas[static_cast<size_t>(t)]);
+      alpha_bar[static_cast<size_t>(t)] = prod;
+    }
+
+    const int64_t N = 8192, Dout = 64, Din = 72;
+    std::mt19937_64 drng(7);
+    std::uniform_real_distribution<double> shift_u(-0.10, 0.10);
+    std::normal_distribution<double> dnd(0.0, 1.0);
     std::vector<double> Xin(static_cast<size_t>(N * Din), 0.0);
     std::vector<double> Yeps(static_cast<size_t>(N * Dout), 0.0);
+
     for (int64_t n = 0; n < N; ++n) {
-      int cls = static_cast<int>(n % 4);
-      int t = 1 + static_cast<int>(n % 40);
-      double alpha_bar = std::pow(0.92, t);
-      double sa = std::sqrt(alpha_bar), sb = std::sqrt(1.0 - alpha_bar);
-      for (int64_t i = 0; i < Dout; ++i) {
-        int r = static_cast<int>(i / 8), c = static_cast<int>(i % 8);
-        bool on = false;
-        if (cls == 0) on = (r == 3 || r == 4 || c == 3 || c == 4); // plus
-        else if (cls == 1) on = (std::abs(r - c) <= 1 || std::abs(r + c - 7) <= 1); // cross
-        else if (cls == 2) on = ((r >= 1 && r <= 6 && c >= 1 && c <= 6) &&
-                                 (r == 1 || r == 6 || c == 1 || c == 6)); // box
-        else on = (std::abs(std::hypot(r - 3.5, c - 3.5) - 2.6) <= 0.85); // ring
-        double clean = on ? 1.0 : -1.0;
-        double eps = nd(rng);
-        Yeps[static_cast<size_t>(n * Dout + i)] = eps;
-        Xin[static_cast<size_t>(n * Din + i)] = sa * clean + sb * eps;
+      int cls = static_cast<int>(drng() % 4ULL);
+      int t = static_cast<int>(drng() % static_cast<uint64_t>(T));
+      double ab = alpha_bar[static_cast<size_t>(t)];
+      double sa = std::sqrt(ab), sb = std::sqrt(1.0 - ab);
+      double sx = shift_u(drng), sy = shift_u(drng);
+      const double w = 0.24;
+
+      for (int r = 0; r < 8; ++r) {
+        double yy = -1.0 + 2.0 * static_cast<double>(r) / 7.0 - sy;
+        for (int c = 0; c < 8; ++c) {
+          double xx = -1.0 + 2.0 * static_cast<double>(c) / 7.0 - sx;
+          bool m = false;
+          if (cls == 0) { // plus (+)
+            m = ((std::abs(xx) < w && std::abs(yy) < 0.78) ||
+                 (std::abs(yy) < w && std::abs(xx) < 0.78));
+          } else if (cls == 1) { // cross (x)
+            double r1 = std::abs(xx - yy) / std::sqrt(2.0);
+            double r2 = std::abs(xx + yy) / std::sqrt(2.0);
+            m = ((r1 < w || r2 < w) && std::abs(xx) < 0.78 && std::abs(yy) < 0.78);
+          } else if (cls == 2) { // hollow box
+            double ax = std::max(std::abs(xx), std::abs(yy));
+            m = (ax > 0.44 && ax < 0.80);
+          } else { // ring
+            double rad = std::hypot(xx, yy);
+            m = (rad > 0.42 && rad < 0.78);
+          }
+          double clean = m ? 1.0 : -1.0;
+          double eps = dnd(drng);
+          int i = r * 8 + c;
+          Yeps[static_cast<size_t>(n * Dout + i)] = eps;
+          Xin[static_cast<size_t>(n * Din + i)] = sa * clean + sb * eps;
+        }
       }
       double tf = static_cast<double>(t) / 39.0;
       size_t base = static_cast<size_t>(n * Din + Dout);
@@ -689,7 +886,7 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(ex / "diffusion" / "ddpm.npz", dm);
   }
 
-  // 7. frontier/frontier.npz (3-factor annualized market matching frontier/reference.py)
+  // 7. frontier/frontier.npz
   if (should_write(ex / "frontier" / "frontier.npz", force)) {
     const int64_t N = 8, T = 2520, K = 3;
     std::mt19937_64 frng(7);
@@ -736,14 +933,21 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(ex / "frontier" / "frontier.npz", dm);
   }
 
-  // 8. grpo/grpo.npz
+  // 8. grpo/grpo.npz (structured multi-tier reward table matching grpo/variants.py)
   if (should_write(ex / "grpo" / "grpo.npz", force)) {
     const int64_t C = 32, K = 16;
+    std::mt19937_64 grng(0);
+    std::normal_distribution<double> gnd(0.0, 0.35);
     std::vector<double> cs(static_cast<size_t>(C));
     std::vector<double> r(static_cast<size_t>(C * K), 0.0);
+    std::vector<double> W0(static_cast<size_t>(C * K), 0.0);
     for (int64_t c = 0; c < C; ++c) {
       cs[static_cast<size_t>(c)] = static_cast<double>(c);
-      r[static_cast<size_t>(c * K + (c % K))] = 1.0;
+      int64_t best_a = (c * 5 + 3) % K;
+      int64_t runner_a = (best_a + 5) % K;
+      r[static_cast<size_t>(c * K + best_a)] = 1.0;
+      r[static_cast<size_t>(c * K + runner_a)] = 0.45;
+      for (int64_t a = 0; a < K; ++a) W0[static_cast<size_t>(c * K + a)] = gnd(grng);
     }
     DataMap dm;
     dm["C"] = scalar_td(static_cast<double>(C));
@@ -752,7 +956,7 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     dm["b"] = scalar_td(0.04);
     dm["e"] = scalar_td(0.2);
     dm["p0"] = scalar_td(0.5);
-    dm["W0"] = zeros_td({C, K});
+    dm["W0"] = TensorData{{C, K}, std::move(W0)};
     dm["cs"] = vec_td(std::move(cs));
     dm["r"] = TensorData{{C, K}, std::move(r)};
     save_npz(ex / "grpo" / "grpo.npz", dm);
@@ -780,7 +984,7 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(ex / "merton" / "policy.npz", dm);
   }
 
-  // 10. paths/paths.npz (matching paths/reference.py: lumpy terrain + two walls with gaps!)
+  // 10. paths/paths.npz
   if (should_write(ex / "paths" / "paths.npz", force)) {
     const int64_t n = 32, gi = 29, gj = 29;
     std::mt19937_64 prng(7);
@@ -812,17 +1016,38 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(ex / "paths" / "paths.npz", dm);
   }
 
-  // 11. pll/{detector,pll}.npz
-  if (should_write(ex / "pll" / "detector.npz", force)) {
-    const int64_t T = 201, N = 128;
-    TensorData th = normal_td(rng, {T, N}, 0.0, 0.35);
-    std::vector<double> y(static_cast<size_t>(T * N));
-    for (size_t i = 0; i < y.size(); ++i) y[i] = std::sin(th.values[i]) + 0.1 * nd(rng);
+  // 11. pll/{detector,detector_02,detector_06,detector_10,pll}.npz (exact signals() from pll/reference.py)
+  auto write_pll_detector = [&](const fs::path& p, double noise) {
+    if (!should_write(p, force)) return;
+    const int64_t T = 201, M = 128;
+    std::mt19937_64 prng(1);
+    std::uniform_real_distribution<double> u05(-0.5, 0.5);
+    std::normal_distribution<double> pnd(0.0, 1.0);
+    std::vector<double> off(M), freq(M), rw(M, 0.0);
+    for (int64_t m = 0; m < M; ++m) off[static_cast<size_t>(m)] = u05(prng);
+    std::vector<double> step_n(T * M);
+    for (double& v : step_n) v = 0.08 * pnd(prng);
+    for (int64_t m = 0; m < M; ++m) freq[static_cast<size_t>(m)] = 0.03 * pnd(prng);
+
+    std::vector<double> theta(T * M), y(T * M);
+    for (int64_t t = 0; t < T; ++t) {
+      for (int64_t m = 0; m < M; ++m) {
+        rw[static_cast<size_t>(m)] += step_n[static_cast<size_t>(t * M + m)];
+        double th = off[static_cast<size_t>(m)] + rw[static_cast<size_t>(m)] +
+                    static_cast<double>(t) * freq[static_cast<size_t>(m)];
+        theta[static_cast<size_t>(t * M + m)] = th;
+        y[static_cast<size_t>(t * M + m)] = th + noise * pnd(prng);
+      }
+    }
     DataMap dm;
-    dm["theta"] = std::move(th);
-    dm["y"] = TensorData{{T, N}, std::move(y)};
-    save_npz(ex / "pll" / "detector.npz", dm);
-  }
+    dm["theta"] = TensorData{{T, M}, std::move(theta)};
+    dm["y"] = TensorData{{T, M}, std::move(y)};
+    save_npz(p, dm);
+  };
+  write_pll_detector(ex / "pll" / "detector.npz", 0.6);
+  write_pll_detector(ex / "pll" / "detector_02.npz", 0.2);
+  write_pll_detector(ex / "pll" / "detector_06.npz", 0.6);
+  write_pll_detector(ex / "pll" / "detector_10.npz", 1.0);
   if (should_write(ex / "pll" / "pll.npz", force)) {
     std::mt19937_64 pll_rng(0);
     DataMap dm;
@@ -831,7 +1056,7 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(ex / "pll" / "pll.npz", dm);
   }
 
-  // 12. raytrace/raytrace.npz — exact lit sphere scene matching raytrace/reference.py TRUE
+  // 12. raytrace/raytrace.npz
   if (should_write(ex / "raytrace" / "raytrace.npz", force)) {
     const int S = 32;
     const double eye_z = -3.0;
@@ -889,7 +1114,7 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(ex / "raytrace" / "raytrace.npz", dm);
   }
 
-  // 13. slowrl/slowrl.npz (uniform over admissible past blocks, matching sellab/_data.py)
+  // 13. slowrl/slowrl.npz
   if (should_write(ex / "slowrl" / "slowrl.npz", force)) {
     std::vector<double> PI(24 * 6, 0.0);
     for (int i = 0; i < 24; ++i) {
@@ -906,34 +1131,65 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(ex / "slowrl" / "slowrl.npz", dm);
   }
 
-  // 14. stories/stories.npz
+  // 14. stories/stories.npz (load real TinyStories windows from sellab if present!)
   if (should_write(ex / "stories" / "stories.npz", force)) {
-    const int64_t V = 30, Ntr = 6000, Nte = 32, L = 128;
-    std::vector<double> Str(static_cast<size_t>(Ntr));
-    for (int64_t i = 0; i < Ntr; ++i) {
-      Str[static_cast<size_t>(i)] = static_cast<double>((i * 7 + (i / 5)) % V);
-    }
-    std::vector<double> Xte(static_cast<size_t>(Nte * L)), Yte(static_cast<size_t>(Nte * L));
-    for (int64_t r = 0; r < Nte; ++r) {
-      for (int64_t c = 0; c < L; ++c) {
-        int64_t pos = r * 17 + c;
-        Xte[static_cast<size_t>(r * L + c)] = static_cast<double>((pos * 7 + (pos / 5)) % V);
-        int64_t p1 = pos + 1;
-        Yte[static_cast<size_t>(r * L + c)] = static_cast<double>((p1 * 7 + (p1 / 5)) % V);
+    bool wrote_real = false;
+    if (!sellab.empty()) {
+      fs::path sd = sellab / "examples" / "files" / "stories" / "data";
+      std::vector<double> str_v, xte_v, yte_v;
+      if (read_f32_bin(sd / "27-data.Str.bin", 4096, str_v) &&
+          read_f32_bin(sd / "29-data.Xte.bin", 256 * 128, xte_v) &&
+          read_f32_bin(sd / "30-data.Yte.bin", 256 * 128, yte_v)) {
+        DataMap dm;
+        dm["V"] = scalar_td(75.0);
+        dm["Str"] = vec_td(std::move(str_v));
+        dm["Xte"] = TensorData{{256, 128}, std::move(xte_v)};
+        dm["Yte"] = TensorData{{256, 128}, std::move(yte_v)};
+        save_npz(ex / "stories" / "stories.npz", dm);
+        wrote_real = true;
       }
     }
-    DataMap dm;
-    dm["V"] = scalar_td(static_cast<double>(V));
-    dm["Str"] = vec_td(std::move(Str));
-    dm["Xte"] = TensorData{{Nte, L}, std::move(Xte)};
-    dm["Yte"] = TensorData{{Nte, L}, std::move(Yte)};
-    save_npz(ex / "stories" / "stories.npz", dm);
+    if (!wrote_real) {
+      const char* story_snippet =
+          "Once upon a time, there was a little girl named Lily. She loved to play in the sunny "
+          "garden with her friendly dog Max. Every morning they looked for bright yellow flowers "
+          "under the tall oak tree, laughed together, and shared a sweet red apple.\n\n";
+      auto cdata = sel2metal::load_text_corpus;
+      (void)cdata;
+      std::string text;
+      while (text.size() < 24000) text += story_snippet;
+      bool present[256] = {false};
+      for (unsigned char ch : text) present[ch] = true;
+      int lut[256], V = 0;
+      for (int b = 0; b < 256; ++b) lut[b] = present[b] ? V++ : -1;
+      std::vector<double> ids(text.size());
+      for (size_t i = 0; i < text.size(); ++i) {
+        ids[i] = static_cast<double>(lut[static_cast<unsigned char>(text[i])]);
+      }
+      const int64_t Ntr = 16000, Nte = 64, L = 128;
+      std::vector<double> Str(ids.begin(), ids.begin() + Ntr);
+      std::vector<double> Xte(Nte * L), Yte(Nte * L);
+      for (int64_t r = 0; r < Nte; ++r) {
+        size_t off = static_cast<size_t>(Ntr + r * 37);
+        for (int64_t c = 0; c < L; ++c) {
+          Xte[static_cast<size_t>(r * L + c)] = ids[(off + static_cast<size_t>(c)) % ids.size()];
+          Yte[static_cast<size_t>(r * L + c)] =
+              ids[(off + static_cast<size_t>(c + 1)) % ids.size()];
+        }
+      }
+      DataMap dm;
+      dm["V"] = scalar_td(static_cast<double>(V));
+      dm["Str"] = vec_td(std::move(Str));
+      dm["Xte"] = TensorData{{Nte, L}, std::move(Xte)};
+      dm["Yte"] = TensorData{{Nte, L}, std::move(Yte)};
+      save_npz(ex / "stories" / "stories.npz", dm);
+    }
   }
 
-  // 15. swarm/swarm.npz — exact instance(8, 24, 0.75 * pi, 0.46) matching benchmark/cases.py
-  if (should_write(ex / "swarm" / "swarm.npz", force)) {
-    const int64_t N = 8, T = 24;
-    const double rot = 0.75 * kPi, frac = 0.46;
+  // 15. swarm/{swarm,swarm_gallery}.npz
+  auto write_swarm_instance = [&](const fs::path& p, int64_t N, int64_t T, double rot,
+                                  double frac) {
+    if (!should_write(p, force)) return;
     const double dmin = frac * 2.0 * std::sin(kPi / static_cast<double>(N));
     std::vector<double> P0(static_cast<size_t>(N * 2)), P1(static_cast<size_t>(N * 2));
     for (int64_t i = 0; i < N; ++i) {
@@ -953,12 +1209,14 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     dm["P0"] = TensorData{{N, 2}, std::move(P0)};
     dm["P1"] = TensorData{{N, 2}, std::move(P1)};
     dm["dmin2"] = TensorData{{N, N}, std::move(dmin2)};
-    save_npz(ex / "swarm" / "swarm.npz", dm);
-  }
+    save_npz(p, dm);
+  };
+  write_swarm_instance(ex / "swarm" / "swarm.npz", 8, 24, 0.75 * kPi, 0.46);
+  write_swarm_instance(ex / "swarm" / "swarm_gallery.npz", 24, 40, 0.98 * kPi, 0.90);
 
-  // 16. teapot/teapot.npz (120x90 ray bundle for crisp gallery rendering)
+  // 16. teapot/teapot.npz (160x120 ray bundle for crisp 3-panel gallery rendering)
   if (should_write(ex / "teapot" / "teapot.npz", force)) {
-    const int cols = 120, rows = 90;
+    const int cols = 160, rows = 120;
     const double ex0 = 0.15, ey0 = 0.85, ez0 = 4.15;
     const double tx0 = 0.05, ty0 = 0.0, tz0 = 0.0;
     double fx = tx0 - ex0, fy = ty0 - ey0, fz = tz0 - ez0;
@@ -1028,7 +1286,7 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(ex / "tline" / "match.npz", dm);
   }
 
-  // 18. transport/transport.npz (@ -> lambda CoreText glyph point clouds!)
+  // 18. transport/{transport,transport_bench}.npz (@ -> lambda CoreText glyph point clouds!)
   if (should_write(ex / "transport" / "transport.npz", force)) {
     const int64_t n = 440, m = 360;
     std::vector<double> X = sample_glyph_points(@"@", n, 101ULL);
@@ -1043,7 +1301,6 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     dm["b"] = ones_td({m}, 1.0 / static_cast<double>(m));
     save_npz(ex / "transport" / "transport.npz", dm);
   }
-  // Full 2200 x 1800 benchmark-scale transport archive
   if (should_write(ex / "transport" / "transport_bench.npz", force)) {
     const int64_t n = 2200, m = 1800;
     std::vector<double> X = sample_glyph_points(@"@", n, 101ULL);
@@ -1059,7 +1316,7 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(ex / "transport" / "transport_bench.npz", dm);
   }
 
-  // 19. turing/turing.npz (64x64 Gray-Scott mitosis pattern + 128x128 benchmark archive)
+  // 19. turing/{turing,turing_bench}.npz (128x128 Gray-Scott 5-square seeded start matching reference.py!)
   auto write_turing = [&](const fs::path& p, int64_t n, int64_t T, int64_t T0, int64_t W) {
     std::mt19937_64 trng(0);
     std::normal_distribution<double> tnd(0.0, 1.0);
@@ -1102,49 +1359,59 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(p, dm);
   };
   if (should_write(ex / "turing" / "turing.npz", force)) {
-    write_turing(ex / "turing" / "turing.npz", 64, 450, 300, 15);
+    write_turing(ex / "turing" / "turing.npz", 128, 3500, 2000, 25);
   }
   if (should_write(ex / "turing" / "turing_bench.npz", force)) {
     write_turing(ex / "turing" / "turing_bench.npz", 128, 400, 300, 15);
   }
 
-  // 20. video/video.npz (camera pan + moving foreground square block for Horn-Schunck optical flow)
+  // 20. video/{video,video_bench}.npz — Grace Hopper portrait camera pan + independently moving block!
   auto write_video = [&](const fs::path& p, int64_t n) {
-    auto tex_bg = [](double y, double x) {
-      return 0.5 + 0.25 * std::sin(0.09 * x) * std::cos(0.08 * y) +
-             0.18 * std::cos(0.04 * (x + y));
-    };
+    const double sc = static_cast<double>(n) / 192.0; // 1.0 for 192x192, 0.5 for 96x96
+    const double inv_sc = 1.0 / sc;
+    const double blk = 48.0 * sc;
     auto frame_at = [&](int t) {
       std::vector<double> fr(static_cast<size_t>(n * n), 0.0);
-      double pan_y = 1.3 * t, pan_x = 0.8 * t;
-      double box_y = 0.18 * n - 0.9 * t, box_x = 0.52 * n + 1.6 * t;
-      double blk = 0.25 * n;
+      double oy = 40.0 + 1.3 * t;
+      double ox = 40.0 + 0.8 * t;
+      double box_y = (30.0 - 0.9 * t) * sc;
+      double box_x = (100.0 + 1.6 * t) * sc;
       for (int64_t r = 0; r < n; ++r) {
         for (int64_t c = 0; c < n; ++c) {
-          double v = tex_bg(r + pan_y, c + pan_x);
-          if (r >= box_y && r < box_y + blk && c >= box_x && c < box_x + blk) {
-            double lr = r - box_y, lc = c - box_x;
-            v = 0.55 + 0.30 * std::sin(0.22 * lc) * std::sin(0.22 * lr);
+          double v = portrait_bilinear(oy + r * inv_sc, ox + c * inv_sc);
+          double tr = static_cast<double>(r) - box_y;
+          double tc = static_cast<double>(c) - box_x;
+          if (tr >= 0.0 && tr < blk - 1.0 && tc >= 0.0 && tc < blk - 1.0) {
+            v = portrait_bilinear(300.0 + tr * inv_sc, 60.0 + tc * inv_sc);
           }
           fr[static_cast<size_t>(r * n + c)] = v;
         }
       }
       return fr;
     };
-    auto I1 = frame_at(3);
-    auto I2 = frame_at(4);
+    auto I1 = frame_at(0);
+    auto I2 = frame_at(1);
     std::vector<double> Ix(static_cast<size_t>(n * n)), Iy(static_cast<size_t>(n * n)),
         It(static_cast<size_t>(n * n));
     for (int64_t r = 0; r < n; ++r) {
-      int64_t rm = std::max<int64_t>(0, r - 1), rp = std::min<int64_t>(n - 1, r + 1);
-      double dr = static_cast<double>(rp - rm);
       for (int64_t c = 0; c < n; ++c) {
-        int64_t cm = std::max<int64_t>(0, c - 1), cp = std::min<int64_t>(n - 1, c + 1);
-        double dc = static_cast<double>(cp - cm);
         size_t idx = static_cast<size_t>(r * n + c);
-        // Note: np.gradient(I1) returns (dI/drow, dI/dcol) = (Ix, Iy) in video/reference.py!
-        Ix[idx] = (I1[static_cast<size_t>(rp * n + c)] - I1[static_cast<size_t>(rm * n + c)]) / dr;
-        Iy[idx] = (I1[static_cast<size_t>(r * n + cp)] - I1[static_cast<size_t>(r * n + cm)]) / dc;
+        if (r == 0) {
+          Ix[idx] = I1[static_cast<size_t>(1 * n + c)] - I1[idx];
+        } else if (r == n - 1) {
+          Ix[idx] = I1[idx] - I1[static_cast<size_t>((n - 2) * n + c)];
+        } else {
+          Ix[idx] = 0.5 * (I1[static_cast<size_t>((r + 1) * n + c)] -
+                           I1[static_cast<size_t>((r - 1) * n + c)]);
+        }
+        if (c == 0) {
+          Iy[idx] = I1[static_cast<size_t>(r * n + 1)] - I1[idx];
+        } else if (c == n - 1) {
+          Iy[idx] = I1[idx] - I1[static_cast<size_t>(r * n + (n - 2))];
+        } else {
+          Iy[idx] = 0.5 * (I1[static_cast<size_t>(r * n + (c + 1))] -
+                           I1[static_cast<size_t>(r * n + (c - 1))]);
+        }
         It[idx] = I2[idx] - I1[idx];
       }
     }
