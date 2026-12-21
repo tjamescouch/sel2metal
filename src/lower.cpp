@@ -66,11 +66,11 @@ std::vector<double> make_param_init(const Shape& s, const std::string& kind, uin
   if (kind == "zero") return out;
   std::mt19937_64 rng(seed);
   if (kind == "glorot") {
-    double fan_in =
-        s.size() >= 2 ? static_cast<double>(s[1]) : (s.size() == 1 ? static_cast<double>(s[0]) : 1.0);
-    double fan_out = s.size() >= 1 ? static_cast<double>(s[0]) : 1.0;
-    double limit = std::sqrt(6.0 / (fan_in + fan_out));
-    std::uniform_real_distribution<double> dist(-limit, limit);
+    // sel's rule (values.py, Slot.initial): normal / sqrt(last dimension) for
+    // a matrix or larger, zeros for a vector. The numbers are not sel's (its
+    // generator is JAX's), the distribution is.
+    if (s.size() < 2) return out;
+    std::normal_distribution<double> dist(0.0, 1.0 / std::sqrt(static_cast<double>(s.back())));
     for (size_t i = 0; i < n; ++i) out[i] = dist(rng);
   } else {
     std::normal_distribution<double> dist(0.0, 0.1);
@@ -5930,6 +5930,7 @@ class Lowerer {
     reset_graph_context(&strat_g);
     ParsedStrategyExtras extras;
     target.strategy = parse_strategy_spec(name, sv.env, extras);
+    target.strategy.program_seed = opts.seed;
     quad_override = target.strategy.quad_points;
     batch_override = target.strategy.batch_size;
     samples_override = target.strategy.samples;
@@ -6634,6 +6635,7 @@ class Lowerer {
     reset_graph_context(&sg);
     ParsedStrategyExtras extras;
     StrategySpec strat = parse_strategy_spec(name, isv.env, extras);
+    strat.program_seed = opts.seed;
     if (strat.iterations > 0) K_iters = strat.iterations;
     if (K_iters <= 0) {
       throw RefuseError("'" + name + "': specify number of iterations via '" + name +

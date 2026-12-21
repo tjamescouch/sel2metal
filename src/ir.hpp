@@ -226,6 +226,7 @@ struct StrategySpec {
   int seed_lo = 0;
   int seed_hi = 0;
   bool has_seeds = false;
+  int program_seed = 0;        // LowerOptions::seed (`--seed`): moves the batches with the start
   int batch_size = 0;          // `batch B`
   int measure_rows = 0;        // `measure M`
   int warmup_steps = 0;        // `warmup W`

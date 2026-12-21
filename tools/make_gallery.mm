@@ -2010,6 +2010,7 @@ struct GalleryOutcome {
   std::string ran_src;
   std::vector<std::string> removed, added, data_changes;
   std::string drawing_lines;
+  std::string data_note;
   bool program_changed() const { return !removed.empty() || !added.empty() || !data_changes.empty(); }
 };
 
@@ -2261,6 +2262,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   std::string src = read_text_file(sel_path);
   const std::string sel_src_as_shipped = src;
   std::vector<std::string> data_changes;
+  std::string data_note;        // where the input data came from, when it is not the tool's own
+  bool stories_full = false;    // stories runs sel's program and corpus, on the GPU
   DataMap dm;
   if (!spec.npz_rel.empty()) {
     dm = sel2metal::load_data_file((data_root / spec.npz_rel).string());
@@ -2337,6 +2340,24 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
              "b0(s) = 2.1 * sqrt(max(0.01, 1.0 - 9.8696044 / lam)) * cos(pi * s)\nelastica via newton disc th: cheb(20) quad 48 start th: b0");
   } else if (nm == "heavyfilm") {
     src = edit_sel_def(src, "k", "k = 1.9");
+  } else if (nm == "stories" && sel2metal::metal_gpu_available() &&
+             fs::exists(data_root / "stories" / "stories_full.npz")) {
+    // sel's program as written, on sel's corpus, on the GPU in float32. On
+    // the CPU backend a step of this model takes about 48 s; on Metal, 0.23 s.
+    stories_full = true;
+    dm = sel2metal::load_data_file((data_root / "stories" / "stories_full.npz").string());
+    data_note = "sel's own TinyStories corpus (its cached download), normalised and split as "
+                "sel's `run.py` does: " +
+                std::to_string(dm.at("Str").values.size()) +
+                " training characters and 256 held-out windows of 128. sel's figure is of six "
+                "training segments of 350 steps; this page is of one, which is what "
+                "`stories.sel` itself asks for. After these 350 steps sel reports a held-out "
+                "loss of 1.646 in float64 and 1.620 in float32; three sel2metal seeds gave "
+                "1.748, 1.734 and 1.946. The random numbers are not sel's, so the runs are "
+                "not expected to coincide, but all three are above sel's. Speed, measured on "
+                "2026-12-21: about 0.23 s a step here (Metal, float32) against the 0.124 s "
+                "(float32) and 0.250 s (float64) a step that sel's README reports on its CPU. "
+                "On this program the GPU backend is slower than sel.";
   } else if (nm == "stories") {
     repl_all("L   = 128", "L   = 48");
     repl_all("192", "32");
@@ -2363,15 +2384,15 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       dm["Yte"] = sel2metal::TensorData{{R_keep, 48}, std::move(ysub)};
     }
   } else if (nm == "codec") {
-    repl_all("adam(0.002, 12000)", "adam(0.003, 1200)");
+    // runs as sel wrote it: the full step count takes seconds
   } else if (nm == "diffusion") {
-    repl_all("adam(0.003, 2000)", "adam(0.003, 1800)");
+    // runs as sel wrote it: the full step count takes seconds
   } else if (nm == "hello") {
-    repl_all("adam(0.05, 3000)", "adam(0.06, 1500)");
+    // runs as sel wrote it: the full step count takes seconds
   } else if (nm == "router") {
-    repl_all("adam(0.01, 2000)", "adam(0.014, 420)");
+    // runs as sel wrote it: the full step count takes seconds
   } else if (nm == "modern" || nm == "transformer") {
-    repl_all("adam(0.01, 500)", "adam(0.013, 420)");
+    // runs as sel wrote it: the full step count takes seconds
   } else if (nm == "merton") {
     repl_all("hjb via adam(0.003, 20000) disc h: cheb(6, 6) disc pc: cheb(4, 4) disc qc: cheb(6, 6) quad 20",
              "h0(t, x) = exp(-rho)\nhjb via adam(0.008, 2500) >> lbfgs(200) >> newton disc h: cheb(6, 6) disc pc: cheb(4, 4) disc qc: cheb(6, 6) quad 20 start h: h0");
@@ -2792,6 +2813,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   }
 
   RunOptions eff_ropts = ropts;
+  if (stories_full) eff_ropts.backend = EvalBackend::MetalF32;
   if (nm == "turing" ||
       (ropts.backend == EvalBackend::Auto &&
        (nm == "teapot" || nm == "aufbau" || nm == "solitons" || nm == "nls3d" ||
@@ -4623,30 +4645,40 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     }
     double v_init = std::log(dm.count("V") ? dm.at("V").values[0] : 75.0);
     double v_end = by_name.at("loss")->value[0];
-    // Evaluate one midpoint checkpoint at 45 Adam steps for realistic convergence curve
-    std::string smid = src;
-    size_t ap = smid.find("adam(0.004, 130)");
-    if (ap != std::string::npos) smid.replace(ap, 16, "adam(0.004, 45)");
-    LowerOptions lom = lopts; lom.extra_eval_targets = {"loss"};
-    auto rmid = sel2metal::execute_sel_program(smid, dm, lom, eff_ropts);
-    double v_mid = rmid.back().value[0];
-    // Two measurements, at 45 and at 130 steps, and nothing between them.
-    // ln V is not a measurement: it is what a uniform guess costs.
-    std::vector<double> st_x = {45.0, 130.0};
-    std::vector<double> st_y = {v_mid, v_end};
+    // The loss curve is measurements only: the run itself, and shorter runs of
+    // the same program (same seed) for the earlier points. Nothing between.
+    const std::string via = stories_full ? "adam(0.001, 350)" : "adam(0.004, 130)";
+    const std::vector<int> earlier = stories_full ? std::vector<int>{100, 200} : std::vector<int>{45};
+    const int last = stories_full ? 350 : 130;
+    if (src.find(via) == std::string::npos) {
+      throw std::runtime_error("stories: the via line has changed; the checkpoints cannot be run");
+    }
+    std::vector<double> st_x, st_y;
+    for (int steps : earlier) {
+      std::string sk = src;
+      sk.replace(sk.find(via), via.size(),
+                 via.substr(0, via.find(',') + 2) + std::to_string(steps) + ")");
+      LowerOptions lom = lopts; lom.extra_eval_targets = {"loss"};
+      auto rk = sel2metal::execute_sel_program(sk, dm, lom, eff_ropts);
+      st_x.push_back(steps);
+      st_y.push_back(rk.back().value[0]);
+    }
+    st_x.push_back(last);
+    st_y.push_back(v_end);
+    const double span = last;
     fig.draw_line_panel(
         panels[0],
-        {LineSeries{st_x, st_y, "the model, measured at 45 and 130 steps", kPalette[0], 2.6, false, true},
-         LineSeries{{0.0, 130.0}, {v_init, v_init}, "a uniform guess, ln V", {0.75, 0.75, 0.78, 0.7}, 1.2, true},
-         LineSeries{{0.0, 130.0}, {h1, h1}, "unigram entropy", {0.55, 0.58, 0.64, 0.85}, 1.5, true},
-         LineSeries{{0.0, 130.0}, {h2, h2}, "bigram entropy", kPalette[3], 1.7, true}},
+        {LineSeries{st_x, st_y, "the model, measured at " + std::to_string(st_x.size()) + " step counts", kPalette[0], 2.6, false, true},
+         LineSeries{{0.0, span}, {v_init, v_init}, "a uniform guess, ln V", {0.75, 0.75, 0.78, 0.7}, 1.2, true},
+         LineSeries{{0.0, span}, {h1, h1}, "unigram entropy of the training text", {0.55, 0.58, 0.64, 0.85}, 1.5, true},
+         LineSeries{{0.0, span}, {h2, h2}, "bigram entropy of the training text", kPalette[3], 1.7, true}},
         "held-out cross-entropy and n-gram baselines", "Adam step", "nats / char");
     const auto& pic = by_name.at("picture")->value;
     auto pos_x = make_iota_grid(pic.size(), 0.0, static_cast<double>(pic.size() - 1));
     fig.draw_line_panel(
         panels[1],
         {LineSeries{pos_x, pic, "held-out xent(pos)", kPalette[2], 2.4},
-         LineSeries{{0.0, static_cast<double>(pic.size() - 1)}, {h2, h2}, "bigram limit", kPalette[3], 1.5, true}},
+         LineSeries{{0.0, static_cast<double>(pic.size() - 1)}, {h2, h2}, "bigram entropy", kPalette[3], 1.5, true}},
         "held-out cross-entropy by position in the window", "context position", "nats / char");
   } else if (nm == "modern") {
     DataMap dmp;
@@ -5058,6 +5090,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   out.removed = removed_lines;
   out.added = added_lines;
   out.data_changes = data_changes;
+  out.data_note = data_note;
   out.drawing_lines = lopts.post_solve_sel;
   return out;
 }
@@ -5770,7 +5803,9 @@ std::string program_that_ran_md(const GalleryOutcome& it) {
     for (const auto& d : it.data_changes) md << "- Input data: " << d << ".\n";
     if (!it.data_changes.empty()) md << "\n";
   }
-  if (!it.spec.npz_rel.empty()) {
+  if (!it.data_note.empty()) {
+    md << "**Input data:** " << it.data_note << "\n\n";
+  } else if (!it.spec.npz_rel.empty()) {
     md << "**Input data:** `" << it.spec.npz_rel << "`, made by sel2metal's own generator "
        << "(`tools/gen_example_data.mm`), not by sel's script for this example. It can differ "
        << "from sel's data in size and in content, so the two figures at the top need not be "
@@ -5889,6 +5924,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
         << " |\n"
         << "| input data | "
         << (it.spec.npz_rel.empty() ? "none: the program is self-contained"
+            : !it.data_note.empty() ? "sel's: see [the program that ran](#the-program-that-ran)"
                                     : "sel2metal's own, not sel's: see [the program that ran]"
                                       "(#the-program-that-ran)")
         << " |\n"
@@ -6057,7 +6093,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
          << "minutes. Each such page prints the change line by line. The timed cases in the "
          << "table below run sel's programs as written.\n"
          << "- **" << std::count_if(items.begin(), items.end(), [](const GalleryOutcome& g) {
-              return !g.spec.npz_rel.empty();
+              return !g.spec.npz_rel.empty() && g.data_note.empty();
             })
          << " of the " << items.size() << " figures read input data, and that data is made by "
          << "sel2metal's own generator**, not by sel's scripts. It can differ from sel's in "

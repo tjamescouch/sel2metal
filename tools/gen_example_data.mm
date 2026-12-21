@@ -13,10 +13,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -1153,6 +1155,91 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     DataMap dm;
     dm["PI"] = TensorData{{24, 6}, std::move(PI)};
     save_npz(ex / "slowrl" / "slowrl.npz", dm);
+  }
+
+  // 14a. stories/stories_full.npz: sel's own corpus, where sel has downloaded
+  // it (its cache: $SEL_CACHE, or ~/.cache/sel), normalised and split as sel's
+  // run.py and reference.py do. Not written if the corpus is not there; the
+  // gallery then runs the small program on stories.npz and says so.
+  if (should_write(ex / "stories" / "stories_full.npz", force)) {
+    fs::path cache;
+    if (const char* c = std::getenv("SEL_CACHE")) cache = c;
+    else if (const char* home = std::getenv("HOME")) cache = fs::path(home) / ".cache" / "sel";
+    std::ifstream in(cache / "tinystories.txt", std::ios::binary);
+    if (in) {
+      std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      // reference.normalize: fold the typographic characters to ASCII...
+      const std::pair<const char*, const char*> fold[] = {
+          {"\xE2\x80\x9C", "\""}, {"\xE2\x80\x9D", "\""}, {"\xC2\x93", "\""}, {"\xC2\x94", "\""},
+          {"\xE2\x80\x98", "'"},  {"\xE2\x80\x99", "'"},  {"\xC2\x92", "'"},  {"`", "'"},
+          {"\xE2\x80\x93", "-"},  {"\xE2\x80\x94", "-"},  {"\xE2\x80\xA6", "..."},
+          {"\xC3\xA9", "e"},      {"\xC3\xB1", "n"}};
+      for (const auto& [from, to] : fold) {
+        std::string out;
+        out.reserve(raw.size());
+        const size_t fl = std::strlen(from);
+        size_t at = 0;
+        for (size_t hit; (hit = raw.find(from, at)) != std::string::npos; at = hit + fl) {
+          out.append(raw, at, hit - at);
+          out.append(to);
+        }
+        out.append(raw, at, std::string::npos);
+        raw.swap(out);
+      }
+      // ...then strip each story and join them with a blank line
+      auto is_space = [](unsigned char c) {
+        return c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == '\f' || c == '\v';
+      };
+      const std::string mark = "<|endoftext|>";
+      std::string text;
+      text.reserve(raw.size());
+      bool first = true;
+      for (size_t at = 0;;) {
+        size_t hit = raw.find(mark, at);
+        size_t lo = at, hi = (hit == std::string::npos) ? raw.size() : hit;
+        while (lo < hi && is_space(static_cast<unsigned char>(raw[lo]))) ++lo;
+        while (hi > lo && is_space(static_cast<unsigned char>(raw[hi - 1]))) --hi;
+        if (!first) text += "\n\n";
+        text.append(raw, lo, hi - lo);
+        first = false;
+        if (hit == std::string::npos) break;
+        at = hit + mark.size();
+      }
+      bool present[256] = {false};
+      bool ascii = true;
+      for (unsigned char ch : text) {
+        present[ch] = true;
+        ascii = ascii && ch < 128;
+      }
+      int lut[256], V = 0;
+      for (int b = 0; b < 256; ++b) lut[b] = present[b] ? V++ : -1;   // sorted, as sel's vocab is
+      const int64_t HOLD = 262144, L = 128, R = 256;
+      const int64_t n = static_cast<int64_t>(text.size());
+      if (ascii && n > HOLD + L) {
+        std::vector<double> ids(text.size());
+        for (size_t i = 0; i < text.size(); ++i) {
+          ids[i] = static_cast<double>(lut[static_cast<unsigned char>(text[i])]);
+        }
+        const int64_t ntr = n - HOLD, stride = (HOLD - L - 1) / R;
+        std::vector<double> Xte(static_cast<size_t>(R * L)), Yte(static_cast<size_t>(R * L));
+        for (int64_t r = 0; r < R; ++r) {
+          for (int64_t c = 0; c < L; ++c) {
+            Xte[static_cast<size_t>(r * L + c)] = ids[static_cast<size_t>(ntr + r * stride + c)];
+            Yte[static_cast<size_t>(r * L + c)] = ids[static_cast<size_t>(ntr + r * stride + c + 1)];
+          }
+        }
+        std::cout << "stories_full: " << n << " characters, vocabulary " << V << "; training on "
+                  << ntr << ", " << R << " held-out windows; first ids " << ids[0] << " " << ids[1]
+                  << " " << ids[2] << " " << ids[3] << ", last " << ids[text.size() - 2] << " "
+                  << ids[text.size() - 1] << "\n";
+        DataMap dm;
+        dm["V"] = scalar_td(static_cast<double>(V));
+        dm["Str"] = vec_td(std::vector<double>(ids.begin(), ids.begin() + ntr));
+        dm["Xte"] = TensorData{{R, L}, std::move(Xte)};
+        dm["Yte"] = TensorData{{R, L}, std::move(Yte)};
+        save_npz(ex / "stories" / "stories_full.npz", dm);
+      }
+    }
   }
 
   // 14. stories/stories.npz (load real TinyStories windows from sellab if present!)
