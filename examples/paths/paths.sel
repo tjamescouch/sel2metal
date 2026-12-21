@@ -1,0 +1,16 @@
+near(W)[i: 0..n-1, j: 0..n-1] =
+  min(min(W[max(i - 1, 0), j], W[min(i + 1, n - 1), j]),
+      min(W[i, max(j - 1, 0)], W[i, min(j + 1, n - 1)]))
+V[k: 0..K] = min(V[k-1], c + near(V[k-1]))
+V[0] = V0
+bell = V[K]
+
+up(W)[i: 0..n-1, j: 0..n-1] = W[max(i - 1, 0), j]
+dn(W)[i: 0..n-1, j: 0..n-1] = W[min(i + 1, n - 1), j]
+lf(W)[i: 0..n-1, j: 0..n-1] = W[i, max(j - 1, 0)]
+rt(W)[i: 0..n-1, j: 0..n-1] = W[i, min(j + 1, n - 1)]
+field = @+[u: [n, n]] mean(v)
+  st v - up(v) <= c, v - dn(v) <= c, v - lf(v) <= c, v - rt(v) <= c
+  where v = u * M
+
+field via lbfgs

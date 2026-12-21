@@ -1,0 +1,12 @@
+Xe : [Re, D]
+W1 : [Hh, D]
+b1 : [Hh]
+W2 : [K2, Hh]
+b2 : [K2]
+V1 : [Hh, K]
+c1 : [Hh]
+V2 : [D, Hh]
+c2 : [D]
+
+mu[r: 0..Re-1] = (W2 tanh(W1 Xe[r] + b1) + b2)[0..K-1]
+rec[r: 0..Re-1] = V2 tanh(V1 mu[r] + c1) + c2

@@ -1,0 +1,11 @@
+bend = 5.0
+h0   = 0.3
+h1   = 0.3
+
+n(h) = exp(bend * h)
+
+ray = @[v: R -> R] int[x: 0..1] n(y(x)) * sqrt(1 + yp(x)^2)
+  st y(x) >= 0
+  where y(x)  = h0 * (1 - x) + h1 * x + x * (1 - x) * v(x)
+        yp(x) = (h1 - h0) + (1 - 2 * x) * v(x) + x * (1 - x) * v'(x)
+ray via lbfgs disc v: cheb(14) quad 32

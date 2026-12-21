@@ -1,0 +1,21 @@
+Xin : [N, Din]
+Yeps : [N, Dout]
+Dtr = data(Xin, Yeps)
+
+lin(n, m) ? W[m, n], b[m] = \x. W x + b
+res(d) ? W1[d, d], b1[d], W2[d, d], b2[d] = \x. x + W2 relu(W1 x + b1) + b2
+
+net = lin(Din, 128) >> res(128) >> res(128) >> lin(128, Dout)
+
+fit = @ E[(x, y) ~ Dtr] sum((net(x) - y)^2) / Dout
+fit via adam(0.003, 2000) batch 128
+
+beta[t: 0..40] = 0.0001 + 0.2499 * t / 39
+left[t: 0..40] = left[t-1] * (1 - beta[t])
+left[0] = 1 - beta[0]
+told(Z, t)[c: 0..3] = concat(Z[c], [t / 39, sin(pi * t / 39), cos(pi * t / 39), sin(2 pi * t / 39), (c = 0) * 1.0, (c = 1) * 1.0, (c = 2) * 1.0, (c = 3) * 1.0])
+guess(Z, t)[c: 0..3] = net(told(Z, t)[c])
+back(Z, e, t) = sqrt(left[t-1] / left[t]) * (Z - sqrt(1 - left[t]) * e) + sqrt(1 - left[t-1]) * e
+sprite[k: 0..39] = back(sprite[k-1], guess(sprite[k-1], 40 - k), 40 - k)
+sprite[0] = Yeps[0..3]
+picture[r: 0..15, q: 0..15] = sprite[39, 2 * floor((15 - r) / 8) + floor(q / 8)][8 * mod(15 - r, 8) + mod(q, 8)]

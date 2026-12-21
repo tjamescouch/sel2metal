@@ -1,0 +1,10 @@
+line = @[vr: R -> R, vi: R -> R, ir: R -> R, ii: R -> R]
+  int[z: 0..l] (
+      (('[z] vr(z)) + R * ir(z) - om * L * ii(z))^2
+    + (('[z] vi(z)) + R * ii(z) + om * L * ir(z))^2
+    + (('[z] ir(z)) + G * vr(z) - om * C * vi(z))^2
+    + (('[z] ii(z)) + G * vi(z) + om * C * vr(z))^2)
+  st vr(0) = 1, vi(0) = 0,
+     vr(l) = Rl * ir(l) - Xl * ii(l),
+     vi(l) = Rl * ii(l) + Xl * ir(l)
+line via lbfgs >> newton disc vr: cheb(24) disc vi: cheb(24) disc ir: cheb(24) disc ii: cheb(24) quad 64

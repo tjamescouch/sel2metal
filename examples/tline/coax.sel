@@ -1,0 +1,10 @@
+a = 1.0
+b = 3.0
+
+cw = @[f: R -> R] int[r: a..b] pi * r * (('[r] f(r))^2)
+  st f(a) = 1, f(b) = 0
+cw via lbfgs >> newton disc f: cheb(16) quad 48
+
+lw = @[f: R -> R] int[r: a..b] pi * r * (('[r] f(r))^2)
+  st f(a) = 1, f(b) = 0
+lw via lbfgs >> newton disc f: cheb(16) quad 48

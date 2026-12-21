@@ -1,0 +1,21 @@
+-- Learning from files. make_data.py writes corpus.txt and imgs/; paths are
+-- relative to this file.  Run:  python examples/files/run_examples.py learning.sel
+
+-- next-character model from a text file, trained on minibatches
+C     = text("corpus.txt")
+V     = vocab(C)
+D     = windows(C, 1)
+tab(v) ? Wt[v, v] = \c. Wt[c]
+model = tab(V)
+chars = @ E[(x, y) ~ D] xent(model x, y)
+chars via adam(0.1, 1500) batch 256
+
+-- image classifier from a folder of class subfolders
+lin(n, m) ? W[m, n], b[m] = \x. W x + b
+I     = images("imgs", 8)
+Dtr   = train(I, 0.75)
+Dte   = test(I, 0.75)
+clf   = flat >> lin(64, 2)
+fit   = @ E[(x, y) ~ Dtr] xent(clf x, y)
+fit   via adam(0.05, 300) batch 16
+acc   = E[(x, y) ~ Dte] (top(clf x) = y)

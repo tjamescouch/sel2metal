@@ -16,14 +16,18 @@ const char* op_kind_name(OpKind k) {
     case OpKind::Neg: return "Neg";
     case OpKind::Exp: return "Exp";
     case OpKind::Log: return "Log";
+    case OpKind::Log1p: return "Log1p";
+    case OpKind::Expm1: return "Expm1";
     case OpKind::Sqrt: return "Sqrt";
     case OpKind::Sin: return "Sin";
     case OpKind::Cos: return "Cos";
     case OpKind::Tanh: return "Tanh";
+    case OpKind::Erf: return "Erf";
     case OpKind::Sigmoid: return "Sigmoid";
     case OpKind::Softplus: return "Softplus";
     case OpKind::Relu: return "Relu";
     case OpKind::Abs: return "Abs";
+    case OpKind::Floor: return "Floor";
     case OpKind::Sign: return "Sign";
     case OpKind::Step: return "Step";
     case OpKind::StopGrad: return "StopGrad";
@@ -31,6 +35,8 @@ const char* op_kind_name(OpKind k) {
     case OpKind::Sub: return "Sub";
     case OpKind::Mul: return "Mul";
     case OpKind::Div: return "Div";
+    case OpKind::Mod: return "Mod";
+    case OpKind::Atan2: return "Atan2";
     case OpKind::Pow: return "Pow";
     case OpKind::MaxElem: return "MaxElem";
     case OpKind::MinElem: return "MinElem";
@@ -54,6 +60,7 @@ const char* op_kind_name(OpKind k) {
     case OpKind::ReduceMin: return "ReduceMin";
     case OpKind::ReduceProd: return "ReduceProd";
     case OpKind::ReduceLse: return "ReduceLse";
+    case OpKind::ArgMax: return "ArgMax";
     case OpKind::Softmax: return "Softmax";
     case OpKind::Scan: return "Scan";
     case OpKind::ScanBwd: return "ScanBwd";
@@ -84,8 +91,9 @@ std::string format_ir(const IRGraph& g, const std::string& header) {
       os << "]";
     }
     if (n.op == OpKind::ReduceSum || n.op == OpKind::ReduceMax || n.op == OpKind::ReduceMin ||
-        n.op == OpKind::ReduceProd || n.op == OpKind::ReduceLse || n.op == OpKind::Softmax ||
-        n.op == OpKind::Gather || n.op == OpKind::ScatterAdd || n.op == OpKind::Concat) {
+        n.op == OpKind::ReduceProd || n.op == OpKind::ReduceLse || n.op == OpKind::ArgMax ||
+        n.op == OpKind::Softmax || n.op == OpKind::Gather || n.op == OpKind::ScatterAdd ||
+        n.op == OpKind::Concat) {
       os << " {axis=" << n.axis << (n.keepdims ? ", keepdims=true" : "") << "}";
     } else if (n.op == OpKind::Slice) {
       os << " {axis=" << n.axis << ", " << n.slice_start << ".." << n.slice_end << "}";
@@ -113,7 +121,7 @@ std::string format_ir(const IRGraph& g, const std::string& header) {
   return os.str();
 }
 
-static ValueId expand_reduced(IRGraph& g, ValueId v, const Shape& orig_shape, int axis,
+static ValueId expand_reduced(IRGraph& g, ValueId v, Shape orig_shape, int axis,
                               bool keepdims) {
   ValueId u = keepdims ? v : ir_reshape(g, v, shape_with_unit_axis(orig_shape, axis));
   return ir_broadcast(g, u, orig_shape);
@@ -152,7 +160,6 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
   for (int id = output_id; id >= 0; --id) {
     if (!adj[static_cast<size_t>(id)].has_value()) continue;
     ValueId dy = *adj[static_cast<size_t>(id)];
-    // Copy primal node by value because emitting backward ops appends to g.nodes!
     IRNode n = g.node(id);
 
     switch (n.op) {
@@ -165,8 +172,10 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
       case OpKind::CmpNe:
       case OpKind::CmpLt:
       case OpKind::CmpLe:
+      case OpKind::Floor:
       case OpKind::Sign:
       case OpKind::Step:
+      case OpKind::ArgMax:
         break;
 
       case OpKind::Neg:
@@ -177,9 +186,19 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
         acc(n.inputs[0], ir_binary(g, OpKind::Mul, dy, id));
         break;
 
+      case OpKind::Expm1:
+        acc(n.inputs[0], ir_binary(g, OpKind::Mul, dy, ir_unary(g, OpKind::Exp, n.inputs[0])));
+        break;
+
       case OpKind::Log:
         acc(n.inputs[0], ir_binary(g, OpKind::Div, dy, n.inputs[0]));
         break;
+
+      case OpKind::Log1p: {
+        ValueId one = ir_ones(g, n.shape);
+        acc(n.inputs[0], ir_binary(g, OpKind::Div, dy, ir_binary(g, OpKind::Add, one, n.inputs[0])));
+        break;
+      }
 
       case OpKind::Sqrt: {
         ValueId zero = ir_zeros(g, n.shape);
@@ -205,6 +224,15 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
         ValueId one = ir_ones(g, n.shape);
         ValueId y2 = ir_binary(g, OpKind::Mul, id, id);
         acc(n.inputs[0], ir_binary(g, OpKind::Mul, dy, ir_binary(g, OpKind::Sub, one, y2)));
+        break;
+      }
+
+      case OpKind::Erf: {
+        ValueId x = n.inputs[0];
+        ValueId x2 = ir_binary(g, OpKind::Mul, x, x);
+        ValueId c = ir_full(g, n.shape, 1.12837916709551257390); // 2 / sqrt(pi)
+        ValueId d = ir_binary(g, OpKind::Mul, c, ir_unary(g, OpKind::Exp, ir_unary(g, OpKind::Neg, x2)));
+        acc(x, ir_binary(g, OpKind::Mul, dy, d));
         break;
       }
 
@@ -258,10 +286,37 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
         break;
       }
 
+      case OpKind::Mod: {
+        ValueId a = n.inputs[0];
+        ValueId b = n.inputs[1];
+        acc(a, dy);
+        ValueId q = ir_unary(g, OpKind::Floor, ir_binary(g, OpKind::Div, a, b));
+        acc(b, ir_unary(g, OpKind::Neg, ir_binary(g, OpKind::Mul, dy, q)));
+        break;
+      }
+
+      case OpKind::Atan2: {
+        ValueId y = n.inputs[0];
+        ValueId x = n.inputs[1];
+        ValueId r2 = ir_binary(g, OpKind::Add, ir_binary(g, OpKind::Mul, x, x),
+                               ir_binary(g, OpKind::Mul, y, y));
+        ValueId zero = ir_zeros(g, n.shape);
+        ValueId pos = ir_binary(g, OpKind::CmpLt, zero, r2);
+        ValueId safe_r2 = ir_where(g, pos, r2, ir_ones(g, n.shape));
+        ValueId dy_in = ir_where(g, pos, ir_binary(g, OpKind::Div, ir_binary(g, OpKind::Mul, dy, x), safe_r2), zero);
+        ValueId dx_in = ir_where(
+            g, pos,
+            ir_unary(g, OpKind::Neg,
+                     ir_binary(g, OpKind::Div, ir_binary(g, OpKind::Mul, dy, y), safe_r2)),
+            zero);
+        acc(y, dy_in);
+        acc(x, dx_in);
+        break;
+      }
+
       case OpKind::Pow: {
         ValueId a = n.inputs[0];
         ValueId b = n.inputs[1];
-        // Check if exponent `b` is a uniform constant (e.g. x^2)
         const IRNode& bn = g.node(b);
         bool uniform_const_exp = false;
         double p_val = 0.0;
@@ -357,7 +412,7 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
         break;
 
       case OpKind::Broadcast: {
-        const Shape& sx = g.node(n.inputs[0]).shape;
+        Shape sx = g.node(n.inputs[0]).shape;
         ValueId cur = dy;
         for (size_t d = 0; d < sx.size(); ++d) {
           if (sx[d] == 1 && n.shape[d] > 1) {
@@ -378,7 +433,7 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
       }
 
       case OpKind::Slice: {
-        const Shape& sx = g.node(n.inputs[0]).shape;
+        Shape sx = g.node(n.inputs[0]).shape;
         int64_t total = sx[static_cast<size_t>(n.axis)];
         std::vector<ValueId> parts;
         if (n.slice_start > 0) {
@@ -437,7 +492,7 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
       }
 
       case OpKind::ReduceSum: {
-        const Shape& sx = g.node(n.inputs[0]).shape;
+        Shape sx = g.node(n.inputs[0]).shape;
         acc(n.inputs[0], expand_reduced(g, dy, sx, n.axis, n.keepdims));
         break;
       }
@@ -445,7 +500,7 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
       case OpKind::ReduceMax:
       case OpKind::ReduceMin: {
         ValueId x = n.inputs[0];
-        const Shape& sx = g.node(x).shape;
+        Shape sx = g.node(x).shape;
         ValueId y_exp = expand_reduced(g, id, sx, n.axis, n.keepdims);
         ValueId dy_exp = expand_reduced(g, dy, sx, n.axis, n.keepdims);
         ValueId mask = ir_binary(g, OpKind::CmpEq, x, y_exp);
@@ -457,7 +512,7 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
 
       case OpKind::ReduceProd: {
         ValueId x = n.inputs[0];
-        const Shape& sx = g.node(x).shape;
+        Shape sx = g.node(x).shape;
         ValueId zero = ir_zeros(g, sx);
         ValueId one = ir_ones(g, sx);
         ValueId zmask = ir_binary(g, OpKind::CmpEq, x, zero);
@@ -477,7 +532,7 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
 
       case OpKind::ReduceLse: {
         ValueId x = n.inputs[0];
-        const Shape& sx = g.node(x).shape;
+        Shape sx = g.node(x).shape;
         ValueId dy_exp = expand_reduced(g, dy, sx, n.axis, n.keepdims);
         ValueId sm = ir_softmax(g, x, n.axis);
         acc(x, ir_binary(g, OpKind::Mul, dy_exp, sm));
@@ -486,7 +541,7 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
 
       case OpKind::Softmax: {
         ValueId x = n.inputs[0];
-        const Shape& sx = g.node(x).shape;
+        Shape sx = g.node(x).shape;
         ValueId ydy = ir_binary(g, OpKind::Mul, id, dy);
         ValueId sum_ydy = ir_broadcast(g, ir_reduce(g, OpKind::ReduceSum, ydy, n.axis, true), sx);
         ValueId dx = ir_binary(g, OpKind::Mul, id, ir_binary(g, OpKind::Sub, dy, sum_ydy));
@@ -495,7 +550,6 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
       }
 
       case OpKind::Scan: {
-        // Differentiate forward Scan(init_window, seq_0..M-1, cap_0..C-1) -> ys [S, D]
         const auto& fwd_sub = *n.scan_sub;
         auto bwd_sub = std::make_shared<ScanSubgraph>();
         bwd_sub->graph = std::make_shared<IRGraph>(*fwd_sub.graph);
@@ -527,7 +581,6 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
         }
         bwd_sub->graph->outputs = bwd_grads;
 
-        // Compute packed output size: flat(d_init_window) + sum_m flat(d_seq_m) + sum_c flat(d_cap_c)
         int64_t total_elems = shape_numel(g.node(n.inputs[0]).shape);
         for (int m = 0; m < n.scan_num_seqs; ++m) {
           total_elems += shape_numel(g.node(n.inputs[static_cast<size_t>(1 + m)]).shape);
@@ -537,13 +590,12 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
               shape_numel(g.node(n.inputs[static_cast<size_t>(1 + n.scan_num_seqs + c)]).shape);
         }
 
-        // Inputs to ScanBwd: [init_window, ys, d_ys, seq_0..M-1, cap_0..C-1]
         IRNode bwd_node;
         bwd_node.op = OpKind::ScanBwd;
         bwd_node.shape = {total_elems};
-        bwd_node.inputs.push_back(n.inputs[0]); // init_window
-        bwd_node.inputs.push_back(id);          // ys
-        bwd_node.inputs.push_back(dy);          // d_ys
+        bwd_node.inputs.push_back(n.inputs[0]);
+        bwd_node.inputs.push_back(id);
+        bwd_node.inputs.push_back(dy);
         for (size_t k = 1; k < n.inputs.size(); ++k) {
           bwd_node.inputs.push_back(n.inputs[k]);
         }
@@ -557,7 +609,7 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
 
         int64_t offset = 0;
         for (size_t k = 0; k < n.inputs.size(); ++k) {
-          const Shape& sk = g.node(n.inputs[k]).shape;
+          Shape sk = g.node(n.inputs[k]).shape;
           int64_t len = shape_numel(sk);
           ValueId sl = ir_slice(g, packed, 0, offset, offset + len);
           acc(n.inputs[k], ir_reshape(g, sl, sk));
@@ -649,17 +701,78 @@ void prune_dead_nodes(IRGraph& g, std::vector<ValueId*> tracked_ids) {
 }
 
 void populate_selection_val_grad(CompiledTarget& target, double vjp_sign_scale) {
-  prune_dead_nodes(target.forward_graph, {&target.primary_output});
+  std::vector<ValueId*> fwd_refs = {&target.primary_output};
+  if (target.eq_output >= 0) fwd_refs.push_back(&target.eq_output);
+  if (target.ineq_output >= 0) fwd_refs.push_back(&target.ineq_output);
+  prune_dead_nodes(target.forward_graph, std::move(fwd_refs));
 
   target.val_grad_graph = target.forward_graph;
   IRGraph& g = target.val_grad_graph;
   target.raw_obj_output = target.primary_output;
-  target.loss_output =
+  ValueId base_loss =
       target.maximize ? ir_unary(g, OpKind::Neg, target.raw_obj_output) : target.raw_obj_output;
 
-  if (!g.node(target.loss_output).shape.empty()) {
+  if (!g.node(base_loss).shape.empty()) {
     throw RefuseError("selection objective '" + target.name + "' has non-scalar shape " +
-                      format_shape(g.node(target.loss_output).shape));
+                      format_shape(g.node(base_loss).shape));
+  }
+
+  auto add_al_input = [&](const std::string& in_name, const Shape& sh, double fill_val) -> ValueId {
+    IRNode in_n;
+    in_n.op = OpKind::Input;
+    in_n.name = in_name;
+    in_n.shape = sh;
+    ValueId vid = g.add_node(std::move(in_n));
+    InputSpec is;
+    is.name = in_name;
+    is.value_id = vid;
+    is.shape = sh;
+    is.default_values.assign(static_cast<size_t>(shape_numel(sh)), fill_val);
+    g.inputs.push_back(std::move(is));
+    return vid;
+  };
+
+  target.vg_eq_output = target.eq_output;
+  target.vg_ineq_output = target.ineq_output;
+
+  if (target.num_eq > 0 || target.num_ineq > 0) {
+    // Unified Augmented Lagrangian + Constraint Jacobian VJP graph:
+    // L(x) = scale * F(x) + lam . eq + 0.5 * rho * (eq . eq)
+    //      + inv_2rho * sum(max(0, mu + rho * ineq)^2 - mu^2)
+    ValueId sc_id = add_al_input("__al_scale", {}, 1.0);
+    ValueId rho_id = add_al_input("__al_rho", {}, 10.0);
+    ValueId inv2rho_id = add_al_input("__al_inv_2rho", {}, 0.05);
+
+    ValueId total_loss = ir_binary(g, OpKind::Mul, sc_id, base_loss);
+
+    if (target.num_eq > 0 && target.vg_eq_output >= 0) {
+      ValueId lam_id = add_al_input("__al_lam", {target.num_eq}, 0.0);
+      ValueId lam_dot_eq = ir_reduce(
+          g, OpKind::ReduceSum, ir_binary(g, OpKind::Mul, lam_id, target.vg_eq_output), 0, false);
+      ValueId eq_sq = ir_reduce(
+          g, OpKind::ReduceSum,
+          ir_binary(g, OpKind::Mul, target.vg_eq_output, target.vg_eq_output), 0, false);
+      ValueId half_rho = ir_binary(g, OpKind::Mul, g.add_scalar(0.5), rho_id);
+      ValueId pen_eq = ir_binary(g, OpKind::Add, lam_dot_eq,
+                                 ir_binary(g, OpKind::Mul, half_rho, eq_sq));
+      total_loss = ir_binary(g, OpKind::Add, total_loss, pen_eq);
+    }
+
+    if (target.num_ineq > 0 && target.vg_ineq_output >= 0) {
+      ValueId mu_id = add_al_input("__al_mu", {target.num_ineq}, 0.0);
+      ValueId rho_vec = ir_broadcast(g, rho_id, {target.num_ineq});
+      ValueId shifted = ir_binary(g, OpKind::Add, mu_id,
+                                  ir_binary(g, OpKind::Mul, rho_vec, target.vg_ineq_output));
+      ValueId pos_sh = ir_unary(g, OpKind::Relu, shifted);
+      ValueId diff_sq = ir_binary(g, OpKind::Sub, ir_binary(g, OpKind::Mul, pos_sh, pos_sh),
+                                  ir_binary(g, OpKind::Mul, mu_id, mu_id));
+      ValueId sum_in = ir_reduce(g, OpKind::ReduceSum, diff_sq, 0, false);
+      total_loss = ir_binary(g, OpKind::Add, total_loss,
+                             ir_binary(g, OpKind::Mul, inv2rho_id, sum_in));
+    }
+    target.loss_output = total_loss;
+  } else {
+    target.loss_output = base_loss;
   }
 
   std::vector<ValueId> wrt;
@@ -673,9 +786,13 @@ void populate_selection_val_grad(CompiledTarget& target, double vjp_sign_scale) 
   g.outputs.push_back(target.loss_output);
   g.outputs.push_back(target.raw_obj_output);
   for (ValueId gid : target.grad_outputs) g.outputs.push_back(gid);
+  if (target.vg_eq_output >= 0) g.outputs.push_back(target.vg_eq_output);
+  if (target.vg_ineq_output >= 0) g.outputs.push_back(target.vg_ineq_output);
 
   std::vector<ValueId*> refs = {&target.loss_output, &target.raw_obj_output};
   for (ValueId& gid : target.grad_outputs) refs.push_back(&gid);
+  if (target.vg_eq_output >= 0) refs.push_back(&target.vg_eq_output);
+  if (target.vg_ineq_output >= 0) refs.push_back(&target.vg_ineq_output);
   prune_dead_nodes(g, std::move(refs));
 }
 

@@ -1,0 +1,5 @@
+traj = @[p: [T1, N, 2]] ((+[t] +[i] +[d] (p[t+1, i, d] - p[t, i, d])^2)
+         + lam (+[t] +[i] +[d] (p[t+1, i, d] - 2 p[t, i, d] + p[t-1, i, d])^2)) / N
+  st p[0, i, d] = P0[i, d],
+     p[T, i, d] = P1[i, d],
+     +[d] (p[t, i, d] - p[t, j, d])^2 >= dmin2[i, j]

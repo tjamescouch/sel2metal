@@ -1,7 +1,28 @@
+# Build & Metal shader outputs
 build/
 out/
 *.o
 *.d
 *.air
 *.metallib
+*.metal
+*.dSYM/
+
+# Generated synthetic example data (recreated automatically by `make data` / `make test`
+# via tools/gen_example_data.mm; real physics data examples/xray/xray.npz is tracked)
+examples/*.npz
+examples/*/*.npz
+!examples/xray/xray.npz
+examples/corpus.txt
+examples/transformer/markov2.txt
+examples/imgs/
+
+# Cache, editors, and OS metadata
+.cache/
+.vscode/
+.idea/
+*.swp
+*~
 .DS_Store
+__pycache__/
+*.py[cod]

@@ -1,69 +1,81 @@
 # THESIS.md — what "done" means for `sel2metal`
 
-Status as of 20 Dec 2026 (`Stage 1` foundation). Each criterion has an ID, a
-machine-runnable check, and its current status. A criterion is `[x]` only when
-its check runs in `make test` and `.github/workflows/ci.yml`.
+Status as of 20 Dec 2026 (`Stage 2` full `sel` corpus & solver parity). Each
+criterion has an ID, a machine-runnable check, and its current status. A
+criterion is `[x]` only when its check runs in `make test` and
+`.github/workflows/ci.yml`.
 
 ## The thesis
 
-Selection Calculus (`sel`) states an objective, model, or recurrence from closed
-mathematical primitives, and one self-contained native compiler lowers both the
-forward value and its exact reverse-mode adjoint directly to standalone Metal
-Shading Language (`.metal`) compute shaders and Unified Memory solvers — with
-**zero Python, zero JAX, zero XLA, and zero `MPSGraph`**.
+Selection Calculus (`sel`) states an objective, variational PDE, game, bilevel
+problem, or recurrence from closed mathematical primitives, and one
+self-contained native compiler lowers both the forward value and its exact
+reverse-mode adjoint directly to standalone Metal Shading Language (`.metal`)
+compute shaders and Unified Memory solvers — with **zero Python, zero JAX, zero
+XLA, and zero `MPSGraph`**.
 
 Apple Silicon GPUs lack native IEEE-754 `double` (`fp64`) ALUs, while `sel`'s
-quasi-Newton (`lbfgs`) and second-order (`newton`) solvers rely on smooth
-stationarity well below single-precision `float32` (`~1e-7`) noise. Rather than
-falling back to Python/CPU or hiding behind opaque graph frameworks, `sel2metal`
-emits both native `f32` shaders and hardware-FMA double-float (`df64`,
-`struct df64 { float hi; float lo; }`, ~48-bit mantissa, `~4e-15` unit roundoff)
-shaders from the same Ranked Tensor SSA IR.
+quasi-Newton (`lbfgs`), second-order (`newton`), and constrained KKT solvers
+rely on smooth stationarity well below single-precision `float32` (`~1e-7`)
+noise. Rather than falling back to Python/CPU or hiding behind opaque graph
+frameworks, `sel2metal` emits both native `f32` shaders and hardware-FMA
+double-float (`df64`, `struct df64 { float hi; float lo; }`, ~48-bit mantissa,
+`~4e-15` unit roundoff) shaders from the same 51-op Ranked Tensor SSA IR.
 
-## Core (T1–T4)
+## Core & Stage-2 Corpus Parity (T1–T4)
 
-### T1. Full surface grammar parity without Python
+### T1. Full surface grammar & 95-file corpus parity without Python
 
 - [x] Native C++20 UTF-8 lexer, glue-sensitive Pratt parser, AST structural
   equality, and minimal-parenthesis ASCII & Unicode printers (`src/lexer.cpp`,
-  `src/parser.cpp`, `src/printer.cpp`) round-trip `sel`'s embedded prelude and
-  all **90 `.sel` files** in `sel/examples/files/` (`parse(to_ascii(parse(src)))
-  == parse(src)` and `parse(to_unicode(parse(src))) == parse(src)`).
-  Verified in `tests/test_main.cpp` (`test_frontend_grammar_and_roundtrip`,
-  `test_sibling_sel_corpus_90_files`).
-- [x] Native `.npy` and `.npz` ZIP/DEFLATE loader and `.npz` writer
-  (`src/npz.cpp`, using only system `libz`) ingest and emit multi-dimensional
-  `float64`/`float32`/`int32`/`int64` archives with zero Python or NumPy.
+  `src/parser.cpp`, `src/printer.cpp`) round-trip `sel`'s embedded prelude, all
+  **90 `.sel` files** in `sel/examples/files/`, and all **95 local `.sel` files**
+  in `examples/` (`parse(to_ascii(parse(src))) == parse(src)` and
+  `parse(to_unicode(parse(src))) == parse(src)`). Verified in
+  `test_frontend_grammar_and_roundtrip`, `test_sibling_sel_corpus_90_files`, and
+  `test_local_examples_corpus_95_files`.
+- [x] All **94 runnable `.sel` files** in `examples/` (5 Stage-1 + 89 runnable
+  ported `sel` examples; `rosetta.sel` is a declaration-only showcase) compile
+  to Ranked Tensor SSA + VJP and emit statically validated `F32` and `DF64`
+  Metal Shading Language shaders (`test_local_examples_corpus_95_files`).
+- [x] Native `.npy`/`.npz` ZIP/DEFLATE I/O (`src/npz.cpp`), native
+  `text`/`corpus`/`windows`/`csv`/`images` loaders (`src/data_loader.mm` via
+  `CoreGraphics` + `ImageIO` + `libz`), and `tools/gen_example_data.mm`
+  (`make data`) ingest and synthesize every example dataset with zero Python.
 
-### T2. Tensor-level reverse-mode AD (VJP) and structured `Scan` BPTT are derived
+### T2. Tensor-level reverse-mode AD (VJP), Chebyshev spectral calculus & `Scan` BPTT
 
 - [x] Batch-axis lifting (`vmap`) lowers pointwise definitions, Einstein
-  summations, soft-selection expectations (`E[j ~ %[j; tau] s] v`), dataset
-  expectations (`E[(x, y) ~ D] loss`), `map(f)`, and Gauss-Legendre integrals
-  (`int[x: a..b]`) to Ranked Tensor SSA IR (`MatMul`, `BatchedMatMul`,
-  `Softmax`, `ReduceLse`, `Gather`, `ScatterAdd`, `OneHot`) without scalar
-  unrolling.
-- [x] Recurrences (`s[0] = ...`, `s[t] = ... s[t - k]`) lower to structured
-  `OpKind::Scan`, and `build_vjp` (`src/autodiff.cpp`) derives `OpKind::ScanBwd`
-  (reverse-time backpropagation through time across arbitrary lag $K \ge 1$ and
-  time-indexed outer tensors) plus first-class SEL derivatives (`f'(x)` and
-  `'[x] g`).
+  summations, soft-selection expectations (`E[j ~ %[j; tau] s] v`), dataset and
+  Gaussian expectations (`E[(x, y) ~ D]`, `E[z ~ normal(...)]`), `map(f)`,
+  1D/2D/3D Chebyshev function-space discretizations (`disc u: cheb(N)` with
+  exact spectral derivatives), and Gauss-Legendre integrals (`int[x: a..b]`) to
+  Ranked Tensor SSA IR (`MatMul`, `BatchedMatMul`, `Softmax`, `ReduceLse`,
+  `Gather`, `ScatterAdd`, `OneHot`) without scalar unrolling.
+- [x] Single, higher-lag, and mutually coupled recurrences (`u[t]`, `v[t]`)
+  lower to structured `OpKind::Scan`, and `build_vjp` (`src/autodiff.cpp`)
+  derives `OpKind::ScanBwd` (reverse-time BPTT across arbitrary lag $K \ge 1$),
+  differentiable unrolled inner bilevel selections, and first-class SEL
+  derivatives (`f'(x)` and `'[x] g`).
 - [x] Analytical VJP gradients match central finite differences to `< 1e-8`
-  across elementwise, `MatMul`/`BatchedMatMul`, `Softmax`, `ReduceLse`,
-  `LayerNorm` (`norm`), `xent`, `Gather`/`ScatterAdd`, quadrature, lag-1 vector
-  MPC `Scan`, and lag-2 `Scan`. Verified in `test_vjp_against_finite_differences`.
+  across all smooth ops (`MatMul`/`BatchedMatMul`, `Softmax`, `ReduceLse`,
+  `norm`, `xent`, `Gather`/`ScatterAdd`, `erf`, `atan2`, `log1p`, `expm1`,
+  quadrature, lag-1 MPC `Scan`, lag-2 `Scan`, and coupled mutual recurrences).
+  Verified in `test_vjp_against_finite_differences` and
+  `test_stage2_cheb_constrained_saddle_bilevel_and_mutual_scan`.
 
 ### T3. Single closed Metal emitter, zero Python/JAX/MPSGraph
 
 - [x] `scripts/check_closed.sh` runs in `make test` and fails if any file in
-  `src/` other than `src/msl_codegen.cpp` emits Metal kernel definitions, or if
-  any file in `src/` references Python C-API, `pybind11`, `MPSGraph`, or Python
-  subprocesses.
-- [x] Every unsupported Stage 1 construct fails loudly via `RefuseError` naming
-  the construct (discrete types `Z`/`B`, function discretization `disc`,
-  non-sphere equality constraints, nested bilevel selections, non-quadratic
-  `eigen` objectives, missing recurrence base cases, cyclic definitions).
-  Verified in `test_explicit_named_refusals`.
+  `src/`, `tools/`, or `tests/` other than `src/msl_codegen.cpp` emits Metal
+  kernel definitions, if any file in `src/` or `tools/` references Python C-API,
+  `pybind11`, `MPSGraph`, or Python subprocesses, or if any `.py` file exists
+  anywhere in the repository.
+- [x] Out-of-scope constructs fail loudly via `RefuseError` naming the construct
+  (discrete decision types `Z`/`B`, 3D+ function-space unknowns without explicit
+  `disc`, unsupported non-Chebyshev discretization bases, non-quadratic `eigen`
+  objectives, unbound `?param` outside selection, missing recurrence base cases,
+  and cyclic definitions). Verified in `test_explicit_named_refusals`.
 
 ### T4. Independent referees and planted-bug falsifiability
 
@@ -78,30 +90,39 @@ shaders from the same Ranked Tensor SSA IR.
   - Scaled dot-product attention, multi-seed soft k-means (`seeds 0..4`),
     2-layer ReLU MLP on XOR (`adam` with `batch 2`), and symmetric `eigen`
     (`||v||_2 = 1`, $A v = \lambda v$ to `< 1e-12`).
+  - Chebyshev 1D Dirichlet Poisson BVP (`disc f: cheb(16)`) vs exact
+    $u^*(x) = \sin(\pi x)$ and $J[u^*] = -\pi^2 / 4$ (`< 1e-8`).
+  - Chebyshev generalized `eigen` quantum harmonic oscillator ground state
+    $E_0 = 0.5$ (`< 1e-8`) with boundary null-space projection and integral norm
+    whitening.
+  - Equality + inequality + box constrained Augmented Lagrangian capped-simplex
+    projection vs exact KKT solution `[0.4, 0.6, 0.0]` (`< 1e-5`).
+  - Bilinearly coupled minimax `Saddle` game (`@[x: [2]] ^[y: [2]]`) vs exact
+    block-linear Nash equilibrium (`< 1e-8`).
+  - Nested bilevel inner selection + `Scan` BPTT (`examples/bilevel/oscillator.sel`)
+    recovering ground-truth `[0.4, 2.5]` (`< 1e-4`).
 - [x] Four planted-bug hooks (`vjp_sign_scale`, `softmax_temp_scale`,
   `scan_lag_corrupt`, `planted_const_bias`) are verified to trip the referees in
   `test_planted_bug_falsifiability_t4`.
 - [x] `SEL2METAL_REQUIRE_GPU=1 make test` enforces live Apple Silicon GPU
-  compilation (`MTLCompileOptions.fastMathEnabled = NO` so Knuth `two_sum` is
-  exact) and numerical parity for both `F32` and `DF64` pipelines against
-  `Accelerate` `float64`, refusing to pass silently if the GPU device is hidden.
+  compilation (`MTLMathModeSafe` + `MTLMathFloatingPointFunctionsPrecise` so
+  Knuth `two_sum` is exact) and numerical parity for both `F32` and `DF64`
+  pipelines against `Accelerate` `float64`, refusing to pass silently if the GPU
+  device is hidden.
 
-## Stage 2 — Open (Not Yet Claimed)
+## Stage 3 — Open Performance Roadmap (Not Yet Claimed)
 
-- [ ] **Elementwise kernel fusion & buffer arena reuse**: Stage 1 emits one
-  Metal compute kernel per live SSA op (plus 16x16 threadgroup-tiled GEMM/BMM
-  and 256-thread tree reductions). Fusing elementwise DAG chains and sharing
-  disjoint live-range `MTLBuffer`s will cut memory bandwidth on large models.
-- [ ] **Simplex / general constrained solvers (`interior`, `auglag`)**: Stage 1
-  supports unconstrained, box-bounded (`@[w >= lo]`, `st w <= hi`), and
-  unit-sphere (`st ||v||^2 = 1` via `eigen`) problems.
-- [ ] **Chebyshev function-space discretization (`disc u: cheb(N)`)**: currently
-  refused by name in `src/lower.cpp`.
-- [ ] **Implicit differentiation of nested bilevel selections & GDA games**:
-  currently refused by name in `src/lower.cpp`.
+- [ ] **Elementwise kernel fusion & buffer arena reuse**: `sel2metal` currently
+  emits one Metal compute kernel per live SSA op (plus 16x16 threadgroup-tiled
+  GEMM/BMM and 256-thread tree reductions). Fusing elementwise DAG chains and
+  sharing disjoint live-range `MTLBuffer`s will cut memory bandwidth on large
+  models.
+- [ ] **Top-level zero-arg graph memoization for shared deep DAGs**: caching
+  shared zero-parameter tensor definitions per `IRGraph` during lowering will
+  speed up multi-channel SDF raytracing compilation (`examples/teapot/teapot.sel`).
 - [ ] **On-GPU L-BFGS / Adam state updates & wall-clock tax benchmark (`T5`)**:
-  Stage 1 dispatches the full forward + backward VJP (including multi-step
+  `sel2metal` dispatches the full forward + backward VJP (including multi-step
   `Scan` and `ScanBwd` loops) in a single `MTLCommandBuffer` per evaluation on
   Apple Silicon Unified Memory (`MTLResourceStorageModeShared`), while running
   the solver vector update on the host CPU. Benchmarking and closing the
-  wall-clock gap against hand-tuned Metal/MLX transformers is Stage 2 work.
+  wall-clock gap against hand-tuned Metal/MLX transformers is open Stage 3 work.

@@ -1,0 +1,8 @@
+mu = 2.0
+tasks = data(THtr, THva)
+
+adapt(th, a) = @[p: [d2]] ||p - a||^2 + mu ||p - th||^2
+adapt via newton
+
+meta = @[th: [d2]] E[(a, b) ~ tasks] ||adapt(th, a) - b||^2
+meta via lbfgs

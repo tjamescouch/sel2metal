@@ -1,0 +1,14 @@
+T = 400
+th[t: 0..T] = 0.8 + 0.05 * t
+
+e(kp, ki) = err
+  where ph[t: 0..T] = ph[t-1] + om[t-1] + kp * sin(th[t-1] + nz[t-1] - ph[t-1])
+        om[t: 0..T] = om[t-1] + ki * sin(th[t-1] + nz[t-1] - ph[t-1])
+        ph[0] = 0
+        om[0] = 0
+        err[t] = th[t] - ph[t]
+
+tune = @[k: [2] >= 0] (+[t] e(k[0], k[1])[t]^2) / T
+tune via lbfgs start k: k0
+
+picture = e(k[0], k[1])

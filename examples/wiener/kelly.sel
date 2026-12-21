@@ -1,0 +1,12 @@
+T  = 64
+zs[t: 0..T-1] = 0
+
+dt  = 1 / T
+mu  = 0.12
+sig = 0.35
+rf  = 0.02
+
+grow = @+[f: R] E[z ~ N(zs, 1)] log(w[T])
+  where w[t: 0..T] = w[t-1] * (1 + rf * dt + f * ((mu - rf) * dt + sig * sqrt(dt) * z[t-1])),
+        w[0] = 1
+grow via lbfgs samples 4096

@@ -1,0 +1,26 @@
+Rm = 30.0
+env(r) = r * (Rm - r) / 225.0
+rad(w)  = \r. env(r) * w(r)
+drad(w) = \r. '[r] rad(w)(r)
+sk1(r) = exp(-r)
+sk2(r) = (1.0 - r / 2.0) * exp(-r / 2.0)
+
+h1s = @[w1: R -> R] int[r: 0.0..Rm] (0.5 * drad(w1)(r)^2 - (r * (Rm - r)^2 / 50625.0) * w1(r)^2)
+  st int[r: 0.0..Rm] rad(w1)(r)^2 = 1
+h1s via newton disc w1: cheb(56) quad 96 start w1: sk1
+
+h2s = @[w2: R -> R] int[r: 0.0..Rm] (0.5 * drad(w2)(r)^2 - (r * (Rm - r)^2 / 50625.0) * w2(r)^2)
+  st int[r: 0.0..Rm] rad(w2)(r)^2 = 1,
+     int[r: 0.0..Rm] rad(w2)(r) * rad(w1)(r) = 0
+h2s via newton disc w2: cheb(56) quad 96 start w2: sk2
+
+pf(g)  = \r. r^2 * (Rm - r) * g(r) / 4000.0
+dpf(g) = \r. '[r] pf(g)(r)
+stark = @[g: R -> R] (4.0 * pi / 3.0) * ((int[r: 0.0..Rm] (0.5 * dpf(g)(r)^2 + (r * (Rm - r) * g(r) / 4000.0)^2 - r^3 * ((Rm - r) * g(r) / 4000.0)^2 + 0.5 * pf(g)(r)^2))
+        + (2.0 / sqrt(4.0 * pi)) * (int[r: 0.0..Rm] pf(g)(r) * r * rad(w1)(r)))
+stark via newton disc g: cheb(56) quad 96
+
+-- xaxis: r  (Bohr radii)
+picture[i: 0..240] = rad(w1)(ri)^2
+  where ri = Rm * i / 240
+picture_x[i: 0..240] = Rm * i / 240

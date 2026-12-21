@@ -5,17 +5,17 @@
 
 namespace sel2metal {
 
-inline ValueId ir_zeros(IRGraph& g, const Shape& s) {
+inline ValueId ir_zeros(IRGraph& g, Shape s) {
   int64_t n = shape_numel(s);
   return g.add_const(s, std::vector<double>(static_cast<size_t>(n), 0.0));
 }
 
-inline ValueId ir_ones(IRGraph& g, const Shape& s) {
+inline ValueId ir_ones(IRGraph& g, Shape s) {
   int64_t n = shape_numel(s);
   return g.add_const(s, std::vector<double>(static_cast<size_t>(n), 1.0));
 }
 
-inline ValueId ir_full(IRGraph& g, const Shape& s, double val) {
+inline ValueId ir_full(IRGraph& g, Shape s, double val) {
   int64_t n = shape_numel(s);
   return g.add_const(s, std::vector<double>(static_cast<size_t>(n), val));
 }
@@ -38,8 +38,8 @@ inline ValueId ir_unary(IRGraph& g, OpKind op, ValueId x) {
 }
 
 inline ValueId ir_binary(IRGraph& g, OpKind op, ValueId a, ValueId b) {
-  const Shape& sa = g.node(a).shape;
-  const Shape& sb = g.node(b).shape;
+  Shape sa = g.node(a).shape;
+  Shape sb = g.node(b).shape;
   if (sa != sb) {
     throw std::runtime_error(std::string("IR shape mismatch in ") + op_kind_name(op) + ": " +
                              format_shape(sa) + " vs " + format_shape(sb));
@@ -55,25 +55,25 @@ inline ValueId ir_binary(IRGraph& g, OpKind op, ValueId a, ValueId b) {
   }
   IRNode n;
   n.op = op;
-  n.shape = sa;
+  n.shape = std::move(sa);
   n.inputs = {a, b};
   return g.add_node(std::move(n));
 }
 
 inline ValueId ir_where(IRGraph& g, ValueId cond, ValueId t_val, ValueId f_val) {
-  const Shape& sc = g.node(cond).shape;
+  Shape sc = g.node(cond).shape;
   if (sc != g.node(t_val).shape || sc != g.node(f_val).shape) {
     throw std::runtime_error("IR shape mismatch in Where");
   }
   IRNode n;
   n.op = OpKind::Where;
-  n.shape = sc;
+  n.shape = std::move(sc);
   n.inputs = {cond, t_val, f_val};
   return g.add_node(std::move(n));
 }
 
-inline ValueId ir_reshape(IRGraph& g, ValueId x, const Shape& target) {
-  const Shape& sx = g.node(x).shape;
+inline ValueId ir_reshape(IRGraph& g, ValueId x, Shape target) {
+  Shape sx = g.node(x).shape;
   if (sx == target) return x;
   if (shape_numel(sx) != shape_numel(target)) {
     throw std::runtime_error("IR Reshape numel mismatch: " + format_shape(sx) + " -> " +
@@ -81,26 +81,25 @@ inline ValueId ir_reshape(IRGraph& g, ValueId x, const Shape& target) {
   }
   IRNode n;
   n.op = OpKind::Reshape;
-  n.shape = target;
+  n.shape = std::move(target);
   n.inputs = {x};
   return g.add_node(std::move(n));
 }
 
-inline ValueId ir_broadcast(IRGraph& g, ValueId x, const Shape& target) {
-  const Shape& sx = g.node(x).shape;
+inline ValueId ir_broadcast(IRGraph& g, ValueId x, Shape target) {
+  Shape sx = g.node(x).shape;
   if (sx == target) return x;
   if (sx.size() != target.size()) {
-    // Left-pad with 1s if x has smaller rank (e.g. scalar () -> [N, D])
     if (sx.size() < target.size()) {
       Shape padded(target.size() - sx.size(), 1);
       padded.insert(padded.end(), sx.begin(), sx.end());
-      x = ir_reshape(g, x, padded);
+      x = ir_reshape(g, x, std::move(padded));
     } else {
       throw std::runtime_error("IR Broadcast rank mismatch: " + format_shape(sx) + " -> " +
                                format_shape(target));
     }
   }
-  const Shape& sx2 = g.node(x).shape;
+  Shape sx2 = g.node(x).shape;
   for (size_t i = 0; i < target.size(); ++i) {
     if (sx2[i] != target[i] && sx2[i] != 1) {
       throw std::runtime_error("IR Broadcast incompatible shapes: " + format_shape(sx2) + " -> " +
@@ -109,13 +108,13 @@ inline ValueId ir_broadcast(IRGraph& g, ValueId x, const Shape& target) {
   }
   IRNode n;
   n.op = OpKind::Broadcast;
-  n.shape = target;
+  n.shape = std::move(target);
   n.inputs = {x};
   return g.add_node(std::move(n));
 }
 
 inline ValueId ir_permute(IRGraph& g, ValueId x, const std::vector<int>& perm) {
-  const Shape& sx = g.node(x).shape;
+  Shape sx = g.node(x).shape;
   if (perm.size() != sx.size()) {
     throw std::runtime_error("IR Permute rank mismatch");
   }
@@ -135,7 +134,7 @@ inline ValueId ir_permute(IRGraph& g, ValueId x, const std::vector<int>& perm) {
 }
 
 inline ValueId ir_slice(IRGraph& g, ValueId x, int axis, int64_t start, int64_t end) {
-  const Shape& sx = g.node(x).shape;
+  Shape sx = g.node(x).shape;
   if (axis < 0 || static_cast<size_t>(axis) >= sx.size()) {
     throw std::runtime_error("IR Slice axis out of range");
   }
@@ -145,7 +144,7 @@ inline ValueId ir_slice(IRGraph& g, ValueId x, int axis, int64_t start, int64_t 
   }
   IRNode n;
   n.op = OpKind::Slice;
-  n.shape = sx;
+  n.shape = std::move(sx);
   n.shape[static_cast<size_t>(axis)] = end - start;
   n.inputs = {x};
   n.axis = axis;
@@ -160,7 +159,7 @@ inline ValueId ir_concat(IRGraph& g, const std::vector<ValueId>& xs, int axis) {
   Shape out = g.node(xs[0]).shape;
   int64_t total = out[static_cast<size_t>(axis)];
   for (size_t i = 1; i < xs.size(); ++i) {
-    const Shape& si = g.node(xs[i]).shape;
+    Shape si = g.node(xs[i]).shape;
     if (si.size() != out.size()) throw std::runtime_error("IR Concat rank mismatch");
     for (size_t d = 0; d < out.size(); ++d) {
       if (static_cast<int>(d) != axis && si[d] != out[d]) {
@@ -179,8 +178,8 @@ inline ValueId ir_concat(IRGraph& g, const std::vector<ValueId>& xs, int axis) {
 }
 
 inline ValueId ir_gather(IRGraph& g, ValueId table, ValueId indices, int axis) {
-  const Shape& st = g.node(table).shape;
-  const Shape& si = g.node(indices).shape;
+  Shape st = g.node(table).shape;
+  Shape si = g.node(indices).shape;
   if (axis < 0 || static_cast<size_t>(axis) >= st.size()) {
     throw std::runtime_error("IR Gather axis out of range");
   }
@@ -218,8 +217,8 @@ inline ValueId ir_one_hot(IRGraph& g, ValueId indices, int64_t num_classes) {
 }
 
 inline ValueId ir_matmul(IRGraph& g, ValueId a, ValueId b) {
-  const Shape& sa = g.node(a).shape;
-  const Shape& sb = g.node(b).shape;
+  Shape sa = g.node(a).shape;
+  Shape sb = g.node(b).shape;
   if (sa.size() != 2 || sb.size() != 2 || sa[1] != sb[0]) {
     throw std::runtime_error("IR MatMul shape mismatch: " + format_shape(sa) + " @ " +
                              format_shape(sb));
@@ -232,8 +231,8 @@ inline ValueId ir_matmul(IRGraph& g, ValueId a, ValueId b) {
 }
 
 inline ValueId ir_bmm(IRGraph& g, ValueId a, ValueId b) {
-  const Shape& sa = g.node(a).shape;
-  const Shape& sb = g.node(b).shape;
+  Shape sa = g.node(a).shape;
+  Shape sb = g.node(b).shape;
   if (sa.size() != 3 || sb.size() != 3 || sa[0] != sb[0] || sa[2] != sb[1]) {
     throw std::runtime_error("IR BatchedMatMul shape mismatch: " + format_shape(sa) + " @ " +
                              format_shape(sb));
@@ -246,7 +245,7 @@ inline ValueId ir_bmm(IRGraph& g, ValueId a, ValueId b) {
 }
 
 inline ValueId ir_reduce(IRGraph& g, OpKind op, ValueId x, int axis, bool keepdims = false) {
-  const Shape& sx = g.node(x).shape;
+  Shape sx = g.node(x).shape;
   if (axis < 0) axis += static_cast<int>(sx.size());
   if (axis < 0 || static_cast<size_t>(axis) >= sx.size()) {
     throw std::runtime_error("IR Reduce axis out of range");
@@ -268,15 +267,19 @@ inline ValueId ir_reduce(IRGraph& g, OpKind op, ValueId x, int axis, bool keepdi
   return g.add_node(std::move(n));
 }
 
+inline ValueId ir_argmax(IRGraph& g, ValueId x, int axis) {
+  return ir_reduce(g, OpKind::ArgMax, x, axis, false);
+}
+
 inline ValueId ir_softmax(IRGraph& g, ValueId x, int axis) {
-  const Shape& sx = g.node(x).shape;
+  Shape sx = g.node(x).shape;
   if (axis < 0) axis += static_cast<int>(sx.size());
   if (axis < 0 || static_cast<size_t>(axis) >= sx.size()) {
     throw std::runtime_error("IR Softmax axis out of range");
   }
   IRNode n;
   n.op = OpKind::Softmax;
-  n.shape = sx;
+  n.shape = std::move(sx);
   n.inputs = {x};
   n.axis = axis;
   return g.add_node(std::move(n));

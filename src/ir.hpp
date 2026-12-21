@@ -6,6 +6,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace sel2metal {
@@ -40,14 +41,18 @@ enum class OpKind {
   Neg,
   Exp,
   Log,
+  Log1p,
+  Expm1,
   Sqrt,
   Sin,
   Cos,
   Tanh,
+  Erf,
   Sigmoid,
   Softplus,
   Relu,
   Abs,
+  Floor,
   Sign,
   Step,
   StopGrad,
@@ -57,6 +62,8 @@ enum class OpKind {
   Sub,
   Mul,
   Div,
+  Mod,
+  Atan2,
   Pow,
   MaxElem,
   MinElem,
@@ -88,6 +95,7 @@ enum class OpKind {
   ReduceMin,
   ReduceProd,
   ReduceLse,
+  ArgMax,
   Softmax,
 
   // Structured recurrence scan & reverse-mode BPTT scan
@@ -131,7 +139,7 @@ struct IRNode {
   // Attributes
   std::string name;               // Input / Param debug name
   std::vector<double> const_data; // Const values (row-major)
-  int axis = 0;                   // Reduce*, Softmax, Slice, Concat, Gather, ScatterAdd
+  int axis = 0;                   // Reduce*, ArgMax, Softmax, Slice, Concat, Gather, ScatterAdd
   int64_t slice_start = 0;        // Slice
   int64_t slice_end = 0;          // Slice
   int64_t num_classes = 0;        // OneHot
@@ -147,6 +155,12 @@ struct IRNode {
   std::shared_ptr<ScanSubgraph> scan_sub;
 };
 
+struct ChebFuncMeta {
+  bool is_cheb = false;
+  std::vector<std::pair<double, double>> domains; // [a_k, b_k] per input variable
+  int out_dim = 0;                                // 0 for scalar R, k > 0 for vector R[k]
+};
+
 struct ParamSpec {
   std::string name;
   ValueId value_id = -1;
@@ -155,6 +169,8 @@ struct ParamSpec {
   double lower_bound = -std::numeric_limits<double>::infinity();
   double upper_bound = std::numeric_limits<double>::infinity();
   std::string init_kind = "zero"; // "zero", "glorot", "normal"
+  bool has_explicit_start = false;
+  ChebFuncMeta cheb_meta;
 
   bool has_bounds() const {
     return lower_bound > -std::numeric_limits<double>::infinity() ||
@@ -199,9 +215,10 @@ struct IRGraph {
 };
 
 struct SolverStageSpec {
-  std::string method = "auto"; // "auto", "lbfgs", "newton", "adam", "sgd", "eigen"
+  // "auto", "lbfgs", "newton", "lsq", "adam", "sgd", "eigen", "grid", "nelder", "gda", "eg", "rule"
+  std::string method = "auto";
   double lr = 1e-2;
-  int steps = 0;               // 0 = solver default
+  int steps = 0; // 0 = solver default
 };
 
 struct StrategySpec {
@@ -210,14 +227,22 @@ struct StrategySpec {
   int seed_hi = 0;
   bool has_seeds = false;
   int batch_size = 0;          // `batch B`
+  int measure_rows = 0;        // `measure M`
+  int warmup_steps = 0;        // `warmup W`
+  bool cosine_decay = false;   // `decay cosine`
   int quad_points = 0;         // `quad N`
   int samples = 64;            // `samples N`
+  int iterations = 0;          // `iterations K` (for iterated selection recurrences)
+  int rule_steps = 0;          // `steps N` (for `via rule(step) steps N`)
+  std::vector<double> grid_values; // explicit 1D search grid for `via grid(...)`
+  bool grid_positive = false;
 };
 
 enum class TaskKind {
-  Evaluate,   // Pure tensor expression evaluation (e.g. C, attn, recurrence, gradient)
-  Selection,  // @ / @+ / _ / ^ continuous optimization over decision variables
-  Eigen,      // Symmetric eigenvalue problem (`@[v: [n]] v . (A v) st ||v||^2 = 1 via eigen`)
+  Evaluate,   // Pure tensor expression evaluation (e.g. C, attn, recurrence, gradient, picture)
+  Selection,  // @ / @+ / _ / ^ continuous optimization (unconstrained, box-bounded, or AL-constrained)
+  Eigen,      // Generalized symmetric eigenvalue problem (`A x = lambda B x` on linear null space)
+  Saddle,     // Two-player min-max saddle problem (`@[x] ^[y] f(x, y)`)
 };
 
 struct CompiledTarget {
@@ -230,15 +255,26 @@ struct CompiledTarget {
   IRGraph forward_graph;
   ValueId primary_output = -1;     // objective scalar (for Selection) or evaluated tensor (for Evaluate)
 
-  // Populated by autodiff for Selection targets:
-  IRGraph val_grad_graph;
-  ValueId loss_output = -1;        // minimization loss (+obj or -obj if maximize)
-  ValueId raw_obj_output = -1;     // original objective value
-  std::vector<ValueId> grad_outputs; // 1-to-1 with val_grad_graph.params
+  // Optional flattened equality (`c_eq(x) = 0`) and inequality (`c_ineq(x) <= 0`) residuals in forward_graph:
+  ValueId eq_output = -1;
+  ValueId ineq_output = -1;
+  int64_t num_eq = 0;
+  int64_t num_ineq = 0;
 
-  // For TaskKind::Eigen:
-  Shape eigen_matrix_shape;
-  std::vector<double> eigen_matrix; // symmetric [N, N] matrix extracted from quadratic form
+  // Populated by autodiff for Selection / Eigen / Saddle targets:
+  IRGraph val_grad_graph;
+  ValueId loss_output = -1;        // minimization loss (or Augmented Lagrangian when constrained)
+  ValueId raw_obj_output = -1;     // original unscaled objective value
+  std::vector<ValueId> grad_outputs; // 1-to-1 with val_grad_graph.params
+  ValueId vg_eq_output = -1;       // remapped eq_output inside val_grad_graph (if num_eq > 0)
+  ValueId vg_ineq_output = -1;     // remapped ineq_output inside val_grad_graph (if num_ineq > 0)
+
+  // For TaskKind::Saddle: params[0..num_outer_params-1] belong to outer player, rest to inner player
+  size_t num_outer_params = 0;
+
+  // For `via rule(step)`: one compiled step IRGraph per decision parameter + number of state tensors
+  int rule_num_states = 0;
+  std::vector<IRGraph> rule_step_graphs;
 
   StrategySpec strategy;
 };

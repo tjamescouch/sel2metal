@@ -50,6 +50,14 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
     os << "inline Scalar s_sqrt(Scalar a) { return sqrt(a); }\n";
     os << "inline Scalar s_exp(Scalar a) { return precise::exp(a); }\n";
     os << "inline Scalar s_log(Scalar a) { return precise::log(a); }\n";
+    os << "inline Scalar s_log1p(Scalar a) {\n"
+          "  if (fabs(a) < 1e-4f) return fma(-0.5f * a + (1.0f / 3.0f) * a * a, a, a);\n"
+          "  return precise::log(1.0f + a);\n"
+          "}\n";
+    os << "inline Scalar s_expm1(Scalar a) {\n"
+          "  if (fabs(a) < 1e-3f) return fma(0.5f * a + (1.0f / 6.0f) * a * a, a, a);\n"
+          "  return precise::exp(a) - 1.0f;\n"
+          "}\n";
     os << "inline Scalar s_sin(Scalar a) { return precise::sin(a); }\n";
     os << "inline Scalar s_cos(Scalar a) { return precise::cos(a); }\n";
     os << "inline Scalar s_tanh(Scalar a) {\n"
@@ -57,6 +65,14 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "  float e2 = precise::exp(-2.0f * fabs(x));\n"
           "  float t = (1.0f - e2) / (1.0f + e2);\n"
           "  return x >= 0.0f ? t : -t;\n"
+          "}\n";
+    os << "inline Scalar s_erf(Scalar a) {\n"
+          "  float sg = a >= 0.0f ? 1.0f : -1.0f;\n"
+          "  float x = fabs(a);\n"
+          "  if (x >= 4.0f) return sg;\n"
+          "  float t = 1.0f / (1.0f + 0.3275911f * x);\n"
+          "  float poly = (((((1.061405429f * t - 1.453152027f) * t) + 1.421413741f) * t - 0.284496736f) * t + 0.254829592f) * t;\n"
+          "  return sg * (1.0f - poly * precise::exp(-x * x));\n"
           "}\n";
     os << "inline Scalar s_sigmoid(Scalar a) {\n"
           "  return a >= 0.0f ? (1.0f / (1.0f + precise::exp(-a)))\n"
@@ -66,6 +82,9 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "  return max(a, 0.0f) + precise::log(1.0f + precise::exp(-fabs(a)));\n"
           "}\n";
     os << "inline Scalar s_abs(Scalar a) { return fabs(a); }\n";
+    os << "inline Scalar s_floor(Scalar a) { return floor(a); }\n";
+    os << "inline Scalar s_mod(Scalar a, Scalar b) { return a - b * floor(a / b); }\n";
+    os << "inline Scalar s_atan2(Scalar y, Scalar x) { return atan2(y, x); }\n";
     os << "inline Scalar s_pow(Scalar a, Scalar b) {\n"
           "  if (b == 2.0f) return a * a;\n"
           "  if (b == 1.0f) return a;\n"
@@ -246,6 +265,74 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "inline df64 s_abs(df64 a) {\n"
           "  return (a.hi > 0.0f || (a.hi == 0.0f && a.lo >= 0.0f)) ? a : df_neg(a);\n"
           "}\n"
+          "inline df64 s_floor(df64 a) {\n"
+          "  float f = floor(a.hi);\n"
+          "  if (f == a.hi) return df_add(df64{f, 0.0f}, df64{floor(a.lo), 0.0f});\n"
+          "  return df64{f, 0.0f};\n"
+          "}\n"
+          "inline df64 s_mod(df64 a, df64 b) {\n"
+          "  return df_sub(a, df_mul(b, s_floor(df_div(a, b))));\n"
+          "}\n"
+          "inline df64 s_log1p(df64 a) {\n"
+          "  if (fabs(a.hi) < 0.5f) {\n"
+          "    df64 u = df_div(a, df_add(df64{2.0f, 0.0f}, a));\n"
+          "    df64 u2 = df_mul(u, u);\n"
+          "    df64 p = s_zero();\n"
+          "    for (int k = 31; k >= 1; k -= 2) {\n"
+          "      df64 inv_k = df_div(s_one(), df64{float(k), 0.0f});\n"
+          "      p = df_add(inv_k, df_mul(u2, p));\n"
+          "    }\n"
+          "    df64 res = df_mul(u, p);\n"
+          "    return df64{2.0f * res.hi, 2.0f * res.lo};\n"
+          "  }\n"
+          "  return s_log(df_add(s_one(), a));\n"
+          "}\n"
+          "inline df64 s_expm1(df64 a) {\n"
+          "  if (fabs(a.hi) < 0.5f) {\n"
+          "    df64 p = s_one();\n"
+          "    for (int k = 20; k >= 2; --k) {\n"
+          "      p = df_add(s_one(), df_div(df_mul(a, p), df64{float(k), 0.0f}));\n"
+          "    }\n"
+          "    return df_mul(a, p);\n"
+          "  }\n"
+          "  return df_sub(s_exp(a), s_one());\n"
+          "}\n"
+          "inline df64 s_erf(df64 a) {\n"
+          "  if (isnan(a.hi)) return df64{NAN, 0.0f};\n"
+          "  bool neg = (a.hi < 0.0f) || (a.hi == 0.0f && a.lo < 0.0f);\n"
+          "  df64 x = neg ? df_neg(a) : a;\n"
+          "  if (x.hi >= 5.6f) return neg ? df64{-1.0f, 0.0f} : s_one();\n"
+          "  df64 x2 = df_mul(x, x);\n"
+          "  df64 two_x2 = df64{2.0f * x2.hi, 2.0f * x2.lo};\n"
+          "  df64 term = s_one();\n"
+          "  for (int k = 150; k >= 1; --k) {\n"
+          "    df64 denom = df64{float(2 * k + 1), 0.0f};\n"
+          "    term = df_add(s_one(), df_div(df_mul(two_x2, term), denom));\n"
+          "  }\n"
+          "  df64 two_over_sqrt_pi = df64{0x1.20dd76p+0f, -0x1.f7ac92p-25f};\n"
+          "  df64 res = df_mul(two_over_sqrt_pi, df_mul(x, df_mul(s_exp(df_neg(x2)), term)));\n"
+          "  if (res.hi > 1.0f || (res.hi == 1.0f && res.lo > 0.0f)) res = s_one();\n"
+          "  return neg ? df_neg(res) : res;\n"
+          "}\n"
+          "inline df64 s_atan2(df64 y, df64 x) {\n"
+          "  if (isnan(y.hi) || isnan(x.hi)) return df64{NAN, 0.0f};\n"
+          "  if (y.hi == 0.0f && y.lo == 0.0f && x.hi == 0.0f && x.lo == 0.0f) return s_zero();\n"
+          "  if (!isfinite(y.hi) || !isfinite(x.hi)) return df64{atan2(y.hi, x.hi), 0.0f};\n"
+          "  float m = max(fabs(y.hi), fabs(x.hi));\n"
+          "  float sc = (m > 0x1.0p+50f) ? 0x1.0p-64f : ((m > 0.0f && m < 0x1.0p-50f) ? 0x1.0p+64f : 1.0f);\n"
+          "  df64 ys = df64{y.hi * sc, y.lo * sc};\n"
+          "  df64 xs = df64{x.hi * sc, x.lo * sc};\n"
+          "  df64 t0 = df64{atan2(ys.hi + ys.lo, xs.hi + xs.lo), 0.0f};\n"
+          "  df64 s0 = s_sin(t0);\n"
+          "  df64 c0 = s_cos(t0);\n"
+          "  df64 num = df_sub(df_mul(ys, c0), df_mul(xs, s0));\n"
+          "  df64 den = df_add(df_mul(xs, c0), df_mul(ys, s0));\n"
+          "  df64 u = df_div(num, den);\n"
+          "  df64 u2 = df_mul(u, u);\n"
+          "  df64 third = df64{0x1.555556p-2f, -0x1.555556p-27f};\n"
+          "  df64 dt = df_mul(u, df_sub(s_one(), df_mul(third, u2)));\n"
+          "  return df_add(t0, dt);\n"
+          "}\n"
           "inline df64 s_pow(df64 a, df64 b) {\n"
           "  if (b.hi == 2.0f && b.lo == 0.0f) return df_mul(a, a);\n"
           "  if (b.hi == 1.0f && b.lo == 0.0f) return a;\n"
@@ -380,14 +467,18 @@ class GraphEmitter {
         case OpKind::Neg:
         case OpKind::Exp:
         case OpKind::Log:
+        case OpKind::Log1p:
+        case OpKind::Expm1:
         case OpKind::Sqrt:
         case OpKind::Sin:
         case OpKind::Cos:
         case OpKind::Tanh:
+        case OpKind::Erf:
         case OpKind::Sigmoid:
         case OpKind::Softplus:
         case OpKind::Relu:
         case OpKind::Abs:
+        case OpKind::Floor:
         case OpKind::Sign:
         case OpKind::Step: {
           int in0 = plan.node_to_buf.at(n.inputs[0]);
@@ -395,14 +486,18 @@ class GraphEmitter {
           if (n.op == OpKind::Neg) expr_str = "s_neg(x)";
           else if (n.op == OpKind::Exp) expr_str = "s_exp(x)";
           else if (n.op == OpKind::Log) expr_str = "s_log(x)";
+          else if (n.op == OpKind::Log1p) expr_str = "s_log1p(x)";
+          else if (n.op == OpKind::Expm1) expr_str = "s_expm1(x)";
           else if (n.op == OpKind::Sqrt) expr_str = "s_sqrt(x)";
           else if (n.op == OpKind::Sin) expr_str = "s_sin(x)";
           else if (n.op == OpKind::Cos) expr_str = "s_cos(x)";
           else if (n.op == OpKind::Tanh) expr_str = "s_tanh(x)";
+          else if (n.op == OpKind::Erf) expr_str = "s_erf(x)";
           else if (n.op == OpKind::Sigmoid) expr_str = "s_sigmoid(x)";
           else if (n.op == OpKind::Softplus) expr_str = "s_softplus(x)";
           else if (n.op == OpKind::Relu) expr_str = "s_gt_zero(x) ? x : s_zero()";
           else if (n.op == OpKind::Abs) expr_str = "s_abs(x)";
+          else if (n.op == OpKind::Floor) expr_str = "s_floor(x)";
           else if (n.op == OpKind::Sign)
             expr_str = "s_gt_zero(x) ? s_one() : (s_lt_zero(x) ? s_neg(s_one()) : s_zero())";
           else if (n.op == OpKind::Step) expr_str = "s_gt_zero(x) ? s_one() : s_zero()";
@@ -422,6 +517,8 @@ class GraphEmitter {
         case OpKind::Sub:
         case OpKind::Mul:
         case OpKind::Div:
+        case OpKind::Mod:
+        case OpKind::Atan2:
         case OpKind::Pow:
         case OpKind::MaxElem:
         case OpKind::MinElem:
@@ -436,6 +533,8 @@ class GraphEmitter {
           else if (n.op == OpKind::Sub) expr_str = "s_sub(a, b)";
           else if (n.op == OpKind::Mul) expr_str = "s_mul(a, b)";
           else if (n.op == OpKind::Div) expr_str = "s_div(a, b)";
+          else if (n.op == OpKind::Mod) expr_str = "s_mod(a, b)";
+          else if (n.op == OpKind::Atan2) expr_str = "s_atan2(a, b)";
           else if (n.op == OpKind::Pow) expr_str = "s_pow(a, b)";
           else if (n.op == OpKind::MaxElem) expr_str = "s_max(a, b)";
           else if (n.op == OpKind::MinElem) expr_str = "s_min(a, b)";
@@ -541,8 +640,6 @@ class GraphEmitter {
         case OpKind::Concat: {
           int64_t outer, total_dim, inner;
           split_axis_dims(n.shape, n.axis, outer, total_dim, inner);
-          // Emit one clean slice-insert kernel per input so arbitrary input counts never hit
-          // buffer argument limits!
           int64_t offset = 0;
           for (size_t k = 0; k < n.inputs.size(); ++k) {
             ValueId inp = n.inputs[k];
@@ -757,7 +854,6 @@ class GraphEmitter {
           int64_t outer, dim, inner;
           split_axis_dims(sx, n.axis, outer, dim, inner);
 
-          // When outer * inner == 1 and dim >= 256, use a 256-thread threadgroup parallel tree reduction!
           if (nelem == 1 && dim >= 256 && (n.op == OpKind::ReduceSum || n.op == OpKind::ReduceMax ||
                                            n.op == OpKind::ReduceMin)) {
             std::string init_expr = (n.op == OpKind::ReduceSum) ? "s_zero()"
@@ -837,6 +933,29 @@ class GraphEmitter {
             os << "}\n\n";
             plan.steps.push_back(make_1d_step(kname, {in0, out_buf}, nelem));
           }
+          break;
+        }
+
+        case OpKind::ArgMax: {
+          int in0 = plan.node_to_buf.at(n.inputs[0]);
+          const Shape& sx = g.node(n.inputs[0]).shape;
+          int64_t outer, dim, inner;
+          split_axis_dims(sx, n.axis, outer, dim, inner);
+          os << "kernel void " << kname << "(device const Scalar* x [[buffer(0)]],\n"
+             << "                          device Scalar* out [[buffer(1)]],\n"
+             << "                          uint gid [[thread_position_in_grid]]) {\n"
+             << "  if (gid >= " << nelem << "u) return;\n"
+             << "  uint o = gid / " << inner << "u;\n"
+             << "  uint i = gid % " << inner << "u;\n"
+             << "  Scalar best = x[(o * " << dim << "u) * " << inner << "u + i];\n"
+             << "  uint best_d = 0u;\n"
+             << "  for (uint d = 1u; d < " << dim << "u; ++d) {\n"
+             << "    Scalar v = x[(o * " << dim << "u + d) * " << inner << "u + i];\n"
+             << "    if (s_lt(best, v)) { best = v; best_d = d; }\n"
+             << "  }\n"
+             << "  out[gid] = s_from_f32(float(best_d));\n"
+             << "}\n\n";
+          plan.steps.push_back(make_1d_step(kname, {in0, out_buf}, nelem));
           break;
         }
 

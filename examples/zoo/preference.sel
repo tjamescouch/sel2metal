@@ -1,0 +1,29 @@
+pi(W, c)      = %[a] -W[c, a]
+logp(W, c, a) = log pi(W, c) a
+lsig(x)       = -softplus(-x)
+
+prompts = data(zoo_cs)
+score(W) = E[c ~ prompts] E[a ~ pi(W, c)] zoo_r[c, a]
+klref(W) = E[c ~ prompts] E[a ~ pi(W, c)] (logp(W, c, a) - logp(zoo_W0, c, a))
+
+P = data(zoo_pc, zoo_pw, zoo_pl)
+dlp(W, c, a) = logp(W, c, a) - logp(zoo_W0, c, a)
+
+b   = 0.3
+tau = 0.3
+bs  = 2.0
+gam = 1.0
+lam = 1.0
+
+dpo = @+[W: [zoo_C, zoo_K]] E[(c, w, l) ~ P] lsig(b (dlp(W, c, w) - dlp(W, c, l)))
+dpo via lbfgs
+
+ipo = @[W: [zoo_C, zoo_K]] E[(c, w, l) ~ P] (dlp(W, c, w) - dlp(W, c, l) - 1 / (2 tau))^2
+ipo via lbfgs
+
+simpo = @+[W: [zoo_C, zoo_K]] E[(c, w, l) ~ P] lsig(bs (logp(W, c, w) - logp(W, c, l)) - gam)
+simpo via lbfgs
+
+orpo = @+[W: [zoo_C, zoo_K]] E[(c, w, l) ~ P] (logp(W, c, w) + lam lsig(lodds(W, c, w) - lodds(W, c, l)))
+  where lodds(W, c, a) = logp(W, c, a) - log(1 - pi(W, c) a + 1e-9)
+orpo via lbfgs

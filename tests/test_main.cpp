@@ -549,11 +549,15 @@ lam_min = _[v: [3]] (v . (A v)) st ||v||^2 = 1
 void test_explicit_named_refusals() {
   // Discrete decision type
   CHECK_THROWS(RefuseError, compile_sel_source("x = @[k: Z] (k - 3)^2"));
-  // Function-space unknown without disc
-  CHECK_THROWS(RefuseError, compile_sel_source("u = @[f: R -> R] int[t: 0..1] f(t)^2"));
-  // General equality constraint (non-sphere)
-  CHECK_THROWS(RefuseError,
-               compile_sel_source("w = @[x: [2]] (x[0]^2 + x[1]^2) st x[0] + x[1] = 1"));
+  // 3D+ function-space unknown without explicit disc
+  CHECK_THROWS(
+      RefuseError,
+      compile_sel_source(
+          "u = @[f: (R, R, R) -> R] int[x: 0..1, y: 0..1, z: 0..1] f(x, y, z)^2"));
+  // Unsupported non-Chebyshev discretization basis
+  CHECK_THROWS(
+      RefuseError,
+      compile_sel_source("u = @[f: R -> R] int[t: 0..1] f(t)^2\nu via lbfgs disc f: mlp(2, 16)"));
   // Non-quadratic objective given to eigen
   CHECK_THROWS(RefuseError,
                run_target(compile_sel_source("v = @[x: [2]] sin(x[0]) st ||x||^2 = 1").targets[0]));
@@ -626,6 +630,176 @@ void test_planted_bug_falsifiability_t4() {
   }
 }
 
+void test_local_examples_corpus_95_files() {
+  fs::path ex_dir = "examples";
+  CHECK(fs::exists(ex_dir));
+
+  std::vector<fs::path> sel_files;
+  for (const auto& entry : fs::recursive_directory_iterator(ex_dir)) {
+    if (entry.is_regular_file() && entry.path().extension() == ".sel") {
+      sel_files.push_back(entry.path());
+    }
+  }
+  std::sort(sel_files.begin(), sel_files.end());
+  CHECK(sel_files.size() == 95);
+
+  int runnable_count = 0;
+  for (const auto& p : sel_files) {
+    std::string src = read_file_str(p);
+    auto stmts = parse_program(src);
+    if (!program_equal(parse_program(to_ascii(stmts)), stmts)) {
+      throw std::runtime_error("ASCII round-trip AST mismatch on " + p.string());
+    }
+    if (!program_equal(parse_program(to_unicode(stmts)), stmts)) {
+      throw std::runtime_error("Unicode round-trip AST mismatch on " + p.string());
+    }
+
+    if (p.filename() == "rosetta.sel") {
+      continue; // Grammar/type/module showcase with zero runnable targets
+    }
+
+    DataMap data;
+    fs::path dir = p.parent_path();
+    fs::path stem_npz = dir / (p.stem().string() + ".npz");
+    fs::path data_npz = dir / "data.npz";
+    if (fs::exists(stem_npz) && fs::is_regular_file(stem_npz)) {
+      data = load_data_file(stem_npz.string());
+    } else if (fs::exists(data_npz) && fs::is_regular_file(data_npz)) {
+      data = load_data_file(data_npz.string());
+    }
+
+    LowerOptions lopts;
+    lopts.base_dir = dir.string();
+    if (p.filename() == "teapot.sel") {
+      // teapot.sel has 33 top-level raytracing bindings sharing the full 200-step SDF + AD pipeline;
+      // compile the full tone-mapped channel target once so the test suite runs in ~12s instead of 50s.
+      lopts.target_name = "green";
+    }
+
+    CompiledProgram prog = compile_sel_source(src, data, lopts);
+    CHECK(!prog.targets.empty());
+    for (const auto& t : prog.targets) {
+      const IRGraph& g = (t.kind == TaskKind::Evaluate) ? t.forward_graph : t.val_grad_graph;
+      validate_msl_static(compile_msl(g, CodegenOptions{Precision::F32, 0.0}));
+      validate_msl_static(compile_msl(g, CodegenOptions{Precision::DF64, 0.0}));
+      for (const auto& rg : t.rule_step_graphs) {
+        validate_msl_static(compile_msl(rg, CodegenOptions{Precision::F32, 0.0}));
+        validate_msl_static(compile_msl(rg, CodegenOptions{Precision::DF64, 0.0}));
+      }
+    }
+    ++runnable_count;
+  }
+  CHECK(runnable_count == 94);
+  std::cout << "    (verified 95/95 local .sel AST round-trips + 94/94 F32 & DF64 MSL compilations)\n";
+}
+
+void test_stage2_cheb_constrained_saddle_bilevel_and_mutual_scan() {
+  constexpr double kPi = 3.14159265358979323846;
+
+  // 1. Chebyshev 1D Dirichlet Poisson BVP: -f''(x) = pi^2 sin(pi x), f(0)=0, f(1)=0 -> f*(x) = sin(pi x)
+  const char* bvp_src = R"(
+u = @[f: R -> R] int[x: 0..1] (0.5 * f'(x)^2 - pi^2 * sin(pi * x) * f(x)) st f(0) = 0, f(1) = 0
+u via lbfgs >> newton disc f: cheb(16)
+vals = [u(0.5), u(0.25)]
+)";
+  auto r_bvp = execute_sel_program(bvp_src);
+  CHECK(r_bvp.size() == 1);
+  CHECK_NEAR(r_bvp[0].objective, -0.25 * kPi * kPi, 1e-8);
+  CHECK(r_bvp[0].constraint_violation < 1e-10);
+  auto r_vals = execute_sel_program(bvp_src, {}, target_opts("vals"));
+  CHECK(r_vals.size() == 1);
+  CHECK_NEAR(r_vals[0].value[0], 1.0, 1e-8);
+  CHECK_NEAR(r_vals[0].value[1], std::sqrt(0.5), 1e-8);
+
+  auto p_bvp = compile_sel_source(bvp_src, {}, target_opts("u"));
+  ExecutionInputs bvp_in;
+  bvp_in.params.push_back(std::vector<double>(16, 0.05));
+  bvp_in.inputs["__al_scale"] = {1.0};
+  bvp_in.inputs["__al_rho"] = {10.0};
+  bvp_in.inputs["__al_inv_2rho"] = {0.05};
+  bvp_in.inputs["__al_lam"] = {0.2, -0.1};
+  verify_msl_and_optional_gpu(p_bvp.targets[0].val_grad_graph, bvp_in, 2e-3, 1e-9);
+
+  // 2. Chebyshev generalized `eigen`: 1D quantum harmonic oscillator ground state E_0 = 0.5
+  const char* qho_src = R"(
+h0 = _[psi: R -> R] int[x: -6..6] (0.5 * psi'(x)^2 + 0.5 * x^2 * psi(x)^2) st psi(-6) = 0, psi(6) = 0, int[x: -6..6] psi(x)^2 = 1
+h0 via eigen disc psi: cheb(36)
+)";
+  auto r_qho = execute_sel_program(qho_src);
+  CHECK(r_qho.size() == 1);
+  CHECK_NEAR(r_qho[0].value[0], 0.5, 1e-8);
+  CHECK(r_qho[0].constraint_violation < 1e-10);
+
+  // 3. Equality + inequality + box constrained Augmented Lagrangian (capped simplex projection)
+  const char* cap_src = R"(
+c = [0.9, 0.2, -0.8]
+w_cap = @[w >= 0] (0.5 * ||w - c||^2) st +[i] w[i] = 1, w[0] <= 0.4
+)";
+  auto p_cap = compile_sel_source(cap_src);
+  auto r_cap = run_target(p_cap.targets[0]);
+  CHECK(r_cap.params[0].values.size() == 3);
+  CHECK_NEAR(r_cap.params[0].values[0], 0.4, 1e-5);
+  CHECK_NEAR(r_cap.params[0].values[1], 0.6, 1e-5);
+  CHECK_NEAR(r_cap.params[0].values[2], 0.0, 1e-5);
+  CHECK(r_cap.constraint_violation < 1e-6);
+
+  // 4. Strongly convex-concave bilinear minimax Saddle game vs exact block-linear referee
+  const char* sad_src = R"(
+a = [1.0, -0.5]
+b = [-0.4, 0.8]
+M = [[0.6, -0.2], [0.3, 0.5]]
+eq = @[x: [2]] ^[y: [2]] (0.5 * ||x - a||^2 + (x . (M y)) - 0.5 * ||y - b||^2)
+)";
+  auto p_sad = compile_sel_source(sad_src);
+  auto r_sad = run_target(p_sad.targets[0]);
+  // Analytical Nash equilibrium: x* - a + M y* = 0, M^T x* - (y* - b) = 0
+  // => (I + M M^T) x* = a - M b, y* = M^T x* + b
+  const double M00 = 0.6, M01 = -0.2, M10 = 0.3, M11 = 0.5;
+  const double a0 = 1.0, a1 = -0.5, b0 = -0.4, b1 = 0.8;
+  double K00 = 1.0 + M00 * M00 + M01 * M01;
+  double K01 = M00 * M10 + M01 * M11;
+  double K11 = 1.0 + M10 * M10 + M11 * M11;
+  double rhs0 = a0 - (M00 * b0 + M01 * b1);
+  double rhs1 = a1 - (M10 * b0 + M11 * b1);
+  double det = K00 * K11 - K01 * K01;
+  double x0_ref = (K11 * rhs0 - K01 * rhs1) / det;
+  double x1_ref = (-K01 * rhs0 + K00 * rhs1) / det;
+  double y0_ref = M00 * x0_ref + M10 * x1_ref + b0;
+  double y1_ref = M01 * x0_ref + M11 * x1_ref + b1;
+  CHECK_NEAR(r_sad.params[0].values[0], x0_ref, 1e-8);
+  CHECK_NEAR(r_sad.params[0].values[1], x1_ref, 1e-8);
+  CHECK_NEAR(r_sad.params[1].values[0], y0_ref, 1e-8);
+  CHECK_NEAR(r_sad.params[1].values[1], y1_ref, 1e-8);
+  CHECK(r_sad.grad_inf_norm < 1e-8);
+  verify_msl_and_optional_gpu(p_sad.targets[0].val_grad_graph,
+                              ExecutionInputs{{{0.3, -0.2}, {0.1, 0.4}}, {}}, 2e-4, 1e-10);
+
+  // 5. Nested bilevel inner selection + Scan BPTT (`examples/bilevel/oscillator.sel`)
+  DataMap osc_data = load_data_file("examples/bilevel/data.npz");
+  LowerOptions osc_lopts;
+  osc_lopts.base_dir = "examples/bilevel";
+  auto r_osc = execute_sel_program(read_file_str("examples/bilevel/oscillator.sel"), osc_data, osc_lopts);
+  CHECK(!r_osc.empty());
+  CHECK(r_osc[0].params[0].values.size() == 2);
+  CHECK_NEAR(r_osc[0].params[0].values[0], 0.4, 1e-4);
+  CHECK_NEAR(r_osc[0].params[0].values[1], 2.5, 1e-4);
+
+  // 6. Coupled mutual recurrence + Stage-2 math ops (erf, atan2, log1p, expm1) VJP vs FD (< 1e-8)
+  const char* mut_src = R"(
+mut = @[ab: [2], w: [4]] (
+  +[t: 1..4] (erf(u[t]) + atan2(v[t], 1.2) + log1p(u[t]^2) + 0.1 * expm1(0.2 * v[t]))
+) where u[0] = 0.4, v[0] = -0.3,
+        u[t: 0..4] = ab[0] * u[t - 1] - ab[1] * v[t - 1] + w[t - 1],
+        v[t: 0..4] = ab[1] * u[t - 1] + ab[0] * v[t - 1] - 0.5 * w[t - 1]
+)";
+  auto p_mut = compile_sel_source(mut_src);
+  std::vector<double> x_mut = {0.75, 0.25, 0.1, -0.15, 0.2, -0.05};
+  CHECK(max_vjp_fd_error(p_mut.targets[0], x_mut) < 1e-8);
+  verify_msl_and_optional_gpu(p_mut.targets[0].val_grad_graph,
+                              ExecutionInputs{{{0.75, 0.25}, {0.1, -0.15, 0.2, -0.05}}, {}}, 5e-4,
+                              1e-10);
+}
+
 }  // namespace
 
 int main() {
@@ -653,6 +827,8 @@ int main() {
              test_frontend_grammar_and_roundtrip);
     run_test("T1: sibling sel corpus (90 .sel files) 100% AST round-trip",
              test_sibling_sel_corpus_90_files);
+    run_test("T1/T3: local examples corpus (95 .sel files) AST + F32/DF64 MSL compilation",
+             test_local_examples_corpus_95_files);
     run_test("Native .npy / .npz tensor archive round-trip & evaluation",
              test_npz_roundtrip);
     run_test("T2: analytical reverse-mode AD (VJP + ScanBwd BPTT) vs finite differences (<1e-8)",
@@ -663,6 +839,8 @@ int main() {
              test_lqr_recurrence_against_riccati_referee);
     run_test("End-to-end Attention, soft k-means (seeds 0..4), ReLU MLP XOR (batch 2), and Eigen",
              test_attention_kmeans_mlp_and_eigen);
+    run_test("Stage 2: Chebyshev BVP & QHO eigen, AugLag, Saddle, bilevel Scan, mutual recurrence",
+             test_stage2_cheb_constrained_saddle_bilevel_and_mutual_scan);
     run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",
              test_explicit_named_refusals);
     run_test("T4: planted-bug falsifiability (VJP sign, softmax temp, scan lag, MSL const bias)",

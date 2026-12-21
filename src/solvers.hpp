@@ -35,15 +35,16 @@ struct TargetResult {
   std::string sel_kind = "argmin";
   std::string active_backend;
   std::string solver_chain;
-  std::string status; // "evaluated", "stationary", "converged", "max_iter", "eigen"
+  std::string status; // "evaluated", "stationary", "converged", "max_iter", "eigen", "saddle"
 
-  // For TaskKind::Evaluate or min/max value queries:
+  // For TaskKind::Evaluate, min/max scalar value queries, or single-tensor selections:
   Shape value_shape;
   std::vector<double> value;
 
-  // For TaskKind::Selection & TaskKind::Eigen:
+  // For TaskKind::Selection, TaskKind::Eigen, and TaskKind::Saddle:
   double objective = 0.0;
   double grad_inf_norm = 0.0;
+  double constraint_violation = 0.0;
   int iterations = 0;
   int eval_calls = 0;
   int winning_seed = 0;
@@ -53,7 +54,7 @@ struct TargetResult {
 // Executes or solves a single CompiledTarget and returns its certified witness / tensor output.
 TargetResult run_target(const CompiledTarget& target, const RunOptions& opts = {});
 
-// Executes or solves all targets in a CompiledProgram.
+// Executes or solves all pre-compiled targets in a CompiledProgram.
 std::vector<TargetResult> run_program(const CompiledProgram& prog, const RunOptions& opts = {});
 
 // Formats a human-readable `sel`-style result & optimization witness block.

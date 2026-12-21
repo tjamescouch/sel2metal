@@ -1,0 +1,56 @@
+pi(W, c)      = %[a] -W[c, a]
+logp(W, c, a) = log pi(W, c) a
+
+prompts = data(zoo_cs)
+score(W) = E[c ~ prompts] E[a ~ pi(W, c)] zoo_r[c, a]
+kl(W, c) = E[a ~ pi(W, c)] (logp(W, c, a) - logp(zoo_W0, c, a))
+
+G   = 16
+e   = 0.2
+bkl = 0.03
+
+surRF(W, Wo, c) = +[g] logp(W, c, s[g]) R[g] / G
+  where s    = draw(pi(Wo, c), G)
+        R[g] = zoo_r[c, s[g]]
+
+thRF[k] = @+[W: [zoo_C, zoo_K]] E[c ~ prompts] surRF(W, thRF[k-1], c) - bkl kl(W, c)
+thRF[0] = zoo_W0
+thRF via adam(0.1, 4) iterations 15
+curveRF[k] = score(thRF[k])
+
+surLO(W, Wo, c) = +[g] logp(W, c, s[g]) (R[g] - (tot - R[g]) / (G - 1)) / G
+  where s    = draw(pi(Wo, c), G)
+        R[g] = zoo_r[c, s[g]]
+        tot  = +[h] R[h]
+
+thLO[k] = @+[W: [zoo_C, zoo_K]] E[c ~ prompts] surLO(W, thLO[k-1], c) - bkl kl(W, c)
+thLO[0] = zoo_W0
+thLO via adam(0.1, 4) iterations 15
+curveLO[k] = score(thLO[k])
+
+surGR(W, Wo, c) = +[g] min(rho[g] A[g], clip(rho[g], 1 - e, 1 + e) A[g]) / G
+  where s      = draw(pi(Wo, c), G)
+        R[g]   = zoo_r[c, s[g]]
+        A[g]   = (R[g] - mean(R)) / (std(R) + 1e-6)
+        rho[g] = exp(logp(W, c, s[g]) - logp(Wo, c, s[g]))
+
+thGR[k] = @+[W: [zoo_C, zoo_K]] E[c ~ prompts] surGR(W, thGR[k-1], c) - bkl kl(W, c)
+thGR[0] = zoo_W0
+thGR via adam(0.1, 4) iterations 15
+curveGR[k] = score(thGR[k])
+
+surDR(W, Wo, c) = +[g] min(rho[g] A[g], clip(rho[g], 1 - e, 1 + e) A[g]) / G
+  where s      = draw(pi(Wo, c), G)
+        R[g]   = zoo_r[c, s[g]]
+        A[g]   = R[g] - mean(R)
+        rho[g] = exp(logp(W, c, s[g]) - logp(Wo, c, s[g]))
+
+thDR[k] = @+[W: [zoo_C, zoo_K]] E[c ~ prompts] surDR(W, thDR[k-1], c) - bkl kl(W, c)
+thDR[0] = zoo_W0
+thDR via adam(0.1, 4) iterations 15
+curveDR[k] = score(thDR[k])
+
+oracle = @+[W: [zoo_C, zoo_K]] E[c ~ prompts] (E[a ~ pi(W, c)] zoo_r[c, a]) - bkl kl(W, c)
+oracle via adam(0.1, 120)
+
+picture[c: 0..zoo_C-1] = softmax(oracle[c])

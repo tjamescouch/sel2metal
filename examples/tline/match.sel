@@ -1,0 +1,9 @@
+match = @[d: R, ls: R]
+  ((1 - yr)^2 + yt^2) / ((1 + yr)^2 + yt^2)
+  where gr2 = gr * cos(2 * d) + gi * sin(2 * d),
+        gi2 = gi * cos(2 * d) - gr * sin(2 * d),
+        den = (1 + gr2)^2 + gi2^2,
+        yr  = (1 - gr2^2 - gi2^2) / den,
+        yi  = (0 - 2) * gi2 / den,
+        yt  = yi - cos(ls) / sin(ls)
+match via newton start d: d0 start ls: l0

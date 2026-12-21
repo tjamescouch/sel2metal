@@ -1,0 +1,8 @@
+g     = 9.81
+y0    = 0.02
+depth = 0.3
+
+time = @[v: R -> R] int[x: 0..1] sqrt((1 + yp(x)^2) / (2 * g * y(x)))
+  where y(x)  = y0 * (1 - x) + depth * x + x * (1 - x) * v(x)
+        yp(x) = (depth - y0) + (1 - 2 * x) * v(x) + x * (1 - x) * v'(x)
+time via newton disc v: cheb(12) quad 64

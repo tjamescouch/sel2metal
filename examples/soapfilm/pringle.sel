@@ -1,0 +1,6 @@
+a = 0.45
+g(x, y) = a * (sin(pi x) (1 - 2 y)^2 - sin(pi y) (1 - 2 x)^2)
+
+tent = @[v: (R, R) -> R] int[x: 0..1, y: 0..1] sqrt(1 + dx(u)(x, y)^2 + dy(u)(x, y)^2)
+  where u(x, y) = g(x, y) + x (1 - x) y (1 - y) v(x, y)
+tent via lbfgs disc v: cheb(14, 14)

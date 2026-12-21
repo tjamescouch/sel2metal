@@ -1,0 +1,5 @@
+R(l) = @[w: [d]] ||ytr - Xtr w||^2 + l ||w||^2
+R via newton
+
+tune = @[l >= 0] ||yva - Xva R(l)||^2
+tune via lbfgs

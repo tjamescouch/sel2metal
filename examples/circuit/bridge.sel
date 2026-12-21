@@ -1,0 +1,15 @@
+Br   = [[-1, 0, 0], [0, 1, -1], [0, 1, 0], [0, 0, 1]]
+sr   = [5.0, 0, 0, 0]
+gr   = [0.01, 0.001, 1e-6, 1e-6]
+Bd   = [[1, -1, 0], [0, -1, 0], [-1, 0, 1], [0, 0, 1]]
+sd   = [0.0, 0, 0, 0]
+mr   = 4
+md   = 4
+nf   = 3
+isat = 1e-9
+vt   = 0.025
+
+bridge = @[v: [nf]] 0.5 * sum(gr * (Br v + sr)^2)
+       + sum(isat * vt * (exp((Bd v + sd) / vt) - 1) - isat * (Bd v + sd))
+
+bridge via lbfgs >> newton

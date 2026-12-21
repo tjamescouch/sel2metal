@@ -1,0 +1,7 @@
+slack = 1.2
+
+energy = @[v: R -> R] int[x: 0..1] y(x) * sqrt(1 + yp(x)^2)
+  st int[x: 0..1] sqrt(1 + yp(x)^2) = slack
+  where y(x)  = x * (1 - x) * v(x)
+        yp(x) = (1 - 2 * x) * v(x) + x * (1 - x) * v'(x)
+energy via lbfgs disc v: cheb(14) quad 32

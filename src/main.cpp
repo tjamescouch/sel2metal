@@ -9,6 +9,7 @@
 #include "solvers.hpp"
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -17,6 +18,8 @@
 #include <vector>
 
 namespace {
+
+namespace fs = std::filesystem;
 
 std::string read_text_file(const std::string& path) {
   std::ifstream ifs(path, std::ios::binary);
@@ -34,6 +37,22 @@ void write_text_file(const std::string& path, const std::string& text) {
     throw std::runtime_error("cannot write file '" + path + "'");
   }
   ofs << text;
+}
+
+std::string discover_companion_npz(const std::string& sel_file) {
+  fs::path p(sel_file);
+  fs::path dir = p.parent_path();
+  std::string stem = p.stem().string();
+  std::error_code ec;
+  fs::path stem_npz = dir.empty() ? fs::path(stem + ".npz") : (dir / (stem + ".npz"));
+  if (fs::exists(stem_npz, ec) && fs::is_regular_file(stem_npz, ec)) {
+    return stem_npz.string();
+  }
+  fs::path data_npz = dir.empty() ? fs::path("data.npz") : (dir / "data.npz");
+  if (fs::exists(data_npz, ec) && fs::is_regular_file(data_npz, ec)) {
+    return data_npz.string();
+  }
+  return "";
 }
 
 void print_usage(std::ostream& os) {
@@ -78,7 +97,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (cmd == "info" || cmd == "--version" || cmd == "version") {
-    std::cout << "sel2metal 0.1.0 (C++20 / Objective-C++ / Metal.framework + Accelerate.framework)\n";
+    std::cout << "sel2metal 0.2.0 (C++20 / Objective-C++ / Metal.framework + Accelerate.framework)\n";
     std::cout << "Metal GPU available: " << (metal_gpu_available() ? "yes" : "no") << " ("
               << metal_device_name() << ")\n";
     return 0;
@@ -136,6 +155,10 @@ int main(int argc, char** argv) {
       return 0;
     }
 
+    if (data_path.empty()) {
+      data_path = discover_companion_npz(sel_file);
+    }
+
     DataMap data;
     if (!data_path.empty()) {
       data = load_data_file(data_path);
@@ -143,6 +166,32 @@ int main(int argc, char** argv) {
 
     LowerOptions lopts;
     lopts.target_name = target_name;
+    lopts.base_dir = fs::path(sel_file).parent_path().string();
+
+    if (cmd == "run") {
+      RunOptions ropts;
+      ropts.backend = parse_backend(backend_str);
+      ropts.require_gpu = require_gpu;
+      auto results = execute_sel_program(src, data, lopts, ropts);
+      if (results.empty()) {
+        throw std::runtime_error("no runnable targets found in '" + sel_file + "'");
+      }
+      DataMap out_npz;
+      for (const auto& r : results) {
+        std::cout << format_target_result(r);
+        if (!r.value.empty()) {
+          out_npz[r.name] = TensorData{r.value_shape, r.value};
+        }
+        for (const auto& p : r.params) {
+          out_npz[r.name + "." + p.name] = TensorData{p.shape, p.values};
+        }
+      }
+      if (!out_path.empty()) {
+        write_npz_uncompressed(out_path, out_npz);
+      }
+      return 0;
+    }
+
     CompiledProgram prog = compile_sel_source(src, data, lopts);
     if (prog.targets.empty()) {
       throw std::runtime_error("no runnable targets found in '" + sel_file + "'");
@@ -175,27 +224,6 @@ int main(int argc, char** argv) {
         write_text_file(out_path, all_msl.str());
       } else {
         std::cout << all_msl.str();
-      }
-      return 0;
-    }
-
-    if (cmd == "run") {
-      RunOptions ropts;
-      ropts.backend = parse_backend(backend_str);
-      ropts.require_gpu = require_gpu;
-      auto results = run_program(prog, ropts);
-      DataMap out_npz;
-      for (const auto& r : results) {
-        std::cout << format_target_result(r);
-        if (!r.value.empty()) {
-          out_npz[r.name] = TensorData{r.value_shape, r.value};
-        }
-        for (const auto& p : r.params) {
-          out_npz[r.name + "." + p.name] = TensorData{p.shape, p.values};
-        }
-      }
-      if (!out_path.empty()) {
-        write_npz_uncompressed(out_path, out_npz);
       }
       return 0;
     }

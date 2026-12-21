@@ -27,6 +27,8 @@ std::string backend_name(EvalBackend b) {
 
 namespace {
 
+constexpr double kPi = 3.14159265358979323846;
+
 EvalBackend resolve_backend(const RunOptions& opts) {
   bool has_gpu = metal_gpu_available();
   if (opts.require_gpu && !has_gpu) {
@@ -66,8 +68,7 @@ class GraphRunner {
       CompiledMSL msl = compile_msl(g, cg);
       metal_runner = std::make_unique<MetalCompiledGraph>(g, msl);
     } else {
-      // Even when running on CpuRef (e.g. inside Seatbelt sandbox), statically validate both
-      // F32 and DF64 emitted MSL shaders so codegen bugs never hide!
+      // Statically validate both F32 and DF64 emitted MSL shaders even on CpuRef!
       CodegenOptions f32_opts = cg;
       f32_opts.precision = Precision::F32;
       validate_msl_static(compile_msl(g, f32_opts));
@@ -178,7 +179,7 @@ struct FlatParamLayout {
       const auto& ps = params[p];
       size_t off = offsets[p];
       size_t sz = sizes[p];
-      if (!use_random_seed) {
+      if (!use_random_seed || ps.has_explicit_start) {
         std::copy(ps.init_values.begin(), ps.init_values.end(),
                   x.begin() + static_cast<ptrdiff_t>(off));
       } else {
@@ -213,36 +214,73 @@ double dot_vec(const std::vector<double>& a, const std::vector<double>& b) {
 
 double norm2_vec(const std::vector<double>& a) { return std::sqrt(dot_vec(a, a)); }
 
+double max_abs_vec(const std::vector<double>& a) {
+  double m = 0.0;
+  for (double v : a) m = std::max(m, std::abs(v));
+  return m;
+}
+
+struct ALContext {
+  bool active = false;
+  double scale = 1.0;
+  double rho = 10.0;
+  std::vector<double> lam;
+  std::vector<double> mu;
+
+  void apply_to(std::unordered_map<std::string, std::vector<double>>& in) const {
+    if (!active) return;
+    in["__al_scale"] = {scale};
+    in["__al_rho"] = {rho};
+    in["__al_inv_2rho"] = {rho > 0.0 ? (0.5 / rho) : 0.0};
+    if (!lam.empty()) in["__al_lam"] = lam;
+    if (!mu.empty()) in["__al_mu"] = mu;
+  }
+};
+
 struct ValGrad {
   double loss = 0.0;
   double raw_obj = 0.0;
   std::vector<double> grad;
+  std::vector<double> eq_res;
+  std::vector<double> ineq_res;
 };
 
 ValGrad eval_val_grad(GraphRunner& runner,
                       const FlatParamLayout& layout,
                       const std::vector<double>& x,
-                      const std::unordered_map<std::string, std::vector<double>>& extra_inputs = {}) {
+                      const std::unordered_map<std::string, std::vector<double>>& extra_inputs = {},
+                      const ALContext* al = nullptr,
+                      bool has_eq = false,
+                      bool has_ineq = false) {
   ExecutionInputs in;
   in.params = layout.unflatten(x);
   in.inputs = extra_inputs;
+  if (al && al->active) al->apply_to(in.inputs);
   auto outs = runner.eval(in);
 
   ValGrad vg;
   vg.loss = outs[0][0];
   vg.raw_obj = outs[1][0];
   vg.grad.resize(layout.total_dim, 0.0);
-  for (size_t p = 0; p < layout.sizes.size(); ++p) {
+  size_t np = layout.sizes.size();
+  for (size_t p = 0; p < np; ++p) {
     const auto& gp = outs[2 + p];
     std::copy(gp.begin(), gp.end(), vg.grad.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
   }
+  size_t cursor = 2 + np;
+  if (has_eq && cursor < outs.size()) vg.eq_res = std::move(outs[cursor++]);
+  if (has_ineq && cursor < outs.size()) vg.ineq_res = std::move(outs[cursor++]);
   return vg;
 }
 
-// Evaluates exact full-dataset expectation when minibatch index inputs exist!
+// Evaluates exact full-dataset (or `measure_rows`-subsampled) expectation when minibatch index inputs exist!
 ValGrad eval_full_dataset_val_grad(GraphRunner& runner,
                                    const FlatParamLayout& layout,
-                                   const std::vector<double>& x) {
+                                   const std::vector<double>& x,
+                                   const ALContext* al = nullptr,
+                                   bool has_eq = false,
+                                   bool has_ineq = false,
+                                   int measure_rows = 0) {
   std::vector<const InputSpec*> mb_specs;
   for (const auto& inp : runner.graph.inputs) {
     if (inp.is_minibatch_index && inp.dataset_rows > 0) {
@@ -250,13 +288,28 @@ ValGrad eval_full_dataset_val_grad(GraphRunner& runner,
     }
   }
   if (mb_specs.empty()) {
-    return eval_val_grad(runner, layout, x);
+    return eval_val_grad(runner, layout, x, {}, al, has_eq, has_ineq);
   }
 
   int64_t N = mb_specs[0]->dataset_rows;
   int64_t B = shape_numel(mb_specs[0]->shape);
-  int64_t g = std::gcd(N, B);
-  int64_t num_tiles = N / g;
+  int64_t num_tiles = 1;
+  bool use_stride = false;
+  int64_t stride = B;
+
+  if (measure_rows > 0 && measure_rows < N) {
+    num_tiles = std::max<int64_t>(1, (measure_rows + B - 1) / B);
+    use_stride = true;
+    stride = std::max<int64_t>(1, N / num_tiles);
+  } else if (N > 16384) {
+    // Cap witness measurement on huge corpora (e.g. 1.1M Shakespeare windows) to 64 deterministic tiles
+    num_tiles = 64;
+    use_stride = true;
+    stride = std::max<int64_t>(1, N / num_tiles);
+  } else {
+    int64_t g = std::gcd(N, B);
+    num_tiles = N / g;
+  }
 
   ValGrad acc;
   acc.grad.assign(layout.total_dim, 0.0);
@@ -265,16 +318,21 @@ ValGrad eval_full_dataset_val_grad(GraphRunner& runner,
     for (const auto* spec : mb_specs) {
       int64_t bsz = shape_numel(spec->shape);
       std::vector<double> idx(static_cast<size_t>(bsz));
+      int64_t base = use_stride ? ((t * stride) % spec->dataset_rows) : (t * bsz);
       for (int64_t b = 0; b < bsz; ++b) {
-        idx[static_cast<size_t>(b)] = static_cast<double>((t * bsz + b) % spec->dataset_rows);
+        idx[static_cast<size_t>(b)] = static_cast<double>((base + b) % spec->dataset_rows);
       }
       mb_in[spec->name] = std::move(idx);
     }
-    ValGrad step_vg = eval_val_grad(runner, layout, x, mb_in);
+    ValGrad step_vg = eval_val_grad(runner, layout, x, mb_in, al, has_eq, has_ineq);
     acc.loss += step_vg.loss;
     acc.raw_obj += step_vg.raw_obj;
     for (size_t i = 0; i < layout.total_dim; ++i) {
       acc.grad[i] += step_vg.grad[i];
+    }
+    if (t == 0) {
+      acc.eq_res = step_vg.eq_res;
+      acc.ineq_res = step_vg.ineq_res;
     }
   }
   double inv = 1.0 / static_cast<double>(num_tiles);
@@ -284,16 +342,26 @@ ValGrad eval_full_dataset_val_grad(GraphRunner& runner,
   return acc;
 }
 
-// ------------------------------------------------------------------ Solvers
+double max_constraint_viol(const ValGrad& vg) {
+  double v = 0.0;
+  for (double r : vg.eq_res) v = std::max(v, std::abs(r));
+  for (double r : vg.ineq_res) v = std::max(v, std::max(0.0, r));
+  return v;
+}
+
+// ------------------------------------------------------------------ Inner Solvers
 
 int run_lbfgs_stage(GraphRunner& runner,
                     const FlatParamLayout& layout,
                     std::vector<double>& x,
                     ValGrad& vg,
                     int max_iters,
-                    double tol) {
+                    double tol,
+                    const ALContext* al = nullptr,
+                    bool has_eq = false,
+                    bool has_ineq = false) {
   const size_t D = layout.total_dim;
-  const size_t m_hist = 10;
+  const size_t m_hist = 12;
   struct Pair {
     std::vector<double> s;
     std::vector<double> y;
@@ -301,7 +369,7 @@ int run_lbfgs_stage(GraphRunner& runner,
   };
   std::deque<Pair> hist;
 
-  vg = eval_full_dataset_val_grad(runner, layout, x);
+  vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq);
   int iters_used = 0;
 
   for (int it = 0; it < max_iters; ++it) {
@@ -316,7 +384,6 @@ int run_lbfgs_stage(GraphRunner& runner,
       }
     }
 
-    // Two-loop L-BFGS recursion (masked on active bound set when bounded)
     std::vector<double> q = vg.grad;
     for (size_t i = 0; i < D; ++i) {
       if (active[i]) q[i] = 0.0;
@@ -380,7 +447,6 @@ int run_lbfgs_stage(GraphRunner& runner,
       if (!(g_dot_d < 0.0)) break;
     }
 
-    // Backtracking projected Armijo line search
     double step = 1.0;
     const double c1 = 1e-4;
     bool accepted = false;
@@ -403,7 +469,7 @@ int run_lbfgs_stage(GraphRunner& runner,
         continue;
       }
 
-      vg_cand = eval_full_dataset_val_grad(runner, layout, x_cand);
+      vg_cand = eval_full_dataset_val_grad(runner, layout, x_cand, al, has_eq, has_ineq);
       double ulp_tol = runner.line_search_ulp_tol() * (1.0 + std::abs(vg.loss));
       double cand_pg = layout.projected_grad_inf(x_cand, vg_cand.grad);
       if (std::isfinite(vg_cand.loss) &&
@@ -417,7 +483,6 @@ int run_lbfgs_stage(GraphRunner& runner,
 
     if (!accepted) {
       if (!hist.empty()) {
-        // Reset quasi-Newton history and retry steepest descent on next iteration
         hist.clear();
         continue;
       }
@@ -449,19 +514,127 @@ int run_lbfgs_stage(GraphRunner& runner,
   return iters_used;
 }
 
+// Matrix-free Truncated Conjugate Gradient Newton for D > 256
+int run_newton_cg_stage(GraphRunner& runner,
+                        const FlatParamLayout& layout,
+                        std::vector<double>& x,
+                        ValGrad& vg,
+                        int max_iters,
+                        double tol,
+                        const ALContext* al,
+                        bool has_eq,
+                        bool has_ineq) {
+  const size_t D = layout.total_dim;
+  vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq);
+  int iters_used = 0;
+  const double base_h = runner.fd_step_for_hessian();
+
+  for (int it = 0; it < max_iters; ++it) {
+    double pg_inf = layout.projected_grad_inf(x, vg.grad);
+    if (pg_inf <= tol) break;
+    ++iters_used;
+
+    std::vector<bool> active(D, false);
+    if (layout.any_bounds) {
+      for (size_t i = 0; i < D; ++i) active[i] = layout.is_active_bound(i, x[i], vg.grad[i]);
+    }
+
+    std::vector<double> r(D, 0.0);
+    for (size_t i = 0; i < D; ++i) r[i] = active[i] ? 0.0 : -vg.grad[i];
+    std::vector<double> p = r;
+    std::vector<double> dir(D, 0.0);
+    double rr = dot_vec(r, r);
+    double r0_norm = std::sqrt(rr);
+    double cg_tol = std::min(0.1, std::sqrt(r0_norm)) * r0_norm;
+    int max_cg = static_cast<int>(std::min<size_t>(D, 50));
+
+    std::vector<double> xp(D), xm(D);
+    for (int cg = 0; cg < max_cg; ++cg) {
+      double pn = norm2_vec(p);
+      if (pn <= 1e-30) break;
+      double h = base_h * (1.0 + norm2_vec(x)) / pn;
+      for (size_t i = 0; i < D; ++i) {
+        xp[i] = x[i] + h * p[i];
+        xm[i] = x[i] - h * p[i];
+      }
+      ValGrad vgp = eval_full_dataset_val_grad(runner, layout, xp, al, has_eq, has_ineq);
+      ValGrad vgm = eval_full_dataset_val_grad(runner, layout, xm, al, has_eq, has_ineq);
+      std::vector<double> Hp(D, 0.0);
+      double inv_2h = 1.0 / (2.0 * h);
+      for (size_t i = 0; i < D; ++i) {
+        if (!active[i]) Hp[i] = (vgp.grad[i] - vgm.grad[i]) * inv_2h + 1e-8 * p[i];
+      }
+      double pHp = dot_vec(p, Hp);
+      if (pHp <= 1e-14 * pn * pn) {
+        if (cg == 0) dir = r;
+        break;
+      }
+      double alpha = rr / pHp;
+      for (size_t i = 0; i < D; ++i) {
+        dir[i] += alpha * p[i];
+        r[i] -= alpha * Hp[i];
+      }
+      double rr_new = dot_vec(r, r);
+      if (std::sqrt(rr_new) <= cg_tol) break;
+      double beta = rr_new / rr;
+      for (size_t i = 0; i < D; ++i) p[i] = r[i] + beta * p[i];
+      rr = rr_new;
+    }
+
+    if (dot_vec(vg.grad, dir) >= 0.0) {
+      for (size_t i = 0; i < D; ++i) dir[i] = active[i] ? 0.0 : -vg.grad[i];
+    }
+
+    double step = 1.0;
+    bool accepted = false;
+    std::vector<double> x_cand(D);
+    ValGrad vg_cand;
+    for (int ls = 0; ls < 40; ++ls) {
+      for (size_t i = 0; i < D; ++i) x_cand[i] = x[i] + step * dir[i];
+      layout.project(x_cand);
+      double directional = 0.0, step_norm = 0.0;
+      for (size_t i = 0; i < D; ++i) {
+        double dx = x_cand[i] - x[i];
+        directional += vg.grad[i] * dx;
+        step_norm += dx * dx;
+      }
+      if (step_norm == 0.0) {
+        step *= 0.5;
+        continue;
+      }
+      vg_cand = eval_full_dataset_val_grad(runner, layout, x_cand, al, has_eq, has_ineq);
+      double ulp_tol = runner.line_search_ulp_tol() * (1.0 + std::abs(vg.loss));
+      double cand_pg = layout.projected_grad_inf(x_cand, vg_cand.grad);
+      if (std::isfinite(vg_cand.loss) &&
+          (vg_cand.loss <= vg.loss + 1e-4 * directional ||
+           (vg_cand.loss <= vg.loss + ulp_tol && cand_pg < 0.9 * pg_inf))) {
+        accepted = true;
+        break;
+      }
+      step *= 0.5;
+    }
+    if (!accepted) break;
+    x = std::move(x_cand);
+    vg = std::move(vg_cand);
+  }
+  return iters_used;
+}
+
 int run_newton_stage(GraphRunner& runner,
                      const FlatParamLayout& layout,
                      std::vector<double>& x,
                      ValGrad& vg,
                      int max_iters,
-                     double tol) {
+                     double tol,
+                     const ALContext* al = nullptr,
+                     bool has_eq = false,
+                     bool has_ineq = false) {
   const size_t D = layout.total_dim;
-  if (D > 256) {
-    throw RefuseError("newton solver supports up to 256 parameters (got " + std::to_string(D) +
-                      "); use lbfgs or adam instead");
+  if (D > 512) {
+    return run_newton_cg_stage(runner, layout, x, vg, max_iters, tol, al, has_eq, has_ineq);
   }
 
-  vg = eval_full_dataset_val_grad(runner, layout, x);
+  vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq);
   int iters_used = 0;
   const double base_h = runner.fd_step_for_hessian();
 
@@ -477,7 +650,6 @@ int run_newton_stage(GraphRunner& runner,
       }
     }
 
-    // Central finite-difference Hessian from exact analytical VJP gradients
     std::vector<double> H(D * D, 0.0);
     std::vector<double> xp = x;
     for (size_t j = 0; j < D; ++j) {
@@ -485,9 +657,9 @@ int run_newton_stage(GraphRunner& runner,
       double h = base_h * std::max(1.0, std::abs(x[j]));
       double orig = xp[j];
       xp[j] = orig + h;
-      ValGrad vgp = eval_full_dataset_val_grad(runner, layout, xp);
+      ValGrad vgp = eval_full_dataset_val_grad(runner, layout, xp, al, has_eq, has_ineq);
       xp[j] = orig - h;
-      ValGrad vgm = eval_full_dataset_val_grad(runner, layout, xp);
+      ValGrad vgm = eval_full_dataset_val_grad(runner, layout, xp, al, has_eq, has_ineq);
       xp[j] = orig;
 
       double inv_2h = 1.0 / (2.0 * h);
@@ -498,7 +670,6 @@ int run_newton_stage(GraphRunner& runner,
       }
     }
 
-    // Symmetrize H and set identity on active bounds
     for (size_t i = 0; i < D; ++i) {
       for (size_t j = i + 1; j < D; ++j) {
         double sym = 0.5 * (H[i * D + j] + H[j * D + i]);
@@ -508,15 +679,13 @@ int run_newton_stage(GraphRunner& runner,
       if (active[i]) H[i * D + i] = 1.0;
     }
 
-    // Damped Cholesky solve (H + damp * I) d = -g_free via Accelerate LAPACK dpotrf_ + dpotrs_
-    static const double damps[] = {0.0, 1e-10, 1e-8, 1e-6, 1e-4, 1e-2, 1e-1, 1.0, 10.0, 100.0, 1e4};
+    static const double damps[] = {0.0, 1e-12, 1e-10, 1e-8, 1e-6, 1e-4, 1e-2, 1e-1, 1.0, 10.0, 1e3};
     std::vector<double> dir(D, 0.0);
     bool solved = false;
     __LAPACK_int n_lapack = static_cast<__LAPACK_int>(D);
     __LAPACK_int nrhs = 1;
 
     for (double damp : damps) {
-      // Column-major copy (symmetric, so row-major == col-major!)
       std::vector<double> A = H;
       for (size_t i = 0; i < D; ++i) {
         if (!active[i]) A[i * D + i] += damp;
@@ -545,7 +714,6 @@ int run_newton_stage(GraphRunner& runner,
       for (size_t i = 0; i < D; ++i) dir[i] = active[i] ? 0.0 : -vg.grad[i];
     }
 
-    // Backtracking projected Armijo line search
     double step = 1.0;
     bool accepted = false;
     std::vector<double> x_cand(D);
@@ -566,7 +734,7 @@ int run_newton_stage(GraphRunner& runner,
         continue;
       }
 
-      vg_cand = eval_full_dataset_val_grad(runner, layout, x_cand);
+      vg_cand = eval_full_dataset_val_grad(runner, layout, x_cand, al, has_eq, has_ineq);
       double ulp_tol = runner.line_search_ulp_tol() * (1.0 + std::abs(vg.loss));
       double cand_pg = layout.projected_grad_inf(x_cand, vg_cand.grad);
       if (std::isfinite(vg_cand.loss) &&
@@ -589,14 +757,31 @@ int run_newton_stage(GraphRunner& runner,
   return iters_used;
 }
 
+double scheduled_lr(double base_lr, int t, int total_steps, int warmup_steps, bool cosine_decay) {
+  if (warmup_steps > 0 && t <= warmup_steps) {
+    return base_lr * (static_cast<double>(t) / static_cast<double>(warmup_steps));
+  }
+  if (cosine_decay && total_steps > warmup_steps) {
+    double prog = static_cast<double>(t - warmup_steps) /
+                  static_cast<double>(std::max(1, total_steps - warmup_steps));
+    prog = std::clamp(prog, 0.0, 1.0);
+    return 0.5 * base_lr * (1.0 + std::cos(kPi * prog));
+  }
+  return base_lr;
+}
+
 int run_first_order_stage(GraphRunner& runner,
                           const FlatParamLayout& layout,
                           std::vector<double>& x,
                           ValGrad& vg,
                           const std::string& method,
-                          double lr,
+                          double base_lr,
                           int steps,
-                          int seed) {
+                          int seed,
+                          const StrategySpec& strat,
+                          const ALContext* al = nullptr,
+                          bool has_eq = false,
+                          bool has_ineq = false) {
   const size_t D = layout.total_dim;
   std::vector<double> m(D, 0.0);
   std::vector<double> v(D, 0.0);
@@ -612,6 +797,7 @@ int run_first_order_stage(GraphRunner& runner,
   std::mt19937_64 rng(0xD1B54A32D192ED03ULL ^ (static_cast<uint64_t>(seed + 17) * 1315423911ULL));
 
   for (int t = 1; t <= steps; ++t) {
+    double lr = scheduled_lr(base_lr, t, steps, strat.warmup_steps, strat.cosine_decay);
     std::unordered_map<std::string, std::vector<double>> mb_in;
     for (const auto* spec : mb_specs) {
       int64_t bsz = shape_numel(spec->shape);
@@ -623,7 +809,7 @@ int run_first_order_stage(GraphRunner& runner,
       mb_in[spec->name] = std::move(idx);
     }
 
-    vg = eval_val_grad(runner, layout, x, mb_in);
+    vg = eval_val_grad(runner, layout, x, mb_in, al, has_eq, has_ineq);
     if (method == "adam") {
       double bc1 = 1.0 - std::pow(beta1, static_cast<double>(t));
       double bc2 = 1.0 - std::pow(beta2, static_cast<double>(t));
@@ -643,108 +829,927 @@ int run_first_order_stage(GraphRunner& runner,
     layout.project(x);
   }
 
-  vg = eval_full_dataset_val_grad(runner, layout, x);
+  vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq, strat.measure_rows);
   return steps;
+}
+
+int run_nelder_stage(GraphRunner& runner,
+                     const FlatParamLayout& layout,
+                     std::vector<double>& x,
+                     ValGrad& vg,
+                     int max_iters,
+                     const ALContext* al,
+                     bool has_eq,
+                     bool has_ineq) {
+  const size_t D = layout.total_dim;
+  auto eval_f = [&](std::vector<double> pt) -> double {
+    layout.project(pt);
+    return eval_full_dataset_val_grad(runner, layout, pt, al, has_eq, has_ineq).loss;
+  };
+
+  std::vector<std::vector<double>> simplex(D + 1, x);
+  std::vector<double> fvals(D + 1, 0.0);
+  fvals[0] = eval_f(simplex[0]);
+  for (size_t i = 0; i < D; ++i) {
+    double delta = (std::abs(x[i]) > 1e-3) ? 0.05 * x[i] : 0.05;
+    simplex[i + 1][i] += delta;
+    layout.project(simplex[i + 1]);
+    fvals[i + 1] = eval_f(simplex[i + 1]);
+  }
+
+  int iters = 0;
+  std::vector<size_t> ord(D + 1);
+  std::iota(ord.begin(), ord.end(), 0);
+
+  for (int it = 0; it < max_iters; ++it) {
+    std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return fvals[a] < fvals[b]; });
+    if (std::abs(fvals[ord[D]] - fvals[ord[0]]) <= 1e-12 * (1.0 + std::abs(fvals[ord[0]]))) {
+      double diam = 0.0;
+      for (size_t k = 1; k <= D; ++k) {
+        for (size_t i = 0; i < D; ++i) {
+          diam = std::max(diam, std::abs(simplex[ord[k]][i] - simplex[ord[0]][i]));
+        }
+      }
+      if (diam <= 1e-10) break;
+    }
+    ++iters;
+
+    std::vector<double> centroid(D, 0.0);
+    for (size_t k = 0; k < D; ++k) {
+      for (size_t i = 0; i < D; ++i) centroid[i] += simplex[ord[k]][i];
+    }
+    for (double& c : centroid) c /= static_cast<double>(D);
+
+    auto combine = [&](double alpha, const std::vector<double>& base, const std::vector<double>& pt) {
+      std::vector<double> res(D);
+      for (size_t i = 0; i < D; ++i) res[i] = base[i] + alpha * (base[i] - pt[i]);
+      layout.project(res);
+      return res;
+    };
+
+    std::vector<double> xr = combine(1.0, centroid, simplex[ord[D]]);
+    double fr = eval_f(xr);
+    if (fr < fvals[ord[0]]) {
+      std::vector<double> xe = combine(2.0, centroid, simplex[ord[D]]);
+      double fe = eval_f(xe);
+      if (fe < fr) {
+        simplex[ord[D]] = std::move(xe);
+        fvals[ord[D]] = fe;
+      } else {
+        simplex[ord[D]] = std::move(xr);
+        fvals[ord[D]] = fr;
+      }
+    } else if (fr < fvals[ord[D - 1]]) {
+      simplex[ord[D]] = std::move(xr);
+      fvals[ord[D]] = fr;
+    } else {
+      bool outside = (fr < fvals[ord[D]]);
+      std::vector<double> xc(D);
+      for (size_t i = 0; i < D; ++i) {
+        xc[i] = centroid[i] + (outside ? 0.5 * (xr[i] - centroid[i])
+                                       : 0.5 * (simplex[ord[D]][i] - centroid[i]));
+      }
+      layout.project(xc);
+      double fc = eval_f(xc);
+      if ((outside && fc <= fr) || (!outside && fc < fvals[ord[D]])) {
+        simplex[ord[D]] = std::move(xc);
+        fvals[ord[D]] = fc;
+      } else {
+        for (size_t k = 1; k <= D; ++k) {
+          for (size_t i = 0; i < D; ++i) {
+            simplex[ord[k]][i] = 0.5 * (simplex[ord[0]][i] + simplex[ord[k]][i]);
+          }
+          layout.project(simplex[ord[k]]);
+          fvals[ord[k]] = eval_f(simplex[ord[k]]);
+        }
+      }
+    }
+  }
+
+  std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return fvals[a] < fvals[b]; });
+  x = simplex[ord[0]];
+  vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq);
+  return iters;
+}
+
+int run_grid_stage(GraphRunner& runner,
+                   const FlatParamLayout& layout,
+                   std::vector<double>& x,
+                   ValGrad& vg,
+                   const StrategySpec& strat,
+                   const ALContext* al,
+                   bool has_eq,
+                   bool has_ineq) {
+  if (layout.total_dim != 1) {
+    throw RefuseError("via grid(...) requires a single 1D scalar decision variable");
+  }
+  std::vector<double> grid = strat.grid_values;
+  if (grid.empty()) {
+    if (strat.grid_positive || (std::isfinite(layout.lo[0]) && layout.lo[0] >= 0.0)) {
+      double start_log = -6.0, end_log = 2.0;
+      for (int i = 0; i < 49; ++i) {
+        double v = std::pow(10.0, start_log + (end_log - start_log) * i / 48.0);
+        grid.push_back(std::clamp(v, layout.lo[0], layout.hi[0]));
+      }
+    } else {
+      double a = std::isfinite(layout.lo[0]) ? layout.lo[0] : -10.0;
+      double b = std::isfinite(layout.hi[0]) ? layout.hi[0] : 10.0;
+      for (int i = 0; i < 81; ++i) {
+        grid.push_back(a + (b - a) * i / 80.0);
+      }
+    }
+  }
+  std::sort(grid.begin(), grid.end());
+
+  size_t best_idx = 0;
+  double best_f = std::numeric_limits<double>::infinity();
+  for (size_t i = 0; i < grid.size(); ++i) {
+    std::vector<double> pt = {grid[i]};
+    layout.project(pt);
+    ValGrad vgi = eval_full_dataset_val_grad(runner, layout, pt, al, has_eq, has_ineq);
+    if (vgi.loss < best_f) {
+      best_f = vgi.loss;
+      best_idx = i;
+    }
+  }
+
+  // Golden-section local polish if grid has >= 3 interior neighbors and wasn't an explicit discrete list
+  double best_x = grid[best_idx];
+  if (strat.grid_values.empty() && grid.size() >= 3) {
+    double a = grid[best_idx > 0 ? best_idx - 1 : 0];
+    double b = grid[best_idx + 1 < grid.size() ? best_idx + 1 : grid.size() - 1];
+    const double gr = 0.6180339887498948482;
+    double c = b - gr * (b - a);
+    double d = a + gr * (b - a);
+    double fc = eval_full_dataset_val_grad(runner, layout, {c}, al, has_eq, has_ineq).loss;
+    double fd = eval_full_dataset_val_grad(runner, layout, {d}, al, has_eq, has_ineq).loss;
+    for (int it = 0; it < 32; ++it) {
+      if (fc < fd) {
+        b = d;
+        d = c;
+        fd = fc;
+        c = b - gr * (b - a);
+        fc = eval_full_dataset_val_grad(runner, layout, {c}, al, has_eq, has_ineq).loss;
+      } else {
+        a = c;
+        c = d;
+        fc = fd;
+        d = a + gr * (b - a);
+        fd = eval_full_dataset_val_grad(runner, layout, {d}, al, has_eq, has_ineq).loss;
+      }
+    }
+    double mid = 0.5 * (a + b);
+    double fmid = eval_full_dataset_val_grad(runner, layout, {mid}, al, has_eq, has_ineq).loss;
+    if (fmid < best_f) best_x = mid;
+  }
+
+  x = {best_x};
+  layout.project(x);
+  vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq);
+  return static_cast<int>(grid.size());
+}
+
+int run_rule_stage(GraphRunner& runner,
+                   const CompiledTarget& target,
+                   const RunOptions& opts,
+                   const FlatParamLayout& layout,
+                   std::vector<double>& x,
+                   ValGrad& vg,
+                   int steps,
+                   int seed,
+                   const ALContext* al,
+                   bool has_eq,
+                   bool has_ineq) {
+  const size_t P = target.rule_step_graphs.size();
+  const int K = target.rule_num_states;
+  if (P != layout.sizes.size()) {
+    throw RefuseError("via rule(step): internal parameter count mismatch");
+  }
+
+  std::vector<std::unique_ptr<GraphRunner>> step_runners;
+  step_runners.reserve(P);
+  for (size_t p = 0; p < P; ++p) {
+    step_runners.push_back(std::make_unique<GraphRunner>(target.rule_step_graphs[p], opts));
+  }
+
+  // states[p][k] has size layout.sizes[p]
+  std::vector<std::vector<std::vector<double>>> states(P);
+  for (size_t p = 0; p < P; ++p) {
+    states[p].assign(static_cast<size_t>(K), std::vector<double>(layout.sizes[p], 0.0));
+  }
+
+  std::vector<const InputSpec*> mb_specs;
+  for (const auto& inp : runner.graph.inputs) {
+    if (inp.is_minibatch_index && inp.dataset_rows > 0) mb_specs.push_back(&inp);
+  }
+  std::mt19937_64 rng(0x9E3779B97F4A7C15ULL ^ (static_cast<uint64_t>(seed + 29) * 2654435761ULL));
+
+  for (int t = 1; t <= steps; ++t) {
+    std::unordered_map<std::string, std::vector<double>> mb_in;
+    for (const auto* spec : mb_specs) {
+      int64_t bsz = shape_numel(spec->shape);
+      std::uniform_int_distribution<int64_t> dist(0, spec->dataset_rows - 1);
+      std::vector<double> idx(static_cast<size_t>(bsz));
+      for (int64_t b = 0; b < bsz; ++b) idx[static_cast<size_t>(b)] = static_cast<double>(dist(rng));
+      mb_in[spec->name] = std::move(idx);
+    }
+
+    vg = eval_val_grad(runner, layout, x, mb_in, al, has_eq, has_ineq);
+    auto xs = layout.unflatten(x);
+    auto gs = layout.unflatten(vg.grad);
+
+    for (size_t p = 0; p < P; ++p) {
+      ExecutionInputs sin;
+      sin.inputs["__rule_x"] = xs[p];
+      sin.inputs["__rule_g"] = gs[p];
+      for (int k = 0; k < K; ++k) {
+        sin.inputs["__rule_s" + std::to_string(k)] = states[p][static_cast<size_t>(k)];
+      }
+      auto souts = step_runners[p]->eval(sin);
+      runner.calls += 0; // keep eval count accurate below
+      std::copy(souts[0].begin(), souts[0].end(),
+                x.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
+      for (int k = 0; k < K; ++k) {
+        states[p][static_cast<size_t>(k)] = std::move(souts[static_cast<size_t>(1 + k)]);
+      }
+    }
+    layout.project(x);
+  }
+
+  for (const auto& sr : step_runners) runner.calls += sr->calls;
+  vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq,
+                                  target.strategy.measure_rows);
+  return steps;
+}
+
+int dispatch_stage_list(GraphRunner& runner,
+                        const CompiledTarget& target,
+                        const RunOptions& opts,
+                        const FlatParamLayout& layout,
+                        const std::vector<SolverStageSpec>& stages,
+                        std::vector<double>& x,
+                        ValGrad& vg,
+                        double tol,
+                        int seed,
+                        const ALContext* al = nullptr,
+                        bool has_eq = false,
+                        bool has_ineq = false) {
+  int iters = 0;
+  for (const auto& st : stages) {
+    if (st.method == "lbfgs") {
+      iters += run_lbfgs_stage(runner, layout, x, vg, st.steps, tol, al, has_eq, has_ineq);
+    } else if (st.method == "newton" || st.method == "lsq") {
+      iters += run_newton_stage(runner, layout, x, vg, st.steps, tol, al, has_eq, has_ineq);
+    } else if (st.method == "adam" || st.method == "sgd") {
+      iters += run_first_order_stage(runner, layout, x, vg, st.method, st.lr, st.steps, seed,
+                                     target.strategy, al, has_eq, has_ineq);
+    } else if (st.method == "nelder") {
+      iters += run_nelder_stage(runner, layout, x, vg, st.steps, al, has_eq, has_ineq);
+    } else if (st.method == "grid") {
+      iters += run_grid_stage(runner, layout, x, vg, target.strategy, al, has_eq, has_ineq);
+    } else if (st.method == "rule") {
+      int rsteps = target.strategy.rule_steps > 0 ? target.strategy.rule_steps : st.steps;
+      iters += run_rule_stage(runner, target, opts, layout, x, vg, rsteps, seed, al, has_eq,
+                              has_ineq);
+    } else {
+      throw RefuseError("unknown solver stage '" + st.method + "'");
+    }
+  }
+  return iters;
+}
+
+// ------------------------------------------------------------------ Constrained AL + SQP Polish
+
+// Exact equality Jacobian J_eq(x) [m x D] using unified VJP graph `(scale=0, rho=0, lam=e_i)`
+std::vector<double> eval_eq_jacobian(GraphRunner& runner,
+                                     const FlatParamLayout& layout,
+                                     const std::vector<double>& x,
+                                     size_t m_eq,
+                                     size_t m_ineq) {
+  const size_t D = layout.total_dim;
+  std::vector<double> J(m_eq * D, 0.0);
+  ALContext probe_al;
+  probe_al.active = true;
+  probe_al.scale = 0.0;
+  probe_al.rho = 0.0;
+  probe_al.lam.assign(m_eq, 0.0);
+  probe_al.mu.assign(m_ineq, 0.0);
+  for (size_t i = 0; i < m_eq; ++i) {
+    probe_al.lam[i] = 1.0;
+    ValGrad vgi = eval_full_dataset_val_grad(runner, layout, x, &probe_al, m_eq > 0, m_ineq > 0);
+    std::copy(vgi.grad.begin(), vgi.grad.end(), J.begin() + static_cast<ptrdiff_t>(i * D));
+    probe_al.lam[i] = 0.0;
+  }
+  return J;
+}
+
+// Exact SQP / KKT Newton polish for smooth equality-constrained problems (D <= 256, m_ineq == 0)
+int run_kkt_newton_polish(GraphRunner& runner,
+                          const FlatParamLayout& layout,
+                          std::vector<double>& x,
+                          std::vector<double>& lam,
+                          ValGrad& vg_out,
+                          size_t m_eq,
+                          double tol) {
+  const size_t D = layout.total_dim;
+  if (D > 512 || m_eq == 0 || m_eq > 256 || layout.any_bounds) return 0;
+
+  const double base_h = runner.fd_step_for_hessian();
+  int iters = 0;
+
+  ALContext lag_al;
+  lag_al.active = true;
+  lag_al.scale = 1.0;
+  lag_al.rho = 0.0; // Pure Lagrangian: F(x) + lam . c_eq(x)
+  lag_al.lam = lam;
+
+  for (int it = 0; it < 10; ++it) {
+    lag_al.lam = lam;
+    ValGrad vgl = eval_full_dataset_val_grad(runner, layout, x, &lag_al, true, false);
+    double g_inf = max_abs_vec(vgl.grad);
+    double c_inf = max_abs_vec(vgl.eq_res);
+    if (std::max(g_inf, c_inf) <= tol) {
+      vg_out = std::move(vgl);
+      return iters;
+    }
+    ++iters;
+
+    // Assemble J = dc_eq/dx [m_eq x D] and H = d^2 L / dx^2 [D x D]
+    std::vector<double> J = eval_eq_jacobian(runner, layout, x, m_eq, 0);
+    std::vector<double> H(D * D, 0.0);
+    std::vector<double> xp = x;
+    for (size_t j = 0; j < D; ++j) {
+      double h = base_h * std::max(1.0, std::abs(x[j]));
+      double orig = xp[j];
+      xp[j] = orig + h;
+      ValGrad vgp = eval_full_dataset_val_grad(runner, layout, xp, &lag_al, true, false);
+      xp[j] = orig - h;
+      ValGrad vgm = eval_full_dataset_val_grad(runner, layout, xp, &lag_al, true, false);
+      xp[j] = orig;
+      double inv_2h = 1.0 / (2.0 * h);
+      for (size_t i = 0; i < D; ++i) {
+        H[i * D + j] = (vgp.grad[i] - vgm.grad[i]) * inv_2h;
+      }
+    }
+    for (size_t i = 0; i < D; ++i) {
+      for (size_t j = i + 1; j < D; ++j) {
+        double s = 0.5 * (H[i * D + j] + H[j * D + i]);
+        H[i * D + j] = s;
+        H[j * D + i] = s;
+      }
+    }
+
+    const size_t K = D + m_eq;
+    __LAPACK_int kl = static_cast<__LAPACK_int>(K);
+    __LAPACK_int nrhs = 1;
+    static const double damps[] = {0.0, 1e-12, 1e-9, 1e-6, 1e-3, 1e-1};
+    std::vector<double> dx(D, 0.0), dlam(m_eq, 0.0);
+    bool solved = false;
+
+    for (double damp : damps) {
+      // Build column-major K x K KKT matrix:
+      // [ H + damp*I   J^T ]
+      // [ J           -1e-14*I ]
+      std::vector<double> M(K * K, 0.0);
+      for (size_t row = 0; row < D; ++row) {
+        for (size_t col = 0; col < D; ++col) {
+          M[col * K + row] = H[row * D + col] + (row == col ? damp : 0.0);
+        }
+      }
+      for (size_t i = 0; i < m_eq; ++i) {
+        for (size_t j = 0; j < D; ++j) {
+          double v = J[i * D + j];
+          M[(D + i) * K + j] = v; // upper-right J^T
+          M[j * K + (D + i)] = v; // lower-left J
+        }
+        M[(D + i) * K + (D + i)] = (damp > 0.0) ? -1e-12 : 0.0;
+      }
+
+      std::vector<double> rhs(K, 0.0);
+      for (size_t j = 0; j < D; ++j) rhs[j] = -vgl.grad[j];
+      for (size_t i = 0; i < m_eq; ++i) rhs[D + i] = -vgl.eq_res[i];
+
+      std::vector<__LAPACK_int> ipiv(K, 0);
+      __LAPACK_int info = 0;
+      dgesv_(&kl, &nrhs, M.data(), &kl, ipiv.data(), rhs.data(), &kl, &info);
+      if (info == 0) {
+        bool all_fin = true;
+        for (double v : rhs) {
+          if (!std::isfinite(v)) all_fin = false;
+        }
+        if (all_fin) {
+          dx.assign(rhs.begin(), rhs.begin() + static_cast<ptrdiff_t>(D));
+          dlam.assign(rhs.begin() + static_cast<ptrdiff_t>(D), rhs.end());
+          solved = true;
+          break;
+        }
+      }
+    }
+    if (!solved) break;
+
+    // Backtracking on KKT residual norm ||(grad_L, c_eq)||_2
+    double cur_merit = std::hypot(norm2_vec(vgl.grad), norm2_vec(vgl.eq_res));
+    double step = 1.0;
+    bool accepted = false;
+    std::vector<double> x_cand(D), lam_cand(m_eq);
+    ValGrad vg_cand;
+
+    for (int ls = 0; ls < 20; ++ls) {
+      for (size_t j = 0; j < D; ++j) x_cand[j] = x[j] + step * dx[j];
+      for (size_t i = 0; i < m_eq; ++i) lam_cand[i] = lam[i] + step * dlam[i];
+      lag_al.lam = lam_cand;
+      vg_cand = eval_full_dataset_val_grad(runner, layout, x_cand, &lag_al, true, false);
+      double cand_merit = std::hypot(norm2_vec(vg_cand.grad), norm2_vec(vg_cand.eq_res));
+      if (std::isfinite(cand_merit) && cand_merit < cur_merit * (1.0 - 1e-4 * step) + 1e-15) {
+        accepted = true;
+        break;
+      }
+      step *= 0.5;
+    }
+
+    if (!accepted) break;
+    x = std::move(x_cand);
+    lam = std::move(lam_cand);
+    vg_out = std::move(vg_cand);
+  }
+
+  lag_al.lam = lam;
+  vg_out = eval_full_dataset_val_grad(runner, layout, x, &lag_al, true, false);
+  return iters;
+}
+
+int run_augmented_lagrangian(GraphRunner& runner,
+                             const CompiledTarget& target,
+                             const RunOptions& opts,
+                             const FlatParamLayout& layout,
+                             const std::vector<SolverStageSpec>& stages,
+                             std::vector<double>& x,
+                             ValGrad& vg_out,
+                             double tol,
+                             int seed) {
+  const size_t m_eq = static_cast<size_t>(target.num_eq);
+  const size_t m_ineq = static_cast<size_t>(target.num_ineq);
+  const bool has_eq = m_eq > 0;
+  const bool has_ineq = m_ineq > 0;
+
+  // Fast direct KKT path when problem is low-dimensional equality-only and solver is newton/lsq!
+  bool wants_direct_newton =
+      !stages.empty() && (stages.back().method == "newton" || stages.back().method == "lsq");
+  if (has_eq && !has_ineq && !layout.any_bounds && layout.total_dim <= 512 && m_eq <= 256 &&
+      wants_direct_newton) {
+    std::vector<double> lam(m_eq, 0.0);
+    ValGrad vgk;
+    int kkt_it = run_kkt_newton_polish(runner, layout, x, lam, vgk, m_eq, tol);
+    if (std::max(max_abs_vec(vgk.grad), max_abs_vec(vgk.eq_res)) <= std::max(1e-8, tol * 100.0)) {
+      vg_out = std::move(vgk);
+      return kkt_it;
+    }
+  }
+
+  ALContext al;
+  al.active = true;
+  al.scale = 1.0;
+  al.rho = 10.0;
+  al.lam.assign(m_eq, 0.0);
+  al.mu.assign(m_ineq, 0.0);
+
+  // Least-squares initial multiplier estimate at x0 when m_eq > 0 and m_eq <= 64
+  if (has_eq && m_eq <= 64) {
+    ALContext obj_only = al;
+    obj_only.rho = 0.0;
+    ValGrad vg0 = eval_full_dataset_val_grad(runner, layout, x, &obj_only, has_eq, has_ineq);
+    std::vector<double> J0 = eval_eq_jacobian(runner, layout, x, m_eq, m_ineq);
+    // Solve min_lam ||J0^T lam + g0||_2 via dgels_ (column-major J0^T has shape D x m_eq, matching row-major J0!)
+    if (layout.total_dim >= m_eq) {
+      __LAPACK_int m_rows = static_cast<__LAPACK_int>(layout.total_dim);
+      __LAPACK_int n_cols = static_cast<__LAPACK_int>(m_eq);
+      __LAPACK_int nrhs = 1;
+      std::vector<double> A_cm = J0; // row-major [m_eq x D] == col-major [D x m_eq] = J0^T!
+      std::vector<double> rhs(std::max<size_t>(layout.total_dim, m_eq), 0.0);
+      for (size_t j = 0; j < layout.total_dim; ++j) rhs[j] = -vg0.grad[j];
+      __LAPACK_int ldb = static_cast<__LAPACK_int>(rhs.size());
+      char trans = 'N';
+      __LAPACK_int lwork = -1, info = 0;
+      double wq = 0.0;
+      dgels_(&trans, &m_rows, &n_cols, &nrhs, A_cm.data(), &m_rows, rhs.data(), &ldb, &wq, &lwork,
+             &info);
+      lwork = std::max<__LAPACK_int>(1, static_cast<__LAPACK_int>(wq));
+      std::vector<double> work(static_cast<size_t>(lwork), 0.0);
+      dgels_(&trans, &m_rows, &n_cols, &nrhs, A_cm.data(), &m_rows, rhs.data(), &ldb, work.data(),
+             &lwork, &info);
+      if (info == 0) {
+        bool ok = true;
+        for (size_t i = 0; i < m_eq; ++i) {
+          if (!std::isfinite(rhs[i]) || std::abs(rhs[i]) > 1e6) ok = false;
+        }
+        if (ok) al.lam.assign(rhs.begin(), rhs.begin() + static_cast<ptrdiff_t>(m_eq));
+      }
+    }
+  }
+
+  int total_iters = 0;
+  double prev_viol = std::numeric_limits<double>::infinity();
+  const double c_tol = (runner.resolved == EvalBackend::MetalF32) ? 1e-4 : 1e-9;
+
+  for (int outer = 0; outer < 12; ++outer) {
+    double inner_tol = std::max(tol, 1e-3 * std::pow(0.2, static_cast<double>(outer)));
+    total_iters += dispatch_stage_list(runner, target, opts, layout, stages, x, vg_out, inner_tol,
+                                       seed, &al, has_eq, has_ineq);
+
+    double viol = max_constraint_viol(vg_out);
+    double pg = layout.projected_grad_inf(x, vg_out.grad);
+
+    // Update multipliers before checking final Lagrangian stationarity
+    for (size_t i = 0; i < m_eq; ++i) {
+      al.lam[i] += al.rho * vg_out.eq_res[i];
+    }
+    for (size_t i = 0; i < m_ineq; ++i) {
+      al.mu[i] = std::max(0.0, al.mu[i] + al.rho * vg_out.ineq_res[i]);
+    }
+
+    if (viol <= c_tol && pg <= std::max(1e-7, tol * 20.0)) {
+      break;
+    }
+    if (viol > 0.25 * prev_viol) {
+      al.rho = std::min(1e9, al.rho * 10.0);
+    }
+    prev_viol = viol;
+  }
+
+  // Final KKT Newton polish when equality-only, unbounded, and D <= 512
+  if (has_eq && !has_ineq && !layout.any_bounds && layout.total_dim <= 512 && m_eq <= 256) {
+    std::vector<double> x_pol = x;
+    std::vector<double> lam_pol = al.lam;
+    ValGrad vg_pol;
+    int pit = run_kkt_newton_polish(runner, layout, x_pol, lam_pol, vg_pol, m_eq, tol);
+    if (max_constraint_viol(vg_pol) <= max_constraint_viol(vg_out) + 1e-12 &&
+        layout.projected_grad_inf(x_pol, vg_pol.grad) <=
+            layout.projected_grad_inf(x, vg_out.grad) + 1e-8) {
+      x = std::move(x_pol);
+      al.lam = std::move(lam_pol);
+      vg_out = std::move(vg_pol);
+      total_iters += pit;
+    }
+  } else {
+    // Evaluate pure Lagrangian gradient (rho = 0) at final (x, lam, mu) for accurate KKT witness!
+    ALContext kkt_al = al;
+    if (!has_ineq) {
+      kkt_al.rho = 0.0;
+      vg_out = eval_full_dataset_val_grad(runner, layout, x, &kkt_al, has_eq, has_ineq,
+                                          target.strategy.measure_rows);
+    }
+  }
+
+  return total_iters;
+}
+
+// ------------------------------------------------------------------ Generalized Eigen Solver
+
+// Orthonormal null-space basis Z [N x K_null] (column-major: col k at k*N + row) of M_rows [R x N]
+std::vector<double> compute_null_space(const std::vector<std::vector<double>>& rows, size_t N,
+                                       size_t& out_k) {
+  const size_t R = rows.size();
+  if (R == 0) {
+    out_k = N;
+    std::vector<double> eye(N * N, 0.0);
+    for (size_t i = 0; i < N; ++i) eye[i * N + i] = 1.0;
+    return eye;
+  }
+
+  // Column-major A_cm [R x N]
+  std::vector<double> A_cm(R * N, 0.0);
+  for (size_t r = 0; r < R; ++r) {
+    for (size_t c = 0; c < N; ++c) {
+      A_cm[c * R + r] = rows[r][c];
+    }
+  }
+
+  __LAPACK_int m = static_cast<__LAPACK_int>(R);
+  __LAPACK_int n = static_cast<__LAPACK_int>(N);
+  __LAPACK_int mn = std::min(m, n);
+  std::vector<double> s(static_cast<size_t>(mn), 0.0);
+  std::vector<double> vt(N * N, 0.0); // col-major V^T [N x N]: row i of V^T is at vt[col * N + i]
+  double dummy_u = 0.0;
+  __LAPACK_int ldu = 1;
+  char jobu = 'N';
+  char jobvt = 'A';
+  __LAPACK_int lwork = -1, info = 0;
+  double wq = 0.0;
+  dgesvd_(&jobu, &jobvt, &m, &n, A_cm.data(), &m, s.data(), &dummy_u, &ldu, vt.data(), &n, &wq,
+          &lwork, &info);
+  lwork = std::max<__LAPACK_int>(1, static_cast<__LAPACK_int>(wq));
+  std::vector<double> work(static_cast<size_t>(lwork), 0.0);
+  dgesvd_(&jobu, &jobvt, &m, &n, A_cm.data(), &m, s.data(), &dummy_u, &ldu, vt.data(), &n,
+          work.data(), &lwork, &info);
+  if (info != 0) {
+    throw std::runtime_error("LAPACK dgesvd_ failed in eigen null-space projection");
+  }
+
+  double smax = s.empty() ? 0.0 : s[0];
+  double thresh = std::max(static_cast<double>(std::max(R, N)) * 2.220446049250313e-16, 1e-12) *
+                  std::max(smax, 1e-300);
+  size_t rank = 0;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] > thresh) ++rank;
+  }
+  if (rank >= N) {
+    out_k = 0;
+    return {};
+  }
+  out_k = N - rank;
+  // Null-space columns are rows [rank .. N-1] of V^T
+  std::vector<double> Z(N * out_k, 0.0); // col-major [N x out_k]
+  for (size_t k = 0; k < out_k; ++k) {
+    size_t vt_row = rank + k;
+    for (size_t j = 0; j < N; ++j) {
+      Z[k * N + j] = vt[j * N + vt_row];
+    }
+  }
+  return Z;
+}
+
+void sym_eigh(size_t n, const std::vector<double>& sym_mat, std::vector<double>& evals,
+              std::vector<double>& evecs_cm) {
+  evecs_cm = sym_mat;
+  evals.assign(n, 0.0);
+  __LAPACK_int nl = static_cast<__LAPACK_int>(n);
+  char jobz = 'V', uplo = 'U';
+  __LAPACK_int lwork = -1, info = 0;
+  double wq = 0.0;
+  dsyev_(&jobz, &uplo, &nl, evecs_cm.data(), &nl, evals.data(), &wq, &lwork, &info);
+  lwork = std::max<__LAPACK_int>(1, static_cast<__LAPACK_int>(wq));
+  std::vector<double> work(static_cast<size_t>(lwork), 0.0);
+  dsyev_(&jobz, &uplo, &nl, evecs_cm.data(), &nl, evals.data(), work.data(), &lwork, &info);
+  if (info != 0) {
+    throw std::runtime_error("LAPACK dsyev_ failed with info = " + std::to_string(info));
+  }
+}
+
+// Computes Z^T * M * Z where M is symmetric [N x N] and Z is col-major [N x K]
+std::vector<double> project_quadratic(const std::vector<double>& M, const std::vector<double>& Z,
+                                      size_t N, size_t K) {
+  // MZ [N x K] col-major: MZ = M * Z
+  std::vector<double> MZ(N * K, 0.0);
+  cblas_dgemm(CblasColMajor, CblasNoTrans, CblasNoTrans, static_cast<int>(N), static_cast<int>(K),
+              static_cast<int>(N), 1.0, M.data(), static_cast<int>(N), Z.data(),
+              static_cast<int>(N), 0.0, MZ.data(), static_cast<int>(N));
+  // Out [K x K] col-major: Out = Z^T * MZ
+  std::vector<double> out(K * K, 0.0);
+  cblas_dgemm(CblasColMajor, CblasTrans, CblasNoTrans, static_cast<int>(K), static_cast<int>(K),
+              static_cast<int>(N), 1.0, Z.data(), static_cast<int>(N), MZ.data(),
+              static_cast<int>(N), 0.0, out.data(), static_cast<int>(K));
+  for (size_t i = 0; i < K; ++i) {
+    for (size_t j = i + 1; j < K; ++j) {
+      double s = 0.5 * (out[j * K + i] + out[i * K + j]);
+      out[j * K + i] = s;
+      out[i * K + j] = s;
+    }
+  }
+  return out;
 }
 
 TargetResult solve_eigen_target(const CompiledTarget& target, const RunOptions& opts) {
   const auto& g = target.val_grad_graph;
-  if (g.params.size() != 1 || g.params[0].shape.size() != 1 || g.params[0].has_bounds()) {
-    throw RefuseError("eigen requires a single unconstrained 1D decision vector @[v: [n]]");
+  FlatParamLayout layout(g.params);
+  const size_t N = layout.total_dim;
+  if (N == 0 || layout.any_bounds || target.num_ineq > 0) {
+    throw RefuseError("eigen requires unconstrained decision variable(s) with no inequalities");
   }
-  const size_t N = static_cast<size_t>(g.params[0].shape[0]);
-  if (N == 0) throw RefuseError("eigen vector dimension must be >= 1");
+  if (N > 4096) {
+    throw RefuseError("eigen supports up to 4096 discretized coefficients (got " +
+                      std::to_string(N) + ")");
+  }
 
   GraphRunner runner(g, opts);
-  FlatParamLayout layout(g.params);
-  double sign = target.maximize ? -1.0 : 1.0; // convert d(loss)/dv back to d(raw_obj)/dv
+  const size_t m_eq = static_cast<size_t>(target.num_eq);
+  const bool has_eq = m_eq > 0;
 
-  // 1. Check homogeneity at v = 0
-  std::vector<double> v0(N, 0.0);
-  ValGrad vg0 = eval_val_grad(runner, layout, v0);
-  double g0_inf = 0.0;
-  for (double gi : vg0.grad) g0_inf = std::max(g0_inf, std::abs(gi));
-  if (std::abs(vg0.raw_obj) > 1e-6 || g0_inf > 1e-6) {
-    throw RefuseError(
-        "eigen requires a homogeneous quadratic objective q(v) with q(0) = 0 and grad q(0) = 0");
-  }
+  ALContext obj_al;
+  obj_al.active = has_eq;
+  obj_al.scale = 1.0;
+  obj_al.rho = 0.0;
+  obj_al.lam.assign(m_eq, 0.0);
 
-  // 2. Extract Hessian H where grad_raw(v) = H v by probing basis vectors e_k
-  std::vector<double> H(N * N, 0.0);
+  // 1. Check objective homogeneity at x = 0 (F(x) is already sign-folded minimization loss!)
+  std::vector<double> x0(N, 0.0);
+  ValGrad vg0 = eval_val_grad(runner, layout, x0, {}, &obj_al, has_eq, false);
+
+  // 2. Assemble objective Hessian A where grad_F(x) = A x
+  std::vector<double> A(N * N, 0.0);
   for (size_t k = 0; k < N; ++k) {
     std::vector<double> ek(N, 0.0);
     ek[k] = 1.0;
-    ValGrad vgk = eval_val_grad(runner, layout, ek);
+    ValGrad vgk = eval_val_grad(runner, layout, ek, {}, &obj_al, has_eq, false);
     for (size_t i = 0; i < N; ++i) {
-      H[i * N + k] = sign * vgk.grad[i];
+      A[k * N + i] = vgk.grad[i] - vg0.grad[i];
     }
   }
-
-  // Symmetrize H
+  double sA = 0.0;
   for (size_t i = 0; i < N; ++i) {
     for (size_t j = i + 1; j < N; ++j) {
-      double s = 0.5 * (H[i * N + j] + H[j * N + i]);
-      H[i * N + j] = s;
-      H[j * N + i] = s;
+      double s = 0.5 * (A[j * N + i] + A[i * N + j]);
+      A[j * N + i] = s;
+      A[i * N + j] = s;
     }
   }
+  for (double v : A) sA = std::max(sA, std::abs(v));
+  if (sA == 0.0 || !std::isfinite(sA)) {
+    throw RefuseError("eigen: objective has zero quadratic curvature");
+  }
+  double hom_tol = (runner.resolved == EvalBackend::MetalF32) ? 1e-4 : 1e-8;
+  if (std::abs(vg0.loss) > hom_tol * (1.0 + sA) || max_abs_vec(vg0.grad) > hom_tol * (1.0 + sA)) {
+    throw RefuseError("eigen requires a homogeneous quadratic objective q(v) with q(0) = 0 and grad q(0) = 0");
+  }
 
-  // 3. Verify pure quadratic form on a non-trivial unit probe vector u
+  // Verify pure quadratic form on a probe vector u
   std::vector<double> u(N, 0.0);
   for (size_t i = 0; i < N; ++i) u[i] = std::sin(static_cast<double>(i + 1) * 1.37);
   double un = norm2_vec(u);
   for (double& ui : u) ui /= un;
-  ValGrad vgu = eval_val_grad(runner, layout, u);
+  ValGrad vgu = eval_val_grad(runner, layout, u, {}, &obj_al, has_eq, false);
   double quad_pred = 0.0;
   for (size_t i = 0; i < N; ++i) {
     for (size_t j = 0; j < N; ++j) {
-      quad_pred += 0.5 * u[i] * H[i * N + j] * u[j];
+      quad_pred += 0.5 * u[i] * A[j * N + i] * u[j];
     }
   }
   double q_tol = (runner.resolved == EvalBackend::MetalF32) ? 1e-3 : 1e-7;
-  if (std::abs(vgu.raw_obj - quad_pred) > q_tol * (1.0 + std::abs(quad_pred))) {
-    throw RefuseError("eigen requires a pure quadratic objective q(v) = v . (M v)");
+  if (std::abs(vgu.loss - quad_pred) > q_tol * (1.0 + std::abs(quad_pred))) {
+    throw RefuseError("eigen requires a pure quadratic objective");
   }
 
-  // 4. Solve symmetric eigenproblem H V = V diag(w) via Accelerate LAPACK dsyev_
-  __LAPACK_int n_lapack = static_cast<__LAPACK_int>(N);
-  std::vector<double> eigvecs = H; // symmetric -> col-major == row-major
-  std::vector<double> eigvals(N, 0.0);
-  char jobz = 'V';
-  char uplo = 'U';
-  __LAPACK_int lwork = -1;
-  __LAPACK_int info = 0;
-  double work_query = 0.0;
-  dsyev_(&jobz, &uplo, &n_lapack, eigvecs.data(), &n_lapack, eigvals.data(), &work_query, &lwork,
-         &info);
-  lwork = std::max<__LAPACK_int>(1, static_cast<__LAPACK_int>(work_query));
-  std::vector<double> work(static_cast<size_t>(lwork), 0.0);
-  dsyev_(&jobz, &uplo, &n_lapack, eigvecs.data(), &n_lapack, eigvals.data(), work.data(), &lwork,
-         &info);
-  if (info != 0) {
-    throw std::runtime_error("LAPACK dsyev_ failed with info = " + std::to_string(info));
+  // 3. Classify constraints into homogeneous linear rows J0 and positive unit-norm quadratic B
+  std::vector<std::vector<double>> lin_rows;
+  std::vector<double> B(N * N, 0.0);
+  int norm_i = -1;
+  double norm_r0 = -1.0;
+
+  if (!has_eq) {
+    // Implicit Euclidean unit sphere x^T x = 1
+    for (size_t i = 0; i < N; ++i) B[i * N + i] = 1.0;
+  } else {
+    const auto& r0 = vg0.eq_res;
+    for (size_t i = 0; i < m_eq; ++i) {
+      ALContext ci_al;
+      ci_al.active = true;
+      ci_al.scale = 0.0;
+      ci_al.rho = 0.0;
+      ci_al.lam.assign(m_eq, 0.0);
+      ci_al.lam[i] = 1.0;
+
+      ValGrad vgi0 = eval_val_grad(runner, layout, x0, {}, &ci_al, true, false);
+      double jn = max_abs_vec(vgi0.grad);
+
+      if (std::abs(r0[i]) <= hom_tol * std::max(1.0, jn) && jn > 0.0) {
+        // Check linearity on probe u: r_eq_i(u) ~= g_i0 . u
+        double lin_pred = dot_vec(vgi0.grad, u);
+        if (std::abs(vgu.eq_res[i] - lin_pred) > q_tol * (1.0 + std::abs(lin_pred))) {
+          throw RefuseError("eigen: constraint " + std::to_string(i + 1) +
+                            " is neither homogeneous linear nor a unit norm");
+        }
+        lin_rows.push_back(vgi0.grad);
+      } else if (std::abs(r0[i]) > hom_tol && jn <= hom_tol * (1.0 + std::abs(r0[i]))) {
+        if (norm_i >= 0) {
+          throw RefuseError("eigen: multiple quadratic norm constraints are not supported");
+        }
+        norm_i = static_cast<int>(i);
+        double sign_c = (r0[i] < 0.0) ? 1.0 : -1.0; // ensure r(x) = x^T B x - |r0| = 0
+        norm_r0 = -std::abs(r0[i]);
+        ci_al.lam[i] = sign_c;
+
+        std::vector<double> Hc(N * N, 0.0);
+        for (size_t k = 0; k < N; ++k) {
+          std::vector<double> ek(N, 0.0);
+          ek[k] = 1.0;
+          ValGrad vgck = eval_val_grad(runner, layout, ek, {}, &ci_al, true, false);
+          for (size_t r = 0; r < N; ++r) {
+            Hc[k * N + r] = vgck.grad[r];
+          }
+        }
+        double denom = 2.0 * (-norm_r0);
+        for (size_t r = 0; r < N; ++r) {
+          for (size_t c = r; c < N; ++c) {
+            double sym = 0.5 * (Hc[c * N + r] + Hc[r * N + c]) / denom;
+            B[c * N + r] = sym;
+            B[r * N + c] = sym;
+          }
+        }
+      } else {
+        throw RefuseError("eigen: constraint " + std::to_string(i + 1) +
+                          " is neither homogeneous linear nor a positive unit norm");
+      }
+    }
+    if (norm_i < 0) {
+      throw RefuseError("eigen requires a unit-norm quadratic constraint (e.g. st ||v||^2 = 1)");
+    }
   }
 
-  size_t pick = target.maximize ? (N - 1) : 0;
+  // 4. Project onto null space Z of linear rows, whiten B_p, and solve symmetric eigenproblem
+  size_t K = 0;
+  std::vector<double> Z = compute_null_space(lin_rows, N, K);
+  if (K == 0) {
+    throw RefuseError("eigen: linear constraints leave no degrees of freedom");
+  }
+
+  std::vector<double> Ap = (lin_rows.empty()) ? A : project_quadratic(A, Z, N, K);
+  std::vector<double> Bp = (lin_rows.empty()) ? B : project_quadratic(B, Z, N, K);
+
+  std::vector<double> S, U;
+  sym_eigh(K, Bp, S, U);
+  double smax = S.empty() ? 0.0 : S.back();
+  if (smax <= 0.0) {
+    throw RefuseError("eigen: norm quadratic form is not positive on the feasible subspace");
+  }
+  for (double si : S) {
+    if (si < -1e-7 * smax) {
+      throw RefuseError("eigen: norm quadratic form is indefinite (negative eigenvalue)");
+    }
+  }
+
+  double keep_thresh = std::max(static_cast<double>(K) * 2.220446049250313e-16, 1e-13) * smax;
+  std::vector<size_t> keep_idx, drop_idx;
+  for (size_t k = 0; k < K; ++k) {
+    if (S[k] > keep_thresh) keep_idx.push_back(k);
+    else drop_idx.push_back(k);
+  }
+  if (keep_idx.empty()) {
+    throw RefuseError("eigen: norm form is numerically zero");
+  }
+
+  const size_t K1 = keep_idx.size();
+  // P1 [K x K1] col-major
+  std::vector<double> P1(K * K1, 0.0);
+  std::vector<double> rt(K1, 0.0);
+  for (size_t j = 0; j < K1; ++j) {
+    size_t col = keep_idx[j];
+    rt[j] = std::sqrt(S[col]);
+    for (size_t r = 0; r < K; ++r) P1[j * K + r] = U[col * K + r];
+  }
+
+  std::vector<double> A11 = project_quadratic(Ap, P1, K, K1);
+
+  // Whiten M = A11 / outer(rt, rt)
+  std::vector<double> M_wh(K1 * K1, 0.0);
+  for (size_t c = 0; c < K1; ++c) {
+    for (size_t r = 0; r < K1; ++r) {
+      M_wh[c * K1 + r] = A11[c * K1 + r] / (rt[r] * rt[c]);
+    }
+  }
+  std::vector<double> lam, V_wh;
+  sym_eigh(K1, M_wh, lam, V_wh);
+
+  // Lowest eigenpair (column 0 of V_wh, since loss F is already sign-folded!)
+  std::vector<double> ya(K1, 0.0);
+  for (size_t j = 0; j < K1; ++j) ya[j] = V_wh[j] / rt[j];
+
+  // y = P1 * ya [K]
+  std::vector<double> y(K, 0.0);
+  for (size_t j = 0; j < K1; ++j) {
+    for (size_t r = 0; r < K; ++r) y[r] += P1[j * K + r] * ya[j];
+  }
+
+  // x = Z * y [N]
   std::vector<double> v_star(N, 0.0);
+  if (lin_rows.empty()) {
+    v_star = std::move(y);
+  } else {
+    for (size_t k = 0; k < K; ++k) {
+      for (size_t r = 0; r < N; ++r) v_star[r] += Z[k * N + r] * y[k];
+    }
+  }
+
+  // Deterministic sign orientation
   size_t max_idx = 0;
-  for (size_t i = 0; i < N; ++i) {
-    // Column `pick` in col-major `eigvecs` is at `pick * N + i`
-    v_star[i] = eigvecs[pick * N + i];
+  for (size_t i = 1; i < N; ++i) {
     if (std::abs(v_star[i]) > std::abs(v_star[max_idx])) max_idx = i;
   }
   if (v_star[max_idx] < 0.0) {
     for (double& vi : v_star) vi = -vi;
   }
 
-  // 5. Certified evaluation on active backend + Riemannian sphere stationarity ||g - (g.v) v||_inf
-  ValGrad vg_star = eval_val_grad(runner, layout, v_star);
-  std::vector<double> g_raw(N);
-  for (size_t i = 0; i < N; ++i) g_raw[i] = sign * vg_star.grad[i];
-  double gv = dot_vec(g_raw, v_star);
-  double tan_inf = 0.0;
-  for (size_t i = 0; i < N; ++i) {
-    tan_inf = std::max(tan_inf, std::abs(g_raw[i] - gv * v_star[i]));
+  // 5. Closing exact norm rescaling in active backend arithmetic
+  if (norm_i >= 0) {
+    for (int pass = 0; pass < 2; ++pass) {
+      ValGrad vgx = eval_val_grad(runner, layout, v_star, {}, &obj_al, true, false);
+      double rx = vgx.eq_res[static_cast<size_t>(norm_i)];
+      double sign_c = (vg0.eq_res[static_cast<size_t>(norm_i)] < 0.0) ? 1.0 : -1.0;
+      double q = (sign_c * rx) / (-norm_r0) + 1.0;
+      if (std::isfinite(q) && q > 0.0) {
+        double inv_sq = 1.0 / std::sqrt(q);
+        for (double& vi : v_star) vi *= inv_sq;
+      }
+    }
+  }
+
+  // 6. Certified evaluation & generalized eigenpair residual ||A11 ya - lam0 S1 ya||_inf
+  ValGrad vg_star = eval_val_grad(runner, layout, v_star, {}, &obj_al, has_eq, false);
+  double lam0 = lam[0];
+  double eig_res_inf = 0.0;
+  for (size_t r = 0; r < K1; ++r) {
+    double lhs = 0.0;
+    for (size_t c = 0; c < K1; ++c) lhs += A11[c * K1 + r] * ya[c];
+    double rhs = lam0 * S[keep_idx[r]] * ya[r];
+    eig_res_inf = std::max(eig_res_inf, std::abs(lhs - rhs));
   }
 
   TargetResult res;
@@ -755,17 +1760,207 @@ TargetResult solve_eigen_target(const CompiledTarget& target, const RunOptions& 
   res.solver_chain = "eigen";
   res.status = "eigen";
   res.objective = vg_star.raw_obj;
-  res.grad_inf_norm = tan_inf;
+  res.grad_inf_norm = eig_res_inf;
+  res.constraint_violation = max_constraint_viol(vg_star);
   res.iterations = 1;
   res.eval_calls = runner.calls;
-  res.params.push_back(ParamResult{g.params[0].name, g.params[0].shape, v_star});
+
+  auto unflat = layout.unflatten(v_star);
+  for (size_t p = 0; p < g.params.size(); ++p) {
+    res.params.push_back(ParamResult{g.params[p].name, g.params[p].shape, unflat[p]});
+  }
 
   if (target.sel_kind == "min" || target.sel_kind == "max") {
     res.value_shape = {};
     res.value = {res.objective};
+  } else if (res.params.size() == 1) {
+    res.value_shape = res.params[0].shape;
+    res.value = res.params[0].values;
+  }
+  return res;
+}
+
+// ------------------------------------------------------------------ Saddle Solver
+
+TargetResult solve_saddle_target(const CompiledTarget& target, const RunOptions& opts) {
+  const auto& g = target.val_grad_graph;
+  GraphRunner runner(g, opts);
+  FlatParamLayout layout(g.params);
+  const size_t D = layout.total_dim;
+  size_t outer_dim = 0;
+  for (size_t p = 0; p < target.num_outer_params && p < layout.sizes.size(); ++p) {
+    outer_dim += layout.sizes[p];
+  }
+
+  auto signed_grad = [&](const std::vector<double>& grad) {
+    std::vector<double> F = grad;
+    for (size_t i = outer_dim; i < D; ++i) F[i] = -F[i];
+    return F;
+  };
+
+  std::string method = "eg";
+  double lr = 0.05;
+  int steps = 400;
+  if (!target.strategy.stages.empty() && target.strategy.stages[0].method != "auto") {
+    method = target.strategy.stages[0].method;
+    lr = target.strategy.stages[0].lr;
+    steps = target.strategy.stages[0].steps > 0 ? target.strategy.stages[0].steps : 1000;
+  }
+
+  std::vector<const InputSpec*> mb_specs;
+  for (const auto& inp : g.inputs) {
+    if (inp.is_minibatch_index && inp.dataset_rows > 0) mb_specs.push_back(&inp);
+  }
+  bool is_stochastic = !mb_specs.empty();
+  if (is_stochastic && (target.strategy.stages.empty() || target.strategy.stages[0].method == "auto")) {
+    method = "adam";
+    lr = 1e-2;
+    steps = 1500;
+  }
+
+  int seed = target.strategy.has_seeds ? target.strategy.seed_lo : 0;
+  std::vector<double> z = layout.init_for_seed(g.params, target.strategy.has_seeds, seed);
+  std::mt19937_64 rng(0xB5297A4D594F6E6DULL ^ static_cast<uint64_t>(seed + 13));
+
+  auto sample_mb = [&]() {
+    std::unordered_map<std::string, std::vector<double>> mb_in;
+    for (const auto* spec : mb_specs) {
+      int64_t bsz = shape_numel(spec->shape);
+      std::uniform_int_distribution<int64_t> dist(0, spec->dataset_rows - 1);
+      std::vector<double> idx(static_cast<size_t>(bsz));
+      for (int64_t b = 0; b < bsz; ++b) idx[static_cast<size_t>(b)] = static_cast<double>(dist(rng));
+      mb_in[spec->name] = std::move(idx);
+    }
+    return mb_in;
+  };
+
+  int iters_used = 0;
+  const double tol = runner.grad_tol();
+
+  if (method == "adam" || method == "gda" || method == "sgd") {
+    std::vector<double> m(D, 0.0), v(D, 0.0);
+    for (int t = 1; t <= steps; ++t) {
+      ++iters_used;
+      auto mb = sample_mb();
+      ValGrad vg = eval_val_grad(runner, layout, z, mb);
+      auto F = signed_grad(vg.grad);
+      if (!is_stochastic && layout.projected_grad_inf(z, F) <= tol) break;
+
+      if (method == "adam") {
+        double bc1 = 1.0 - std::pow(0.9, static_cast<double>(t));
+        double bc2 = 1.0 - std::pow(0.999, static_cast<double>(t));
+        for (size_t i = 0; i < D; ++i) {
+          m[i] = 0.9 * m[i] + 0.1 * F[i];
+          v[i] = 0.999 * v[i] + 0.001 * F[i] * F[i];
+          z[i] -= lr * (m[i] / bc1) / (std::sqrt(v[i] / bc2) + 1e-8);
+        }
+      } else {
+        for (size_t i = 0; i < D; ++i) z[i] -= lr * F[i];
+      }
+      layout.project(z);
+    }
   } else {
-    res.value_shape = g.params[0].shape;
-    res.value = v_star;
+    // Korpelevich Extragradient ("eg")
+    for (int t = 1; t <= steps; ++t) {
+      auto mb = sample_mb();
+      ValGrad vg = eval_val_grad(runner, layout, z, mb);
+      auto F = signed_grad(vg.grad);
+      if (!is_stochastic && layout.projected_grad_inf(z, F) <= tol) break;
+      ++iters_used;
+
+      std::vector<double> z_mid(D);
+      for (size_t i = 0; i < D; ++i) z_mid[i] = z[i] - lr * F[i];
+      layout.project(z_mid);
+
+      ValGrad vg_mid = eval_val_grad(runner, layout, z_mid, mb);
+      auto F_mid = signed_grad(vg_mid.grad);
+      for (size_t i = 0; i < D; ++i) z[i] -= lr * F_mid[i];
+      layout.project(z);
+    }
+  }
+
+  // Exact Saddle-Newton polish on deterministic unconstrained low-dimensional games (D <= 128)
+  if (!is_stochastic && !layout.any_bounds && D <= 128 &&
+      (target.strategy.stages.empty() || target.strategy.stages[0].method == "auto" ||
+       method == "eg" || method == "newton")) {
+    const double base_h = runner.fd_step_for_hessian();
+    for (int it = 0; it < 12; ++it) {
+      ValGrad vg = eval_full_dataset_val_grad(runner, layout, z);
+      auto F = signed_grad(vg.grad);
+      double f_norm = norm2_vec(F);
+      if (max_abs_vec(F) <= tol) break;
+      ++iters_used;
+
+      // Column-major Jacobian J_F [D x D]
+      std::vector<double> J_cm(D * D, 0.0);
+      std::vector<double> zp = z;
+      for (size_t j = 0; j < D; ++j) {
+        double h = base_h * std::max(1.0, std::abs(z[j]));
+        double orig = zp[j];
+        zp[j] = orig + h;
+        auto Fp = signed_grad(eval_full_dataset_val_grad(runner, layout, zp).grad);
+        zp[j] = orig - h;
+        auto Fm = signed_grad(eval_full_dataset_val_grad(runner, layout, zp).grad);
+        zp[j] = orig;
+        double inv_2h = 1.0 / (2.0 * h);
+        for (size_t i = 0; i < D; ++i) {
+          J_cm[j * D + i] = (Fp[i] - Fm[i]) * inv_2h;
+        }
+      }
+
+      std::vector<double> rhs(D);
+      for (size_t i = 0; i < D; ++i) rhs[i] = -F[i];
+      __LAPACK_int dl = static_cast<__LAPACK_int>(D), nrhs = 1, info = 0;
+      std::vector<__LAPACK_int> ipiv(D, 0);
+      dgesv_(&dl, &nrhs, J_cm.data(), &dl, ipiv.data(), rhs.data(), &dl, &info);
+      if (info != 0) break;
+
+      double step = 1.0;
+      bool accepted = false;
+      std::vector<double> z_cand(D);
+      for (int ls = 0; ls < 16; ++ls) {
+        for (size_t i = 0; i < D; ++i) z_cand[i] = z[i] + step * rhs[i];
+        auto Fc = signed_grad(eval_full_dataset_val_grad(runner, layout, z_cand).grad);
+        double cn = norm2_vec(Fc);
+        if (std::isfinite(cn) && cn < f_norm * (1.0 - 1e-4 * step) + 1e-15) {
+          accepted = true;
+          break;
+        }
+        step *= 0.5;
+      }
+      if (!accepted) break;
+      z = std::move(z_cand);
+    }
+  }
+
+  ValGrad vg_final = eval_full_dataset_val_grad(runner, layout, z, nullptr, false, false,
+                                                target.strategy.measure_rows);
+  auto F_final = signed_grad(vg_final.grad);
+  double pg_inf = layout.projected_grad_inf(z, F_final);
+
+  TargetResult res;
+  res.name = target.name;
+  res.kind = TaskKind::Saddle;
+  res.sel_kind = target.sel_kind;
+  res.active_backend = runner.active_label();
+  res.solver_chain = method + "(" + std::to_string(steps) + ")";
+  res.objective = vg_final.raw_obj;
+  res.grad_inf_norm = pg_inf;
+  res.iterations = iters_used;
+  res.eval_calls = runner.calls;
+  res.winning_seed = seed;
+  res.status = (pg_inf <= std::max(1e-6, tol * 20.0)) ? "stationary" : "saddle";
+
+  auto unflat = layout.unflatten(z);
+  for (size_t p = 0; p < g.params.size(); ++p) {
+    res.params.push_back(ParamResult{g.params[p].name, g.params[p].shape, unflat[p]});
+  }
+  if (target.sel_kind == "min" || target.sel_kind == "max") {
+    res.value_shape = {};
+    res.value = {res.objective};
+  } else if (target.num_outer_params == 1) {
+    res.value_shape = res.params[0].shape;
+    res.value = res.params[0].values;
   }
   return res;
 }
@@ -781,18 +1976,20 @@ std::vector<SolverStageSpec> resolve_stages(const CompiledTarget& target, size_t
         for (const auto& p : target.val_grad_graph.params) {
           if (p.has_bounds()) any_bounds = true;
         }
-        if (target.non_smooth || any_bounds || total_dim > 64) {
-          out.push_back(SolverStageSpec{"lbfgs", 1.0, 250});
+        if (target.non_smooth || any_bounds || total_dim > 96 || target.num_ineq > 0) {
+          out.push_back(SolverStageSpec{"lbfgs", 1.0, 300});
         } else {
-          out.push_back(SolverStageSpec{"lbfgs", 1.0, 80});
+          out.push_back(SolverStageSpec{"lbfgs", 1.0, 100});
           out.push_back(SolverStageSpec{"newton", 1.0, 25});
         }
       }
     } else {
       SolverStageSpec copy = st;
       if (copy.steps <= 0) {
-        if (copy.method == "lbfgs") copy.steps = 250;
-        else if (copy.method == "newton") copy.steps = 30;
+        if (copy.method == "lbfgs") copy.steps = 300;
+        else if (copy.method == "newton" || copy.method == "lsq") copy.steps = 30;
+        else if (copy.method == "nelder") copy.steps = static_cast<int>(500 * std::max<size_t>(1, total_dim));
+        else if (copy.method == "rule") copy.steps = target.strategy.rule_steps > 0 ? target.strategy.rule_steps : 1000;
         else copy.steps = 1000;
       }
       out.push_back(copy);
@@ -808,6 +2005,8 @@ std::string format_stage_chain(const std::vector<SolverStageSpec>& stages) {
     const auto& s = stages[i];
     if (s.method == "adam" || s.method == "sgd") {
       os << s.method << "(lr=" << s.lr << ", steps=" << s.steps << ")";
+    } else if (s.method == "grid") {
+      os << "grid";
     } else {
       os << s.method << "(" << s.steps << ")";
     }
@@ -838,16 +2037,21 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
     return solve_eigen_target(target, opts);
   }
 
-  // TaskKind::Selection
+  if (target.kind == TaskKind::Saddle) {
+    return solve_saddle_target(target, opts);
+  }
+
+  // TaskKind::Selection (unconstrained, box-bounded, or Augmented-Lagrangian constrained)
   GraphRunner runner(target.val_grad_graph, opts);
   FlatParamLayout layout(target.val_grad_graph.params);
   auto stages = resolve_stages(target, layout.total_dim);
   double tol = runner.grad_tol();
+  const bool is_constrained = (target.num_eq > 0 || target.num_ineq > 0);
 
   int seed_lo = target.strategy.has_seeds ? target.strategy.seed_lo : 0;
   int seed_hi = target.strategy.has_seeds ? target.strategy.seed_hi : 0;
 
-  double best_loss = std::numeric_limits<double>::infinity();
+  double best_merit = std::numeric_limits<double>::infinity();
   std::vector<double> best_x;
   ValGrad best_vg;
   int best_seed = seed_lo;
@@ -856,22 +2060,61 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   for (int seed = seed_lo; seed <= seed_hi; ++seed) {
     bool random_seed = target.strategy.has_seeds;
     std::vector<double> x = layout.init_for_seed(target.val_grad_graph.params, random_seed, seed);
-    ValGrad vg;
-
-    for (const auto& st : stages) {
-      if (st.method == "lbfgs") {
-        total_iters += run_lbfgs_stage(runner, layout, x, vg, st.steps, tol);
-      } else if (st.method == "newton") {
-        total_iters += run_newton_stage(runner, layout, x, vg, st.steps, tol);
-      } else if (st.method == "adam" || st.method == "sgd") {
-        total_iters += run_first_order_stage(runner, layout, x, vg, st.method, st.lr, st.steps, seed);
-      } else {
-        throw RefuseError("unknown solver stage '" + st.method + "'");
+    if (!random_seed && target.strategy.batch_size == 0) {
+      bool any_zero_default = false;
+      for (size_t p = 0; p < target.val_grad_graph.params.size(); ++p) {
+        if (!target.val_grad_graph.params[p].has_explicit_start) {
+          bool all_z = true;
+          for (size_t k = 0; k < layout.sizes[p]; ++k) {
+            if (x[layout.offsets[p] + k] != 0.0) all_z = false;
+          }
+          if (all_z) any_zero_default = true;
+        }
+      }
+      if (any_zero_default) {
+        ALContext probe_al;
+        probe_al.active = is_constrained;
+        probe_al.scale = 1.0;
+        probe_al.rho = 10.0;
+        probe_al.lam.assign(static_cast<size_t>(target.num_eq), 0.0);
+        probe_al.mu.assign(static_cast<size_t>(target.num_ineq), 0.0);
+        ValGrad pvg = eval_val_grad(runner, layout, x, {}, is_constrained ? &probe_al : nullptr,
+                                    target.num_eq > 0, target.num_ineq > 0);
+        bool finite_init = std::isfinite(pvg.loss) && std::isfinite(pvg.raw_obj);
+        if (finite_init) {
+          for (double gi : pvg.grad) {
+            if (!std::isfinite(gi)) {
+              finite_init = false;
+              break;
+            }
+          }
+        }
+        if (!finite_init) {
+          for (size_t p = 0; p < target.val_grad_graph.params.size(); ++p) {
+            if (target.val_grad_graph.params[p].has_explicit_start) continue;
+            size_t off = layout.offsets[p];
+            size_t sz = layout.sizes[p];
+            double fill = 1.0 / static_cast<double>(std::max<size_t>(1, sz));
+            for (size_t k = 0; k < sz; ++k) x[off + k] = fill;
+          }
+          layout.project(x);
+        }
       }
     }
+    ValGrad vg;
 
-    if (vg.loss < best_loss || best_x.empty()) {
-      best_loss = vg.loss;
+    if (is_constrained) {
+      total_iters += run_augmented_lagrangian(runner, target, opts, layout, stages, x, vg, tol, seed);
+    } else {
+      total_iters += dispatch_stage_list(runner, target, opts, layout, stages, x, vg, tol, seed);
+    }
+
+    double viol = max_constraint_viol(vg);
+    double merit = vg.raw_obj * (target.maximize ? -1.0 : 1.0) + 1e6 * viol;
+    if (!is_constrained) merit = vg.loss;
+
+    if (merit < best_merit || best_x.empty()) {
+      best_merit = merit;
       best_x = x;
       best_vg = vg;
       best_seed = seed;
@@ -879,19 +2122,22 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   }
 
   double pg_inf = layout.projected_grad_inf(best_x, best_vg.grad);
+  double c_viol = max_constraint_viol(best_vg);
 
   TargetResult res;
   res.name = target.name;
   res.kind = TaskKind::Selection;
   res.sel_kind = target.sel_kind;
   res.active_backend = runner.active_label();
-  res.solver_chain = format_stage_chain(stages);
+  res.solver_chain = is_constrained ? ("AL[" + format_stage_chain(stages) + "]")
+                                    : format_stage_chain(stages);
   res.objective = best_vg.raw_obj;
   res.grad_inf_norm = pg_inf;
+  res.constraint_violation = c_viol;
   res.iterations = total_iters;
   res.eval_calls = runner.calls;
   res.winning_seed = best_seed;
-  res.status = (pg_inf <= std::max(1e-6, tol * 10.0)) ? "stationary" : "converged";
+  res.status = (pg_inf <= std::max(1e-6, tol * 20.0) && c_viol <= 1e-6) ? "stationary" : "converged";
 
   auto unflat = layout.unflatten(best_x);
   for (size_t p = 0; p < target.val_grad_graph.params.size(); ++p) {
@@ -956,8 +2202,11 @@ std::string format_target_result(const TargetResult& res) {
     os << "\n";
   }
   os << "  witness: {objective: " << std::setprecision(12) << res.objective
-     << ", ||grad||_inf: " << std::scientific << std::setprecision(3) << res.grad_inf_norm
-     << std::defaultfloat << ", solver: \"" << res.solver_chain << "\""
+     << ", ||grad||_inf: " << std::scientific << std::setprecision(3) << res.grad_inf_norm;
+  if (res.constraint_violation > 0.0) {
+    os << ", c_viol: " << std::scientific << std::setprecision(2) << res.constraint_violation;
+  }
+  os << std::defaultfloat << ", solver: \"" << res.solver_chain << "\""
      << ", status: " << res.status << ", iters: " << res.iterations
      << ", evals: " << res.eval_calls << ", backend: \"" << res.active_backend << "\"}\n";
   return os.str();

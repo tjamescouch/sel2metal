@@ -1,0 +1,17 @@
+t = linspace(0.0, 12.0, 160)
+y[i] = exp(-0.18 * t[i]) * cos(2.6 * t[i])
+     + 0.42 * exp(-0.12 * t[i]) * sin(5.1 * t[i])
+     + 0.04 * sin(17.0 * t[i])
+
+mode(a, b, d, w)[i] = exp(-d * t[i]) * (a * cos(w * t[i]) + b * sin(w * t[i]))
+
+one = @[a: R, b: R, d: R, w: R] +[i] (y[i] - mode(a, b, d, w)[i])^2
+one via lbfgs >> newton start a: 1.0, b: 0.0, d: 0.15, w: 2.5
+
+two = @[a: R, b: R, d: R, w: R, p: R, q: R, e: R, z: R]
+        +[i] (y[i] - mode(a, b, d, w)[i] - mode(p, q, e, z)[i])^2
+two via lbfgs >> newton start a: 1.0, b: 0.0, d: 0.15, w: 2.5, p: 0.0, q: 0.3, e: 0.15, z: 5.0
+
+-- xaxis: t
+picture[i: 0..159] = mode(a, b, d, w)[i]
+picture_x[i: 0..159] = t[i]

@@ -78,6 +78,18 @@ std::vector<std::vector<double>> eval_graph_internal(
         for (size_t i = 0; i < nelem; ++i) out[i] = std::log(x[i]);
         break;
       }
+      case OpKind::Log1p: {
+        const auto& x = bufs[static_cast<size_t>(n.inputs[0])];
+        out.resize(nelem);
+        for (size_t i = 0; i < nelem; ++i) out[i] = std::log1p(x[i]);
+        break;
+      }
+      case OpKind::Expm1: {
+        const auto& x = bufs[static_cast<size_t>(n.inputs[0])];
+        out.resize(nelem);
+        for (size_t i = 0; i < nelem; ++i) out[i] = std::expm1(x[i]);
+        break;
+      }
       case OpKind::Sqrt: {
         const auto& x = bufs[static_cast<size_t>(n.inputs[0])];
         out.resize(nelem);
@@ -100,6 +112,12 @@ std::vector<std::vector<double>> eval_graph_internal(
         const auto& x = bufs[static_cast<size_t>(n.inputs[0])];
         out.resize(nelem);
         for (size_t i = 0; i < nelem; ++i) out[i] = std::tanh(x[i]);
+        break;
+      }
+      case OpKind::Erf: {
+        const auto& x = bufs[static_cast<size_t>(n.inputs[0])];
+        out.resize(nelem);
+        for (size_t i = 0; i < nelem; ++i) out[i] = std::erf(x[i]);
         break;
       }
       case OpKind::Sigmoid: {
@@ -131,6 +149,12 @@ std::vector<std::vector<double>> eval_graph_internal(
         const auto& x = bufs[static_cast<size_t>(n.inputs[0])];
         out.resize(nelem);
         for (size_t i = 0; i < nelem; ++i) out[i] = std::abs(x[i]);
+        break;
+      }
+      case OpKind::Floor: {
+        const auto& x = bufs[static_cast<size_t>(n.inputs[0])];
+        out.resize(nelem);
+        for (size_t i = 0; i < nelem; ++i) out[i] = std::floor(x[i]);
         break;
       }
       case OpKind::Sign: {
@@ -172,6 +196,20 @@ std::vector<std::vector<double>> eval_graph_internal(
         const auto& b = bufs[static_cast<size_t>(n.inputs[1])];
         out.resize(nelem);
         for (size_t i = 0; i < nelem; ++i) out[i] = a[i] / b[i];
+        break;
+      }
+      case OpKind::Mod: {
+        const auto& a = bufs[static_cast<size_t>(n.inputs[0])];
+        const auto& b = bufs[static_cast<size_t>(n.inputs[1])];
+        out.resize(nelem);
+        for (size_t i = 0; i < nelem; ++i) out[i] = a[i] - b[i] * std::floor(a[i] / b[i]);
+        break;
+      }
+      case OpKind::Atan2: {
+        const auto& a = bufs[static_cast<size_t>(n.inputs[0])];
+        const auto& b = bufs[static_cast<size_t>(n.inputs[1])];
+        out.resize(nelem);
+        for (size_t i = 0; i < nelem; ++i) out[i] = std::atan2(a[i], b[i]);
         break;
       }
       case OpKind::Pow: {
@@ -453,6 +491,29 @@ std::vector<std::vector<double>> eval_graph_internal(
                 out[out_ix] = mx + std::log(sum_e);
               }
             }
+          }
+        }
+        break;
+      }
+
+      case OpKind::ArgMax: {
+        const Shape& sx = g.node(n.inputs[0]).shape;
+        const auto& x = bufs[static_cast<size_t>(n.inputs[0])];
+        int64_t outer, dim, inner;
+        split_axis_dims(sx, n.axis, outer, dim, inner);
+        out.resize(nelem);
+        for (int64_t o = 0; o < outer; ++o) {
+          for (int64_t i = 0; i < inner; ++i) {
+            double best = x[static_cast<size_t>((o * dim) * inner + i)];
+            int64_t best_d = 0;
+            for (int64_t d = 1; d < dim; ++d) {
+              double v = x[static_cast<size_t>((o * dim + d) * inner + i)];
+              if (v > best) {
+                best = v;
+                best_d = d;
+              }
+            }
+            out[static_cast<size_t>(o * inner + i)] = static_cast<double>(best_d);
           }
         }
         break;

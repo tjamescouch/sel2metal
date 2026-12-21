@@ -1,0 +1,6 @@
+c   = 0.25
+th0 = 2.4
+
+swing = @[th: R -> R] int[t: 0..20] (th''(t) + c th'(t) + sin(th(t)))^2
+          st  th(0) = th0,  th'(0) = 0
+swing via lsq disc th: cheb(48)
