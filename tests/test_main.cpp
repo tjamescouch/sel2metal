@@ -1421,11 +1421,7 @@ void test_fused_kernels_equal_one_kernel_per_node() {
   ValueId total = ir_reduce(g, OpKind::ReduceSum, chain, 0);
   g.outputs = {chain, total, w, e};
 
-  auto kernels = [](const CompiledMSL& c) {
-    size_t n = 0;
-    for (size_t at = 0; (at = c.msl_source.find("\nkernel void k_g", at)) != std::string::npos; ++at) ++n;
-    return n;
-  };
+  auto kernels = [](const CompiledMSL& c) { return c.root_plan.steps.size(); };   // one step a kernel
   const auto ref = execute_ir_cpu(g, {});
   for (Precision prec : {Precision::F32, Precision::DF64}) {
     CodegenOptions on{prec, 0.0, true}, off{prec, 0.0, false};
