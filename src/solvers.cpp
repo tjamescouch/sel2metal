@@ -1018,7 +1018,16 @@ int run_newton_stage(GraphRunner& runner,
   return iters_used;
 }
 
-double scheduled_lr(double base_lr, int t, int total_steps, int warmup_steps, bool cosine_decay) {
+struct FirstOrderState {
+  bool active = false;
+  bool has_adam_moments = false;
+  int step_offset = 0;
+  std::vector<double> m;
+  std::vector<double> v;
+};
+
+double scheduled_lr(double base_lr, int t, int total_steps, int warmup_steps, bool cosine_decay,
+                    double min_lr_ratio = 0.0) {
   if (warmup_steps > 0 && t <= warmup_steps) {
     return base_lr * (static_cast<double>(t) / static_cast<double>(warmup_steps));
   }
@@ -1026,7 +1035,11 @@ double scheduled_lr(double base_lr, int t, int total_steps, int warmup_steps, bo
     double prog = static_cast<double>(t - warmup_steps) /
                   static_cast<double>(std::max(1, total_steps - warmup_steps));
     prog = std::clamp(prog, 0.0, 1.0);
-    return 0.5 * base_lr * (1.0 + std::cos(kPi * prog));
+    if (min_lr_ratio == 0.0) {
+      return 0.5 * base_lr * (1.0 + std::cos(kPi * prog));
+    }
+    double c = 0.5 * (1.0 + std::cos(kPi * prog));
+    return base_lr * (min_lr_ratio + (1.0 - min_lr_ratio) * c);
   }
   return base_lr;
 }
@@ -1042,10 +1055,17 @@ int run_first_order_stage(GraphRunner& runner,
                           const StrategySpec& strat,
                           const ALContext* al = nullptr,
                           bool has_eq = false,
-                          bool has_ineq = false) {
+                          bool has_ineq = false,
+                          FirstOrderState* opt_state = nullptr) {
   const size_t D = layout.total_dim;
-  std::vector<double> m(D, 0.0);
-  std::vector<double> v(D, 0.0);
+  std::vector<double> m =
+      (opt_state != nullptr && opt_state->m.size() == D) ? opt_state->m : std::vector<double>(D, 0.0);
+  std::vector<double> v =
+      (opt_state != nullptr && opt_state->v.size() == D) ? opt_state->v : std::vector<double>(D, 0.0);
+  const int step_offset =
+      (opt_state != nullptr) ? std::max(0, opt_state->step_offset) : std::max(0, strat.opt_step_offset);
+  const int schedule_total =
+      (strat.opt_horizon_steps > 0) ? strat.opt_horizon_steps : (step_offset + steps);
   const double beta1 = 0.9;
   const double beta2 = 0.999;
   const double eps = 1e-8;
@@ -1059,8 +1079,22 @@ int run_first_order_stage(GraphRunner& runner,
   std::mt19937_64 rng(0xD1B54A32D192ED03ULL ^ (static_cast<uint64_t>(seed + 17) * 1315423911ULL) ^
                       (static_cast<uint64_t>(strat.program_seed) * 0x9FB21C651E98DF25ULL));
 
+  // Advance minibatch RNG stream past any completed global steps so resumed runs draw
+  // the exact continuation of the unchunked minibatch sequence.
+  for (int skip = 1; skip <= step_offset; ++skip) {
+    for (const auto* spec : mb_specs) {
+      int64_t bsz = shape_numel(spec->shape);
+      std::uniform_int_distribution<int64_t> dist(0, spec->dataset_rows - 1);
+      for (int64_t b = 0; b < bsz; ++b) {
+        (void)dist(rng);
+      }
+    }
+  }
+
   for (int t = 1; t <= steps; ++t) {
-    double lr = scheduled_lr(base_lr, t, steps, strat.warmup_steps, strat.cosine_decay);
+    const int g_step = step_offset + t;
+    double lr = scheduled_lr(base_lr, g_step, schedule_total, strat.warmup_steps,
+                             strat.cosine_decay, strat.opt_min_lr_ratio);
     std::unordered_map<std::string, std::vector<double>> mb_in;
     for (const auto* spec : mb_specs) {
       int64_t bsz = shape_numel(spec->shape);
@@ -1074,8 +1108,8 @@ int run_first_order_stage(GraphRunner& runner,
 
     vg = eval_val_grad(runner, layout, x, mb_in, al, has_eq, has_ineq);
     if (method == "adam") {
-      double bc1 = 1.0 - std::pow(beta1, static_cast<double>(t));
-      double bc2 = 1.0 - std::pow(beta2, static_cast<double>(t));
+      double bc1 = 1.0 - std::pow(beta1, static_cast<double>(g_step));
+      double bc2 = 1.0 - std::pow(beta2, static_cast<double>(g_step));
       for (size_t i = 0; i < D; ++i) {
         double gi = vg.grad[i];
         m[i] = beta1 * m[i] + (1.0 - beta1) * gi;
@@ -1090,6 +1124,16 @@ int run_first_order_stage(GraphRunner& runner,
       }
     }
     layout.project(x);
+  }
+
+  if (opt_state != nullptr) {
+    opt_state->active = true;
+    opt_state->step_offset = step_offset + steps;
+    if (method == "adam") {
+      opt_state->has_adam_moments = true;
+      opt_state->m = std::move(m);
+      opt_state->v = std::move(v);
+    }
   }
 
   vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq, strat.measure_rows);
@@ -1357,7 +1401,8 @@ int dispatch_stage_list(GraphRunner& runner,
                         int seed,
                         const ALContext* al = nullptr,
                         bool has_eq = false,
-                        bool has_ineq = false) {
+                        bool has_ineq = false,
+                        FirstOrderState* opt_state = nullptr) {
   int iters = 0;
   for (const auto& st : stages) {
     if (st.method == "lbfgs") {
@@ -1366,7 +1411,7 @@ int dispatch_stage_list(GraphRunner& runner,
       iters += run_newton_stage(runner, layout, x, vg, st.steps, tol, al, has_eq, has_ineq);
     } else if (st.method == "adam" || st.method == "sgd") {
       iters += run_first_order_stage(runner, layout, x, vg, st.method, st.lr, st.steps, seed,
-                                     target.strategy, al, has_eq, has_ineq);
+                                     target.strategy, al, has_eq, has_ineq, opt_state);
     } else if (st.method == "nelder") {
       iters += run_nelder_stage(runner, layout, x, vg, st.steps, al, has_eq, has_ineq);
     } else if (st.method == "grid") {
@@ -2624,6 +2669,7 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   double best_merit = std::numeric_limits<double>::infinity();
   std::vector<double> best_x;
   ValGrad best_vg;
+  FirstOrderState best_opt_state;
   int best_seed = seed_lo;
   bool best_not_minimum = false;       // negative curvature on the constraints at the answer
   int total_iters = 0;
@@ -2631,6 +2677,22 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   for (int seed = seed_lo; seed <= seed_hi; ++seed) {
     bool random_seed = target.strategy.has_seeds;
     std::vector<double> x = layout.init_for_seed(target.val_grad_graph.params, random_seed, seed);
+    FirstOrderState seed_opt_state;
+    seed_opt_state.step_offset = std::max(0, target.strategy.opt_step_offset);
+    seed_opt_state.m.assign(layout.total_dim, 0.0);
+    seed_opt_state.v.assign(layout.total_dim, 0.0);
+    for (size_t p = 0; p < target.val_grad_graph.params.size(); ++p) {
+      const auto& ps = target.val_grad_graph.params[p];
+      if (random_seed && !ps.has_explicit_start) continue;
+      if (ps.init_opt_m.size() == layout.sizes[p]) {
+        std::copy(ps.init_opt_m.begin(), ps.init_opt_m.end(),
+                  seed_opt_state.m.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
+      }
+      if (ps.init_opt_v.size() == layout.sizes[p]) {
+        std::copy(ps.init_opt_v.begin(), ps.init_opt_v.end(),
+                  seed_opt_state.v.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
+      }
+    }
     if (!random_seed && target.strategy.batch_size == 0) {
       bool any_zero_default = false;
       for (size_t p = 0; p < target.val_grad_graph.params.size(); ++p) {
@@ -2679,7 +2741,8 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
       total_iters += run_augmented_lagrangian(runner, target, opts, layout, stages, x, vg, tol,
                                               seed, &seed_not_minimum);
     } else {
-      total_iters += dispatch_stage_list(runner, target, opts, layout, stages, x, vg, tol, seed);
+      total_iters += dispatch_stage_list(runner, target, opts, layout, stages, x, vg, tol, seed,
+                                         nullptr, false, false, &seed_opt_state);
     }
 
     double viol = max_constraint_viol(vg);
@@ -2690,6 +2753,7 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
       best_merit = merit;
       best_x = x;
       best_vg = vg;
+      best_opt_state = std::move(seed_opt_state);
       best_seed = seed;
       best_not_minimum = seed_not_minimum;
     }
@@ -2711,6 +2775,9 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   res.iterations = total_iters;
   res.eval_calls = runner.calls;
   res.winning_seed = best_seed;
+  if (best_opt_state.active) {
+    res.opt_step = best_opt_state.step_offset;
+  }
   res.status = (pg_inf <= std::max(1e-6, tol * 20.0) && c_viol <= 1e-6) ? "stationary" : "converged";
   // The gradient test passed. Before saying so, look for a lower point next to
   // the answer: one is there when the tolerance does not suit the objective's
@@ -2724,9 +2791,19 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   }
 
   auto unflat = layout.unflatten(best_x);
+  std::vector<std::vector<double>> unflat_m, unflat_v;
+  if (best_opt_state.has_adam_moments) {
+    unflat_m = layout.unflatten(best_opt_state.m);
+    unflat_v = layout.unflatten(best_opt_state.v);
+  }
   for (size_t p = 0; p < target.val_grad_graph.params.size(); ++p) {
     const auto& ps = target.val_grad_graph.params[p];
-    res.params.push_back(ParamResult{ps.name, ps.shape, unflat[p]});
+    ParamResult pr{ps.name, ps.shape, unflat[p]};
+    if (best_opt_state.has_adam_moments) {
+      pr.opt_m = std::move(unflat_m[p]);
+      pr.opt_v = std::move(unflat_v[p]);
+    }
+    res.params.push_back(std::move(pr));
   }
 
   if (target.sel_kind == "min" || target.sel_kind == "max") {

@@ -251,8 +251,15 @@ int main(int argc, char** argv) {
         if (!r.value.empty()) {
           out_npz[r.name] = TensorData{r.value_shape, r.value};
         }
+        if (r.opt_step > 0) {
+          out_npz[r.name + ".opt_step"] = TensorData{{}, {static_cast<double>(r.opt_step)}};
+        }
         for (const auto& p : r.params) {
           out_npz[r.name + "." + p.name] = TensorData{p.shape, p.values};
+          if (!p.opt_m.empty() && !p.opt_v.empty()) {
+            out_npz[r.name + ".opt_m." + p.name] = TensorData{p.shape, p.opt_m};
+            out_npz[r.name + ".opt_v." + p.name] = TensorData{p.shape, p.opt_v};
+          }
         }
       }
       if (!out_path.empty()) {
