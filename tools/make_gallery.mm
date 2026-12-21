@@ -2814,6 +2814,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
 
   RunOptions eff_ropts = ropts;
   if (stories_full) eff_ropts.backend = EvalBackend::MetalF32;
+#ifndef FORCE_GPU_COMPUTATION      // a forced-GPU build sends no example to the CPU
   if (nm == "turing" ||
       (ropts.backend == EvalBackend::Auto &&
        (nm == "teapot" || nm == "aufbau" || nm == "solitons" || nm == "nls3d" ||
@@ -2826,6 +2827,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     eff_ropts.backend = EvalBackend::CpuRef;
     eff_ropts.require_gpu = false;
   }
+#endif
   auto t0 = Clock::now();
   // what is about to run, set beside what sel ships, line by line
   std::vector<std::string> removed_lines, added_lines;
@@ -5500,6 +5502,7 @@ struct RecordedBenchSuite {
   bool loaded = false;
   std::string backend;
   std::string machine, sel_hardware, sel2metal_commit, sel_commit, run_at;
+  bool force_gpu = false;   // measured by a FORCE_GPU_COMPUTATION build
   int cases_run = 0;
   int cases_agreed = 0;
   double geomean_cold = 1.0;
@@ -5522,6 +5525,7 @@ RecordedBenchSuite load_recorded_benchmark_json(const fs::path& json_path) {
     else if (k == "sel2metal_machine") suite.machine = cur.parse_string();
     else if (k == "published_sel_hardware") suite.sel_hardware = cur.parse_string();
     else if (k == "sel2metal_commit") suite.sel2metal_commit = cur.parse_string();
+    else if (k == "force_gpu") suite.force_gpu = cur.parse_bool();
     else if (k == "sel_commit") suite.sel_commit = cur.parse_string();
     else if (k == "run_at") suite.run_at = cur.parse_string();
     else if (k == "cases_run") suite.cases_run = static_cast<int>(cur.parse_number());
@@ -5647,6 +5651,14 @@ std::string comparison_with_sel_md(const RecordedBenchSuite& bench, const std::s
      << "`; backends used: `" << bench.backend << "` |\n"
      << "| sel, as published | " << bench.sel_hardware << " | commit `" << bench.sel_commit
      << "` of sel, its `examples/files/benchmark/results.json` |\n\n"
+     << (bench.force_gpu
+             ? "**This is a forced-GPU run.** sel2metal was built with `FORCE_GPU_COMPUTATION` "
+               "(`make FORCE_GPU=1 bench`): every evaluation of every program's graph ran on "
+               "Metal, in double-float unless a case asks for float32, including the small "
+               "problems an ordinary build sends to the CPU. The solver's own loop and its "
+               "dense linear algebra (LAPACK) still ran on the host. These are not the "
+               "numbers of the ordinary build, which are in `examples/`.\n\n"
+             : "")
      << "sel2metal's numbers were measured on " << bench.run_at
      << ". sel's were **not measured in this run**: they are the numbers sel publishes. "
      << "Both were taken on the same model of machine, at different times.\n\n"
@@ -7236,6 +7248,7 @@ void write_benchmark_reports(
        << json_escape(pub_map.empty() ? std::string("not recorded")
                                       : pub_map.begin()->second.hardware_line())
        << "\",\n"
+       << "  \"force_gpu\": " << (sel2metal::built_to_force_gpu() ? "true" : "false") << ",\n"
        << "  \"cases_run\": " << cells.size() << ",\n"
        << "  \"cases_agreed\": " << agreed_cnt << ",\n"
        << "  \"geomean_speedup_vs_sel_cold\": " << std::fixed << std::setprecision(3)
@@ -7313,7 +7326,8 @@ int main(int argc, char** argv) {
   @autoreleasepool {
     try {
       std::string mode = (argc >= 2) ? argv[1] : "gallery";
-      std::string out_dir_str = "examples";
+      // a forced-GPU build writes beside the published pages, never over them
+      std::string out_dir_str = sel2metal::built_to_force_gpu() ? "examples-gpu" : "examples";
       std::string data_dir_str = "build/sel_data";
       std::string filter;
       std::string backend_str = "auto";

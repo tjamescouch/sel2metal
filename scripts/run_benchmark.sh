@@ -6,7 +6,8 @@ set -eu
 
 CDPATH="" cd -- "$(dirname -- "$0")/.."
 
-make -j8 build/make_gallery build/gen_example_data check-closed
-./build/gen_example_data
+B="${BUILD:-build}"
+make -j8 FORCE_GPU="${FORCE_GPU:-}" "$B/make_gallery" "$B/gen_example_data" check-closed
+"./$B/gen_example_data"
 
-exec ./build/make_gallery bench "$@"
+exec "./$B/make_gallery" bench "$@"

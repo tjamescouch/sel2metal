@@ -91,6 +91,9 @@ void print_usage(std::ostream& os) {
   os << "sel2metal — native Selection Calculus (.sel) to Metal Shading Language (.metal) compiler\n"
      << "Zero Python, zero JAX, zero external runtime dependencies.\n\n"
      << "Usage:\n"
+     << (sel2metal::built_to_force_gpu()
+             ? "  (built with FORCE_GPU_COMPUTATION: every graph runs on Metal; --backend cpu is an error)\n"
+             : "")
      << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cpu] [--out out.npz]\n"
      << "  sel2metal emit  <file.sel> [target] [-o out.metal] [--precision df64|f32] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal ir    <file.sel> [target] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"

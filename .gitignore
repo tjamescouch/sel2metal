@@ -1,5 +1,7 @@
 # Build outputs, Metal shader artifacts, and generated synthetic data (build/sel_data/)
 build/
+build-gpu/
+examples-gpu/
 out/
 *.o
 *.d

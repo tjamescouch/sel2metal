@@ -36,7 +36,7 @@ bool graph_has_scan(const IRGraph& g) {
   return false;
 }
 
-bool should_auto_use_metal(const IRGraph& g, bool has_serial_hessian_probes) {
+[[maybe_unused]] bool should_auto_use_metal(const IRGraph& g, bool has_serial_hessian_probes) {
   if (has_serial_hessian_probes) return false;
   if (g.nodes.size() > 900) return false;
   if (graph_has_scan(g)) return false;
@@ -70,9 +70,35 @@ bool should_auto_use_metal(const IRGraph& g, bool has_serial_hessian_probes) {
   return (total_gemm_macs >= 4'000'000 || max_numel >= 262'144);
 }
 
+}  // namespace
+
+bool built_to_force_gpu() {
+#ifdef FORCE_GPU_COMPUTATION
+  return true;
+#else
+  return false;
+#endif
+}
+
+namespace {
+
 EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
                             bool has_serial_hessian_probes = false) {
   bool has_gpu = metal_gpu_available();
+#ifdef FORCE_GPU_COMPUTATION
+  // No route to the CPU: not by request, not by size, not for want of a GPU.
+  (void)g;
+  (void)has_serial_hessian_probes;
+  if (!has_gpu) {
+    throw std::runtime_error(
+        "built with FORCE_GPU_COMPUTATION, but no Metal GPU is available to this process");
+  }
+  if (opts.backend == EvalBackend::CpuRef) {
+    throw std::runtime_error(
+        "built with FORCE_GPU_COMPUTATION: the CPU backend is not available in this build");
+  }
+  return opts.backend == EvalBackend::MetalF32 ? EvalBackend::MetalF32 : EvalBackend::MetalDF64;
+#else
   if (opts.require_gpu && !has_gpu) {
     throw std::runtime_error(
         "Metal GPU required (SEL2METAL_REQUIRE_GPU=1 or explicit metal backend), "
@@ -90,6 +116,7 @@ EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
   }
   return should_auto_use_metal(g, has_serial_hessian_probes) ? EvalBackend::MetalDF64
                                                              : EvalBackend::CpuRef;
+#endif
 }
 
 class GraphRunner {
@@ -156,7 +183,11 @@ class GraphRunner {
     if (metal_runner) {
       return metal_runner->run(in);
     }
+#ifdef FORCE_GPU_COMPUTATION
+    throw std::logic_error("FORCE_GPU_COMPUTATION: a graph reached the CPU executor");
+#else
     return execute_ir_cpu(graph, in);
+#endif
   }
 };
 
