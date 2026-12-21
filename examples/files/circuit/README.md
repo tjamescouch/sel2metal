@@ -27,6 +27,8 @@
 | what the solver said | `stationary`, max gradient 4.8e-13 |
 | time | 0.12 s to solve and draw |
 
+<details><summary>Against sel, case <code>rectifier</code>: sel's time over sel2metal's is 20.0x cold and 12.1x warm; the answers agree</summary>
+
 **Against sel: `rectifier`** (half-wave rectifier transient, 801 time points)
 
 | | sel2metal | sel, as published | sel's reference |
@@ -44,6 +46,8 @@
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
   - The timed case runs sel's program as written. The figure above is of the changed, smaller program, so the two solves on this page are not the same.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
+
+</details>
 
 *sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->

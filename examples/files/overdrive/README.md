@@ -27,6 +27,8 @@
 | what the solver said | `stationary`, max gradient 3.6e-15, constraint violation 5.6e-16 |
 | time | 0.13 s to solve and draw |
 
+<details><summary>Against sel, case <code>overdrive</code>: sel's time over sel2metal's is 19.9x cold and 16.6x warm; the answers agree</summary>
+
 **Against sel: `overdrive`** (periodic steady state of a clipping op-amp circuit)
 
 | | sel2metal | sel, as published | sel's reference |
@@ -44,6 +46,8 @@
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
   - The timed case runs sel's program as written. The figure above is of the changed, smaller program, so the two solves on this page are not the same.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
+
+</details>
 
 *sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->

@@ -29,6 +29,8 @@
 
 > `converged` is weaker than `stationary`: the solver stopped, and the gradient or constraint test did not pass.
 
+<details><summary>Against sel, case <code>ct</code>: sel's time over sel2metal's is 3.4x cold and 2.7x warm; the answers agree; own inputs, not sel's</summary>
+
 **Against sel: `ct`** (CT reconstruction, 48x48: ridge then total variation)
 
 | | sel2metal | sel, as published | sel's reference |
@@ -48,6 +50,8 @@
   - **This case does not run sel's inputs.** sel2metal makes its own data of the same size, so the times compare the same problem on different numbers, and the agreement above is with sel2metal's own reference, not with sel.
   - Only the ridge reconstruction is checked. The total-variation half of the answer has no reference here.
   - Some or all of this solve ran on the GPU (`metal-df64 (Apple M3 Ultra)`); sel ran on the CPU. So this row also compares two processors.
+
+</details>
 
 *sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->

@@ -25,6 +25,8 @@
 | what the solver said | `stationary`, max gradient 3.7e-12 |
 | time | 0.12 s to solve and draw |
 
+<details><summary>Against sel, case <code>tsp</code>: sel's time over sel2metal's is 20.8x cold and 19.1x warm; the answers agree</summary>
+
 **Against sel: `tsp`** (travelling salesman, 40 cities: tour length)
 
 | | sel2metal | sel, as published | sel's reference |
@@ -41,6 +43,8 @@
   - The two cold times do not start at the same place. sel's starts at its process's first import, so it includes loading Python and JAX and compiling with XLA. sel2metal's starts at the first solve in a fresh process: reading the `.sel` file, parsing, lowering, differentiating, compiling Metal pipelines where it uses them, and solving. It leaves out starting the process and loading the input data.
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
+
+</details>
 
 *sel2metal `b754c28`, sel `e7667ba`, benchmark run 2026-12-21T14:25Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
