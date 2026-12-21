@@ -2343,7 +2343,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   } else if (nm == "stories" && sel2metal::metal_gpu_available() &&
              fs::exists(data_root / "stories" / "stories_full.npz")) {
     // sel's program as written, on sel's corpus, on the GPU in float32. On
-    // the CPU backend a step of this model takes about 48 s; on Metal, 0.23 s.
+    // the CPU backend a step of this model takes about 2 s; on Metal, 0.04 s.
     stories_full = true;
     dm = sel2metal::load_data_file((data_root / "stories" / "stories_full.npz").string());
     data_note = "sel's own TinyStories corpus (its cached download), normalised and split as "
@@ -2355,9 +2355,10 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
                 "loss of 1.646 in float64 and 1.620 in float32; three sel2metal seeds gave "
                 "1.748, 1.734 and 1.946. The random numbers are not sel's, so the runs are "
                 "not expected to coincide, but all three are above sel's. Speed, measured on "
-                "2026-12-21: about 0.23 s a step here (Metal, float32) against the 0.124 s "
+                "2026-12-21: about 0.039 s a step here (Metal, float32) against the 0.124 s "
                 "(float32) and 0.250 s (float64) a step that sel's README reports on its CPU. "
-                "On this program the GPU backend is slower than sel.";
+                "Until that day it was 0.23 s a step here: every attention weight was copied "
+                "once for each row and position of the batch.";
   } else if (nm == "stories") {
     repl_all("L   = 128", "L   = 48");
     repl_all("192", "32");
