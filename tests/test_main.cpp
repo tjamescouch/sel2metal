@@ -1116,6 +1116,74 @@ void test_constrained_answers_are_minima_not_saddles() {
   CHECK(at_a_minimum || rc[0].status != "stationary");
 }
 
+// Where a solve starts, and which rows it sees, are part of what a program
+// means: sel fixes both. Until 2026-12-22 sel2metal started module weights by
+// a different rule (uniform, sized from the wrong axis of a 3-D weight, with
+// random biases), and its seed did not reach the minibatches. On sel's
+// stories.sel the first cost 0.76 nats of held-out loss after 350 steps.
+void test_start_and_batches_follow_sels_rules() {
+  // sel/values.py, Slot.initial: normal / sqrt(last dimension) for a matrix
+  // or larger, zeros for a vector
+  const char* src = R"(
+X = [[0, 0], [0, 1], [1, 0], [1, 1]]
+Y = [0, 1, 1, 0]
+D = data(X, Y)
+wide(n, m) ? W[m, n], b[m] = \x. W x + b
+heads(dm, dk, nh) ? Q[nh, dk, dm], c[dm] = \x. x + c + +[h: 0..nh-1] 0 * (Q[h] x)[0]
+net = wide(2, 192) >> heads(192, 48, 4) >> wide(192, 2)
+fit = @ E[(x, y) ~ D] xent(net x, y)
+fit via adam(0.01, 3) batch 2
+)";
+  auto prog = compile_sel_source(src);
+  int matrices = 0, vectors = 0;
+  for (const auto& ps : prog.targets[0].val_grad_graph.params) {
+    double sum = 0.0, sq = 0.0;
+    for (double v : ps.init_values) {
+      sum += v;
+      sq += v * v;
+    }
+    const double n = static_cast<double>(ps.init_values.size());
+    const double sd = std::sqrt(sq / n - (sum / n) * (sum / n));
+    if (ps.shape.size() >= 2) {
+      const double want = 1.0 / std::sqrt(static_cast<double>(ps.shape.back()));
+      std::cout << "    " << ps.name << " [" << ps.shape.size() << "-D, last " << ps.shape.back()
+                << "]: std " << sd << ", sel's rule " << want << "\n";
+      // 3 standard errors of a sample standard deviation, and no less than 5%
+      CHECK(std::abs(sd - want) < want * std::max(0.05, 3.0 / std::sqrt(2.0 * n)));
+      CHECK(std::abs(sum / n) < 3.0 * want / std::sqrt(n) + 1e-12);
+      ++matrices;
+    } else {
+      CHECK(sq == 0.0);
+      ++vectors;
+    }
+  }
+  CHECK(matrices == 3);
+  CHECK(vectors == 3);
+
+  // the seed reaches the batches: from one start (an unknown starts at zero
+  // whatever the seed), two seeds must train on different rows
+  const char* line = R"(
+X = [1, 2, 3, 4, 5, 6, 7, 8]
+Y = [2, 1, 4, 3, 6, 5, 8, 7]
+D = data(X, Y)
+f = @[w] E[(x, y) ~ D] (w * x - y)^2
+f via adam(0.05, 6) batch 1
+)";
+  double w_of[3];
+  for (int sd = 0; sd < 3; ++sd) {
+    LowerOptions lo;
+    lo.seed = sd;
+    auto pl = compile_sel_source(line, {}, lo);
+    CHECK(pl.targets[0].val_grad_graph.params[0].init_values[0] == 0.0);
+    w_of[sd] = run_target(pl.targets[0]).params[0].values[0];
+  }
+  std::cout << "    six steps of batch 1 from w = 0, seeds 0, 1, 2: w = " << w_of[0] << ", "
+            << w_of[1] << ", " << w_of[2] << "\n";
+  CHECK(w_of[0] != w_of[1]);
+  CHECK(w_of[1] != w_of[2]);
+  CHECK(w_of[0] != w_of[2]);
+}
+
 void test_certification_fuzz() {
   // the oracle first, on a problem whose answers are known: the double well
   // x^4 - 2 x^2 in [-2, 2] has minima at +-1 and a maximum at 0
@@ -1212,6 +1280,8 @@ int main() {
              test_certification_fuzz);
     run_test("Published pages: every example says where it ran, what the solver said, and how it compares",
              test_published_pages_say_how_they_ran);
+    run_test("Starting weights and minibatches follow sel's rules",
+             test_start_and_batches_follow_sels_rules);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
              test_constrained_answers_are_minima_not_saddles);
     run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",

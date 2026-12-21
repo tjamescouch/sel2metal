@@ -2351,7 +2351,13 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
                 std::to_string(dm.at("Str").values.size()) +
                 " training characters and 256 held-out windows of 128. sel's figure is of six "
                 "training segments of 350 steps; this page is of one, which is what "
-                "`stories.sel` itself asks for.";
+                "`stories.sel` itself asks for. After these 350 steps sel reports a held-out "
+                "loss of 1.646 in float64 and 1.620 in float32; three sel2metal seeds gave "
+                "1.748, 1.734 and 1.946. The random numbers are not sel's, so the runs are "
+                "not expected to coincide, but all three are above sel's. Speed, measured on "
+                "2026-12-21: about 0.23 s a step here (Metal, float32) against the 0.124 s "
+                "(float32) and 0.250 s (float64) a step that sel's README reports on its CPU. "
+                "On this program the GPU backend is slower than sel.";
   } else if (nm == "stories") {
     repl_all("L   = 128", "L   = 48");
     repl_all("192", "32");
@@ -2378,15 +2384,15 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       dm["Yte"] = sel2metal::TensorData{{R_keep, 48}, std::move(ysub)};
     }
   } else if (nm == "codec") {
-    repl_all("adam(0.002, 12000)", "adam(0.003, 1200)");
+    // runs as sel wrote it: the full step count takes seconds
   } else if (nm == "diffusion") {
-    repl_all("adam(0.003, 2000)", "adam(0.003, 1800)");
+    // runs as sel wrote it: the full step count takes seconds
   } else if (nm == "hello") {
-    repl_all("adam(0.05, 3000)", "adam(0.06, 1500)");
+    // runs as sel wrote it: the full step count takes seconds
   } else if (nm == "router") {
-    repl_all("adam(0.01, 2000)", "adam(0.014, 420)");
+    // runs as sel wrote it: the full step count takes seconds
   } else if (nm == "modern" || nm == "transformer") {
-    repl_all("adam(0.01, 500)", "adam(0.013, 420)");
+    // runs as sel wrote it: the full step count takes seconds
   } else if (nm == "merton") {
     repl_all("hjb via adam(0.003, 20000) disc h: cheb(6, 6) disc pc: cheb(4, 4) disc qc: cheb(6, 6) quad 20",
              "h0(t, x) = exp(-rho)\nhjb via adam(0.008, 2500) >> lbfgs(200) >> newton disc h: cheb(6, 6) disc pc: cheb(4, 4) disc qc: cheb(6, 6) quad 20 start h: h0");
