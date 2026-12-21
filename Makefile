@@ -29,7 +29,7 @@ TEST_BIN    := $(BUILD)/test_sel2metal
 GEN_BIN     := $(BUILD)/gen_example_data
 GALLERY_BIN := $(BUILD)/make_gallery
 
-.PHONY: all data test gallery bench check-closed clean clean-all
+.PHONY: all data test gallery bench check-closed clean clean-all fuzz
 
 all: $(BIN)
 
@@ -56,6 +56,18 @@ $(BUILD)/make_gallery.mm.o: tools/make_gallery.mm | $(BUILD)
 
 $(GALLERY_BIN): $(CORE_OBJS) $(BUILD)/make_gallery.mm.o
 	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+
+FUZZ_BIN    := $(BUILD)/certfuzz
+
+$(BUILD)/certfuzz_main.o: tools/certfuzz_main.cpp tools/certfuzz.hpp tools/numpy_pcg64.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(FUZZ_BIN): $(CORE_OBJS) $(BUILD)/certfuzz_main.o
+	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+
+# make fuzz FIRST=1000 N=200: N seeds of every family, one JSON line a case
+fuzz: $(FUZZ_BIN)
+	./$(FUZZ_BIN) $(or $(FIRST),0) $(or $(N),40)
 
 data: $(GEN_BIN)
 	./$(GEN_BIN)

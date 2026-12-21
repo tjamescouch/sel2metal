@@ -22,11 +22,14 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <memory>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "../tools/certfuzz.hpp"
 #include "../tools/tsp_case.hpp"
 
 using namespace sel2metal;
@@ -903,6 +906,65 @@ void test_tsp_case_is_sels_instance_and_tour() {
             << 100 * sum / 10 << "%, worst " << 100 * worst << "%\n";
 }
 
+// tools/certfuzz.hpp, after sel's tests/certfuzz.py: where sel2metal says
+// `stationary`, no feasible point next to the answer may be lower. The oracle
+// evaluates the objective itself and shares no code with the solvers.
+void test_certification_fuzz() {
+  // the oracle first, on a problem whose answers are known: the double well
+  // x^4 - 2 x^2 in [-2, 2] has minima at +-1 and a maximum at 0
+  certfuzz::Problem well;
+  well.expr = "x[0]^4 + -2.0*x[0]^2";
+  well.f = [](const std::vector<double>& x) { return std::pow(x[0], 4) - 2 * x[0] * x[0]; };
+  well.cons = {{0, true, -2.0}, {0, false, 2.0}};
+  certfuzz::Rng r(1);
+  CHECK(!certfuzz::refute(well, {1.0}, r).found);
+  CHECK(!certfuzz::refute(well, {-1.0}, r).found);
+  CHECK(certfuzz::refute(well, {0.0}, r).found);        // the maximum
+  CHECK(certfuzz::refute(well, {0.9}, r).found);        // not stationary
+  CHECK(certfuzz::refute(well, {2.0}, r).found);        // on a bound, downhill inside
+  CHECK(!certfuzz::feasible(well, {2.1}, 0.0));
+  // and the generator is the same every time
+  CHECK(certfuzz::source(certfuzz::make("quad2", *std::make_unique<certfuzz::Rng>(5))) ==
+        certfuzz::source(certfuzz::make("quad2", *std::make_unique<certfuzz::Rng>(5))));
+
+  // found by this fuzzer on 2026-12-22: `stationary`, yet a lower feasible
+  // point is next to the answer. Delete a line when it passes.
+  const std::map<std::pair<uint32_t, std::string>, std::string> open = {
+      {{3, "scaled"}, "objective times 1e-10: the gradient test is absolute, so it passes far from the minimum"},
+      {{10, "scaled"}, "objective times 1e-9: same"},
+      {{12, "scaled"}, "objective times 1e-12: reported at the start point, never moved"},
+      {{15, "scaled"}, "objective times 1e-9: same as (3, scaled)"},
+      {{31, "scaled"}, "objective times 1e-12 in other units: reported at the start point"},
+      {{35, "scaled"}, "objective times 1e-11: same as (3, scaled)"},
+      {{12, "poly1"}, "an inflection (a repeated root of f'): stationary, and f goes on down"},
+      {{29, "pad"}, "an inflection, as (12, poly1)"},
+  };
+  int ok = 0, refused = 0, wrong = 0, errors = 0;
+  for (uint32_t seed = 0; seed < 40; ++seed) {
+    for (const auto& fam : certfuzz::families()) {
+      certfuzz::Outcome o = certfuzz::run(seed, fam);
+      const bool is_open = open.count({seed, fam}) > 0;
+      if (o.wrong() != is_open) {
+        std::cerr << "    certfuzz (" << seed << ", " << fam << "): "
+                  << (o.wrong() ? "a wrong certificate that is not on the open list"
+                                : "on the open list, and it passes now: delete its line")
+                  << "\n    " << certfuzz::json(o) << "\n";
+      }
+      // an open case that passes on this machine is a note, not a failure
+      // (sel's fuzzer does the same): a wrong one off the list is the failure
+      CHECK(!o.wrong() || is_open);
+      wrong += o.wrong();
+      errors += o.status == "error";
+      ok += o.status == "ok";
+      refused += o.status.rfind("refused", 0) == 0;
+    }
+  }
+  CHECK(errors == 0);
+  std::cout << "    certfuzz, 200 problems: " << ok << " certified and no lower point found, "
+            << refused << " not certified, " << wrong << " certified wrongly (each on the open list of "
+            << open.size() << ")\n";
+}
+
 int main() {
   std::cout << "=== sel2metal verification suite ===\n";
   bool require_gpu = false;
@@ -944,6 +1006,8 @@ int main() {
              test_stage2_cheb_constrained_saddle_bilevel_and_mutual_scan);
     run_test("Benchmark case tsp: sel's instance, sel's tour, brute force on 8 cities",
              test_tsp_case_is_sels_instance_and_tour);
+    run_test("Certification fuzz: `stationary` means no lower feasible point nearby (8 open)",
+             test_certification_fuzz);
     run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",
              test_explicit_named_refusals);
     run_test("T4: planted-bug falsifiability (VJP sign, softmax temp, scan lag, MSL const bias)",
