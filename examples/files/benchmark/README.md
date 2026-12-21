@@ -2,23 +2,23 @@
 
 [&larr; the gallery](../../README.md) &middot; [sel's own benchmark page](https://github.com/tjamescouch/sel/blob/main/examples/files/benchmark/README.md)
 
-The 29 cases of sel's benchmark, run by sel2metal with `make bench`, beside the times and answers sel publishes for them. This page is generated from [`examples/benchmark.json`](../../benchmark.json); nothing on it is typed by hand.
+The 30 cases of sel's benchmark, run by sel2metal with `make bench`, beside the times and answers sel publishes for them. This page is generated from [`examples/benchmark.json`](../../benchmark.json); nothing on it is typed by hand.
 
 **Where each side ran**
 
 | | machine | software |
 |---|---|---|
-| sel2metal | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 | commit `58900e2`; backends used: `metal-df64 (Apple M3 Ultra) + cpu-accelerate-f64` |
-| sel, as published | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | commit `e7667ba` of sel, its `examples/files/benchmark/results.json` |
+| sel2metal | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3 | commit `e63d6a2`; backends used: `metal-df64 (Apple M3 Ultra) + cpu-accelerate-f64` |
+| sel, as published | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | commit `7861e3e` of sel, its `examples/files/benchmark/results.json` |
 
-sel2metal's numbers were measured on 2026-12-21T16:10Z. sel's were **not measured in this run**: they are the numbers sel publishes. Both were taken on the same model of machine, at different times.
+sel2metal's numbers were measured on 2026-12-21T17:35Z. sel's were **not measured in this run**: they are the numbers sel publishes. Both were taken on the same model of machine, at different times.
 
 **Read these numbers with this in mind**
 
 - **The cold clocks do not start at the same place.** sel's starts at its process's first import, so it includes loading Python and JAX and compiling with XLA. sel2metal's starts at the first solve in a fresh process: reading the `.sel` file, parsing, lowering, differentiating, compiling Metal pipelines where it uses them, and solving. It leaves out starting the process and loading the input data. sel leaves out preparing its inputs too.
 - **Warm** is the best of three further solves in the same process (one, when the cold solve took over 4 s here or over 10 s in sel).
 - **sel checks more.** Each sel solve also runs a curvature verdict and saddle and bound checks before it says *certified*. sel2metal runs a gradient test and looks for a lower point nearby. Part of sel's time buys a stronger statement: see [what a status means](../benchmark/README.md#what-a-status-means).
-- **4 of 29 cases used the GPU** for some or all of the solve; sel ran all of them on the CPU. Those rows compare two processors as well as two compilers. They are marked `gpu`.
+- **4 of 30 cases used the GPU** for some or all of the solve; sel ran all of them on the CPU. Those rows compare two processors as well as two compilers. They are marked `gpu`.
 - **7 cases do not run sel's inputs** (`frontier`, `transport`, `turing`, `video`, `ct`, `paths-lp`, `paths-bellman`). sel2metal makes its own data of the same size, and checks its answer against a C++ reference in `tools/make_gallery.mm`, not against sel. Their times compare the same problem on different numbers. They are marked `own inputs` and kept out of the headline.
 - **Agreement is held to sel's own tolerance** for each case, against one thing: sel's published answer, or for `own inputs` cases the C++ reference.
 - **Answers that differ: `maxwell`.** Their times are shown and are not counted in any average.
@@ -28,10 +28,10 @@ sel2metal's numbers were measured on 2026-12-21T16:10Z. sel's were **not measure
 
 | which cases | cases | cold | warm |
 |---|---:|---:|---:|
-| sel's inputs, answers agree | 21 | **40.5x** | **33.7x** |
-| &nbsp;&nbsp;of those, sel calls its own row like for like | 10 | 44.2x | 33.6x |
-| &nbsp;&nbsp;of those, sel's reference uses a different method | 11 | 37.5x | 33.8x |
-| own inputs, agree with the C++ reference | 7 | 3.8x | 2.7x |
+| sel's inputs, answers agree | 22 | **36.4x** | **30.2x** |
+| &nbsp;&nbsp;of those, sel calls its own row like for like | 10 | 40.9x | 32.6x |
+| &nbsp;&nbsp;of those, sel's reference uses a different method | 12 | 33.0x | 28.4x |
+| own inputs, agree with the C++ reference | 7 | 3.6x | 2.7x |
 | answers differ | 1 | not averaged | not averaged |
 
 An average over cases this different hides more than it shows: the range is the point. Read the rows.
@@ -40,35 +40,36 @@ An average over cases this different hides more than it shows: the range is the 
 
 | case | inputs | ran on | sel2metal cold | sel cold | sel / sel2metal | sel2metal warm | sel warm | sel / sel2metal | sel's reference, warm | agreement | solver said |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
-| [`ring`](../ring/README.md) | sel's | cpu | 20.9 ms | 1.95 s | 93.4x | 0.62 ms | 38.8 ms | 62.8x | 0.06 ms | PASS 2.2e-15 (tol 1e-12) | eigen |
-| [`lqr`](../lqr/README.md) | sel's | cpu | 57.1 ms | 1.65 s | 28.8x | 33.1 ms | 0.40 s | 12.2x | 0.41 ms | PASS 8.2e-14 (tol 1e-09) | stationary |
-| [`chirp`](../chirp/README.md) | sel's | cpu | 39.7 ms | 1.43 s | 36.1x | 4.9 ms | 0.49 s | 98.5x | 2.2 ms | PASS 5.7e-12 (tol 1e-06) | stationary |
-| [`arbitrage`](../arbitrage/README.md) | sel's | cpu | 27.9 ms | 2.72 s | 97.4x | 1.3 ms | 0.30 s | 219.1x | 0.62 ms | PASS 2.0e-13 (tol 2e-07) | stationary |
-| [`blowup`](../blowup/README.md) | sel's | cpu | 42.6 ms | 5.65 s | 132.6x | 21.2 ms | 3.50 s | 164.9x | 24.8 ms | PASS 0.0e+00 (tol 1e-08) | stationary |
-| [`frontier`](../frontier/README.md) | own inputs | cpu | 38.7 ms | 4.43 s | 114.5x | 18.3 ms | 2.06 s | 113.0x | 24.6 ms | PASS 8.2e-09 (tol 1e-05) | stationary |
-| [`reforming`](../reforming/README.md) | sel's | cpu | 88.1 ms | 13.1 s | 148.3x | 65.2 ms | 11.4 s | 175.1x | 6.8 ms | PASS 1.1e-05 (tol 5e-05) | stationary |
-| [`skyrmion`](../solitons/README.md) | sel's | cpu | 0.26 s | 4.61 s | 18.0x | 0.23 s | 2.80 s | 11.9x | 12.7 ms | PASS 1.2e-14 (tol 1e-07) | stationary |
-| [`swarm`](../swarm/README.md) | sel's | cpu | 0.21 s | 9.97 s | 48.3x | 0.19 s | 1.86 s | 10.0x | 0.74 s | PASS 6.6e-12 (tol 2e-06) | stationary |
-| [`transport`](../transport/README.md) | own inputs | gpu | 5.16 s | 2.82 s | 0.5x | 5.04 s | 0.99 s | 0.2x | 34.8 s | PASS 4.3e-10 (tol 1e-07) | stationary, evaluated |
-| [`turing`](../turing/README.md) | own inputs | cpu | 0.36 s | 2.54 s | 7.0x | 0.33 s | 1.53 s | 4.6x | 52.7 ms | PASS 2.4e-15 (tol 1e-11) | evaluated |
-| [`video`](../video/README.md) | own inputs | cpu | 31.0 s | 3.83 s | 0.1x | 32.3 s | 2.96 s | 0.1x | 0.22 s | PASS 1.1e-04 (tol 1e-03) | converged |
-| [`denoise`](../denoise/README.md) | sel's | cpu | 0.41 s | 1.92 s | 4.7x | 0.39 s | 0.18 s | 0.5x | 15.8 ms | PASS 6.6e-08 (tol 5e-03) | stationary |
-| [`ct`](../ct/README.md) | own inputs | gpu | 1.75 s | 5.74 s | 3.3x | 1.56 s | 4.13 s | 2.6x | 0.63 s | PASS 8.0e-15 (tol 1e-05) | stationary |
-| [`paths-lp`](../paths/README.md) | own inputs | cpu | 3.67 s | 5.69 s | 1.6x | 3.64 s | 4.62 s | 1.3x | 21.8 ms | PASS 2.1e-07 (tol 1e-04) | stationary |
-| [`momentum`](../optimizers/README.md) | sel's | cpu | 25.7 ms | 0.97 s | 37.9x | 1.2 ms | 80.2 ms | 67.1x | 0.90 ms | PASS 2.7e-15 (tol 1e-12) | converged |
-| [`bell`](../bell/README.md) | sel's | cpu | 36.0 ms | 7.63 s | 212.1x | 9.9 ms | 4.48 s | 451.8x | 4.1 ms | PASS 6.3e-10 (tol 1e-03) | stationary |
-| [`overdrive`](../overdrive/README.md) | sel's | cpu | 0.54 s | 10.0 s | 18.4x | 0.52 s | 7.93 s | 15.2x | 68.1 ms | PASS 1.6e-15 (tol 1e-03) | stationary, evaluated |
-| [`schmitt`](../schmitt/README.md) | sel's | cpu | 0.89 s | 11.3 s | 12.7x | 0.77 s | 9.72 s | 12.7x | 79.3 ms | PASS 4.7e-13 (tol 5e-02) | stationary, evaluated |
-| [`soapfilm`](../soapfilm/README.md) | sel's | cpu | 0.23 s | 4.36 s | 19.3x | 0.20 s | 1.29 s | 6.5x | 44.1 ms | PASS 7.1e-15 (tol 2e-03) | stationary |
-| [`paths-bellman`](../paths/README.md) | own inputs | cpu | 23.7 ms | 1.06 s | 44.8x | 1.7 ms | 51.9 ms | 30.6x | 1.3 ms | PASS 0.0e+00 (tol 1e-09) | evaluated |
-| [`rectifier`](../circuit/README.md) | sel's | cpu | 0.17 s | 3.35 s | 19.7x | 0.14 s | 1.71 s | 11.8x | 0.17 s | PASS 7.7e-14 (tol 5e-03) | stationary, evaluated |
-| [`fano`](../tline/README.md) | sel's | cpu | 31.0 ms | 1.38 s | 44.5x | 6.4 ms | 0.28 s | 44.2x | 0.89 s | PASS 2.0e-09 (tol 1e-05) | stationary |
-| [`aufbau`](../aufbau/README.md) | sel's | cpu | 47.1 ms | 6.90 s | 146.6x | 22.0 ms | 2.99 s | 135.8x | 28.0 ms | PASS 8.6e-13 (tol 2e-04) | eigen |
-| [`maxwell`](../maxwell/README.md) | sel's | gpu | 2.81 s | 77.1 s | 27.4x | 2.67 s | 73.7 s | 27.6x | 70.3 ms | **DIFF** 2.3e-02 (tol 2e-02) | converged, evaluated |
+| [`ring`](../ring/README.md) | sel's | cpu | 28.7 ms | 1.95 s | 67.9x | 0.70 ms | 38.8 ms | 55.1x | 0.06 ms | PASS 2.2e-15 (tol 1e-12) | eigen |
+| [`lqr`](../lqr/README.md) | sel's | cpu | 69.6 ms | 1.65 s | 23.7x | 34.4 ms | 0.40 s | 11.8x | 0.41 ms | PASS 8.2e-14 (tol 1e-09) | stationary |
+| [`chirp`](../chirp/README.md) | sel's | cpu | 35.0 ms | 1.43 s | 40.9x | 5.0 ms | 0.49 s | 96.6x | 2.2 ms | PASS 5.7e-12 (tol 1e-06) | stationary |
+| [`arbitrage`](../arbitrage/README.md) | sel's | cpu | 29.5 ms | 2.72 s | 92.1x | 1.4 ms | 0.30 s | 208.1x | 0.62 ms | PASS 2.0e-13 (tol 2e-07) | stationary |
+| [`blowup`](../blowup/README.md) | sel's | cpu | 53.3 ms | 5.65 s | 106.0x | 22.2 ms | 3.50 s | 157.9x | 24.8 ms | PASS 0.0e+00 (tol 1e-08) | stationary |
+| [`frontier`](../frontier/README.md) | own inputs | cpu | 50.2 ms | 4.43 s | 88.2x | 18.7 ms | 2.06 s | 110.3x | 24.6 ms | PASS 8.2e-09 (tol 1e-05) | stationary |
+| [`reforming`](../reforming/README.md) | sel's | cpu | 94.7 ms | 13.1 s | 137.9x | 65.6 ms | 11.4 s | 174.2x | 6.8 ms | PASS 1.1e-05 (tol 5e-05) | stationary |
+| [`skyrmion`](../solitons/README.md) | sel's | cpu | 0.26 s | 4.61 s | 17.8x | 0.23 s | 2.80 s | 12.2x | 12.7 ms | PASS 1.2e-14 (tol 1e-07) | stationary |
+| [`swarm`](../swarm/README.md) | sel's | cpu | 0.21 s | 9.97 s | 46.7x | 0.19 s | 1.86 s | 9.7x | 0.74 s | PASS 6.6e-12 (tol 2e-06) | stationary |
+| [`transport`](../transport/README.md) | own inputs | gpu | 5.75 s | 2.82 s | 0.5x | 5.46 s | 0.99 s | 0.2x | 34.8 s | PASS 4.3e-10 (tol 1e-07) | stationary, evaluated |
+| [`turing`](../turing/README.md) | own inputs | cpu | 0.37 s | 2.54 s | 6.8x | 0.33 s | 1.53 s | 4.6x | 52.7 ms | PASS 2.4e-15 (tol 1e-11) | evaluated |
+| [`video`](../video/README.md) | own inputs | cpu | 31.5 s | 3.83 s | 0.1x | 31.3 s | 2.96 s | 0.1x | 0.22 s | PASS 1.1e-04 (tol 1e-03) | converged |
+| [`denoise`](../denoise/README.md) | sel's | cpu | 0.41 s | 1.92 s | 4.6x | 0.39 s | 0.18 s | 0.5x | 15.8 ms | PASS 6.6e-08 (tol 5e-03) | stationary |
+| [`ct`](../ct/README.md) | own inputs | gpu | 1.89 s | 5.74 s | 3.0x | 1.69 s | 4.13 s | 2.4x | 0.63 s | PASS 8.0e-15 (tol 1e-05) | stationary |
+| [`paths-lp`](../paths/README.md) | own inputs | cpu | 3.63 s | 5.69 s | 1.6x | 3.61 s | 4.62 s | 1.3x | 21.8 ms | PASS 2.1e-07 (tol 1e-04) | stationary |
+| [`momentum`](../optimizers/README.md) | sel's | cpu | 25.4 ms | 0.97 s | 38.4x | 1.2 ms | 80.2 ms | 68.0x | 0.90 ms | PASS 2.7e-15 (tol 1e-12) | converged |
+| [`bell`](../bell/README.md) | sel's | cpu | 29.2 ms | 7.63 s | 261.1x | 9.6 ms | 4.48 s | 465.6x | 4.1 ms | PASS 6.3e-10 (tol 1e-03) | stationary |
+| [`overdrive`](../overdrive/README.md) | sel's | cpu | 0.53 s | 10.0 s | 19.0x | 0.50 s | 7.93 s | 15.8x | 68.1 ms | PASS 1.6e-15 (tol 1e-03) | stationary, evaluated |
+| [`schmitt`](../schmitt/README.md) | sel's | cpu | 0.86 s | 11.3 s | 13.1x | 0.75 s | 9.72 s | 13.0x | 79.3 ms | PASS 4.7e-13 (tol 5e-02) | stationary, evaluated |
+| [`soapfilm`](../soapfilm/README.md) | sel's | cpu | 0.21 s | 4.36 s | 20.4x | 0.19 s | 1.29 s | 6.8x | 44.1 ms | PASS 7.1e-15 (tol 2e-03) | stationary |
+| [`paths-bellman`](../paths/README.md) | own inputs | cpu | 24.2 ms | 1.06 s | 43.8x | 1.3 ms | 51.9 ms | 38.8x | 1.3 ms | PASS 0.0e+00 (tol 1e-09) | evaluated |
+| [`rectifier`](../circuit/README.md) | sel's | cpu | 0.17 s | 3.35 s | 19.8x | 0.14 s | 1.71 s | 12.0x | 0.17 s | PASS 7.7e-14 (tol 5e-03) | stationary, evaluated |
+| [`fano`](../tline/README.md) | sel's | cpu | 29.4 ms | 1.38 s | 46.9x | 6.4 ms | 0.28 s | 44.5x | 0.89 s | PASS 2.0e-09 (tol 1e-05) | stationary |
+| [`aufbau`](../aufbau/README.md) | sel's | cpu | 47.7 ms | 6.90 s | 144.8x | 21.3 ms | 2.99 s | 140.0x | 28.0 ms | PASS 8.6e-13 (tol 2e-04) | eigen |
+| [`maxwell`](../maxwell/README.md) | sel's | gpu | 3.45 s | 77.1 s | 22.3x | 2.81 s | 73.7 s | 26.2x | 70.3 ms | **DIFF** 2.3e-02 (tol 2e-02) | converged, evaluated |
 | [`tsp`](../tsp/README.md) | sel's | cpu | 0.50 s | 9.98 s | 20.0x | 0.47 s | 8.79 s | 18.5x | 0.26 s | PASS 0.0e+00 (tol 1e-02) | annealed |
-| [`pendulum`](../pendulum/README.md) | sel's | cpu | 51.3 ms | 6.16 s | 120.3x | 20.6 ms | 3.83 s | 185.9x | 7.5 ms | PASS 2.2e-15 (tol 1e-03) | stationary, evaluated |
-| [`double-well`](../schrodinger/README.md) | sel's | cpu | 42.2 ms | 5.95 s | 141.0x | 14.8 ms | 3.07 s | 207.7x | 2.9 ms | PASS 9.6e-13 (tol 1e-04) | stationary |
-| [`trefoil`](../trefoil/README.md) | sel's | gpu | 2.25 s | 11.0 s | 4.9x | 2.17 s | 5.03 s | 2.3x | 0.12 s | PASS 1.1e-08 (tol 2e-02) | stationary |
+| [`pendulum`](../pendulum/README.md) | sel's | cpu | 43.0 ms | 6.16 s | 143.2x | 21.1 ms | 3.83 s | 181.9x | 7.5 ms | PASS 2.2e-15 (tol 1e-03) | stationary, evaluated |
+| [`double-well`](../schrodinger/README.md) | sel's | cpu | 42.5 ms | 5.95 s | 140.1x | 14.8 ms | 3.07 s | 207.0x | 2.9 ms | PASS 9.6e-13 (tol 1e-04) | stationary |
+| [`trefoil`](../trefoil/README.md) | sel's | gpu | 2.21 s | 11.0 s | 5.0x | 2.06 s | 5.03 s | 2.4x | 0.12 s | PASS 1.1e-08 (tol 2e-02) | stationary |
+| [`flow`](../flow/README.md) | sel's | cpu | 1.51 s | 7.11 s | 4.7x | 1.45 s | 4.85 s | 3.4x | 5.53 s | PASS 1.7e-14 (tol 1e-03) | evaluated |
 
 ## What a status means
 
