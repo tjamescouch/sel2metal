@@ -10,13 +10,13 @@
 
 Check: the first three equal their exact energies 2√2/3, π and 4π to 5e-9, and the Skyrmion matches a scipy boundary-value solve.
 
-*argmin skyrmion: objective 1.23145 via lbfgs(400) >> newton(30), stationary, ||grad||_inf 8.8e-11  (0.55 s) · backend `cpu-accelerate-f64`*
+*argmin skyrmion: objective 1.23145 via lbfgs(400) >> newton(30), stationary, ||grad||_inf 8.8e-11  (0.56 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `skyrmion` | energy of the hedgehog Skyrmion (radial profile BVP) | **0.22 s** | 4.61 s | **21.01x** | **0.20 s** | 2.80 s (`13.96x`) | 12.7 ms | `PASS 1.2e-14 <= 1e-05` |
+| `skyrmion` | energy of the hedgehog Skyrmion (radial profile BVP) | **0.22 s** | 4.61 s | **21.09x** | **0.20 s** | 2.80 s (`14.02x`) | 12.7 ms | `PASS 1.2e-14 <= 1e-05` |
 
 ```math
 E_{\text{vortex}}=\min_{f,a}\;2\pi\int_0^{\infty}\Big(\tfrac{a'^2}{2r^2}+\tfrac12f'^2+\tfrac{f^2(1-a)^2}{2r^2}+\tfrac18(f^2-1)^2\Big)\,r\,dr=\pi

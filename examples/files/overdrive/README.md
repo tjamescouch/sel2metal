@@ -16,7 +16,7 @@ Check: the waveform matches scipy's integration of the same ODE to its periodic 
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `overdrive` | periodic steady state of a clipping op-amp circuit | **0.50 s** | 10.0 s | **20.20x** | **0.48 s** | 7.93 s (`16.65x`) | 68.1 ms | `PASS 1.6e-15 <= 2e-03` |
+| `overdrive` | periodic steady state of a clipping op-amp circuit | **0.50 s** | 10.0 s | **20.20x** | **0.48 s** | 7.93 s (`16.58x`) | 68.1 ms | `PASS 1.6e-15 <= 2e-03` |
 
 ```math
 \min_{u}\ \int_0^1\Big(\tfrac{v_{\mathrm{in}}-v_-}{R_{\mathrm{in}}}+\tfrac{v_{\mathrm{out}}-v_-}{R_f}+i_D(v_{\mathrm{out}}-v_-)+C_f\tfrac{d}{dt}(v_{\mathrm{out}}-v_-)\Big)^2dt\ \ \text{s.t.}\ u(0)=u(1),\qquad v_-=\tfrac{u}{A},\ v_{\mathrm{out}}=-V_{\mathrm{rail}}\tanh\tfrac{u}{V_{\mathrm{rail}}}

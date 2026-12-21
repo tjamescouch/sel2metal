@@ -10,7 +10,7 @@
 
 Check: every preference loss matches an independent scipy optimisation.
 
-*argmax oracle: objective 0.947638 via adam(lr=0.1, steps=120), converged, ||grad||_inf 1.7e-04  (98.3 ms) · backend `cpu-accelerate-f64`*
+*argmax oracle: objective 0.909506 via adam(lr=0.1, steps=120), converged, ||grad||_inf 1.6e-04  (93.6 ms) · backend `cpu-accelerate-f64`*
 
 ```math
 \theta_k=\arg\max_{W}\ \mathbb E_c\,\mathrm{sur}(W,\theta_{k-1},c)-\beta\,\mathrm{KL}\big(\pi_W\,\|\,\pi_{W_0}\big),\qquad\mathrm{sur}\in\{\text{REINFORCE},\ \text{PPO-clip},\ \text{GRPO},\ \dots\}

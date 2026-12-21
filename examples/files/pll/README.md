@@ -10,7 +10,7 @@
 
 Check: an independent numpy re-simulation re-measures every reported objective to 1e-9, the tuned gains fall as the noise rises, the found detector never loses to sin held out on 30 fresh batches (+1.8% at noise 0.6, +6.6% at 1.0), and it correlates with the theory curve at r > 0.98 where the data constrains it.
 
-*argmin tune: objective 0.0478232 via lbfgs(2500), stationary, ||grad||_inf 9.6e-15  (31.0 ms) · backend `cpu-accelerate-f64`*
+*argmin tune: objective 0.0478232 via lbfgs(2500), stationary, ||grad||_inf 9.6e-15  (30.4 ms) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{c,\,q}\ \frac{1}{(T{+}1)M}\sum_{t,m}\big(1-\cos(\theta_{t,m}-\phi_{t,m})\big),\quad\phi_{t+1}=\phi_t+\omega_t+d_c(y_t-\phi_t),\ \omega_{t+1}=\omega_t+q\,d_c(y_t-\phi_t),\quad d_c(x)=\textstyle\sum_{k=1}^{4}c_k\sin kx

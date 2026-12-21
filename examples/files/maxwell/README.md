@@ -10,13 +10,13 @@
 
 Check: the light cone is found, not imposed, and an independent FDTD solve is 1e-3 away.
 
-*argmin em: objective 2.24897e-04 via newton(30), converged, ||grad||_inf 6.8e-05  (3.79 s) · backend `cpu-accelerate-f64`*
+*argmin em: objective 2.24897e-04 via newton(30), converged, ||grad||_inf 6.8e-05  (3.83 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `maxwell` | a dipole's field in 2+1-D spacetime, until half a light-crossing | **4.92 s** | 77.1 s | **15.65x** | **2.90 s** | 73.7 s (`25.37x`) | 70.3 ms | `PASS 2.3e-02 <= 3e-02` |
+| `maxwell` | a dipole's field in 2+1-D spacetime, until half a light-crossing | **3.53 s** | 77.1 s | **21.84x** | **3.11 s** | 73.7 s (`23.71x`) | 70.3 ms | `PASS 2.3e-02 <= 3e-02` |
 
 ```math
 \min_{A_\mu}\ \int_0^{T}  \int_{[0,1]^2}\Big[\big(\nabla \cdot E-\rho\big)^2+\big(\partial_tE-\nabla \times B+j\big)^2+\big(\partial_tB+\nabla \times E\big)^2\Big]\,dA\,dt

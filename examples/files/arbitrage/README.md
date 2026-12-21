@@ -16,7 +16,7 @@ Check: the two selections meet, scipy's linear program agrees, and every round t
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `arbitrage` | currency arbitrage LP, 4 currencies (16 unknowns) | **19.0 ms** | 2.72 s | **143.00x** | **1.1 ms** | 0.30 s (`256.90x`) | 0.62 ms | `PASS 2.0e-13 <= 2e-07` |
+| `arbitrage` | currency arbitrage LP, 4 currencies (16 unknowns) | **19.6 ms** | 2.72 s | **138.90x** | **1.1 ms** | 0.30 s (`256.70x`) | 0.62 ms | `PASS 2.0e-13 <= 2e-07` |
 
 ```math
 \max_{0\le x\le 1}\ \sum_{ij}(G_{ij}-1)\,x_{ij}\ \ \text{s.t.}\ \ \sum_i G_{ij}x_{ij}\ge\sum_i x_{ji}\qquad=\qquad\min_{p\ge 1}\ \sum_{ij}\big(G_{ij}\,p_j-p_i\big)_+

@@ -16,7 +16,7 @@ The whole problem is three lines:
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `soapfilm` | minimal surface over a square, 48x48 | **0.16 s** | 4.36 s | **26.98x** | **0.14 s** | 1.29 s (`9.34x`) | 44.1 ms | `PASS 7.1e-15 <= 2e-03` |
+| `soapfilm` | minimal surface over a square, 48x48 | **0.16 s** | 4.36 s | **27.37x** | **0.14 s** | 1.29 s (`9.25x`) | 44.1 ms | `PASS 7.1e-15 <= 2e-03` |
 
 ```math
 \min_{v}\ \int_0^1\int_0^1 \sqrt{1 + u_x^2 + u_y^2}\;dx\,dy,\qquad u = g + x(1-x)\,y(1-y)\,v(x,y)

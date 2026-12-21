@@ -10,13 +10,13 @@
 
 Check: the quadratic two match exact DCT closed forms, the nonlinear three match scipy.
 
-*argmin l1_tv: objective 236.393 via lbfgs(2500), stationary, ||grad||_inf 2.1e-08  (0.43 s) · backend `cpu-accelerate-f64`*
+*argmin l1_tv: objective 236.393 via lbfgs(2500), stationary, ||grad||_inf 2.1e-08  (0.42 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `denoise` | total-variation denoising, 48x48 image | **0.25 s** | 1.92 s | **7.71x** | **0.22 s** | 0.18 s (`0.81x`) | 15.8 ms | `PASS 6.6e-08 <= 5e-03` |
+| `denoise` | total-variation denoising, 48x48 image | **0.25 s** | 1.92 s | **7.78x** | **0.23 s** | 0.18 s (`0.81x`) | 15.8 ms | `PASS 6.6e-08 <= 5e-03` |
 
 ```math
 \min_{u}\ \tfrac12\|u-y\|^2+\lambda\,R(u),\quad R\in\big\{\|\nabla u\|^2,\ \|\Delta u\|^2,\ \textstyle\sum|\nabla u|,\ \sum h_\delta(|\nabla u|)\big\};\qquad\min_u\ \|u-y\|_1+\lambda\textstyle\sum|\nabla u|
