@@ -72,7 +72,8 @@ make gallery
   certified witnesses, and collapsible live-imported `.sel` programs.
 - [`examples/files/benchmark/README.md`](examples/files/benchmark/README.md) &
   [`examples/benchmark.json`](examples/benchmark.json): full cold/warm timing
-  tables, geomean speedups, and numerical agreement checks (`29 / 29 PASS`).
+  tables, where each side ran, and whether the answers agree. The counts
+  are on those pages, generated; this file does not repeat them.
 - `examples/files/<name>/<name>.png` & `examples/files/<name>/README.md`:
   per-example pure-black `:dark` scientific renders and witness pages (zero
   duplicated `.sel` files).

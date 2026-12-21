@@ -17,6 +17,7 @@
 #include <crt_externs.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -26,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -5040,6 +5042,26 @@ struct PublishedBenchEntry {
   double sel_warm = 0.0;
   std::vector<double> ref_answer;
   std::vector<double> sel_answer;
+  // sel's cold is import + first; the hardware sel recorded for its own run
+  double sel_first = 0.0, sel_import = 0.0, ref_first = 0.0, ref_import = 0.0;
+  std::string hw_cpu, hw_os, hw_jax, hw_jax_backend, hw_python;
+  double hw_cores = 0.0;
+  bool hw_x64 = false;
+
+  // sel's tolerance for the case, from its own "agree: ... (tol 1e-05)"
+  double published_tol() const {
+    auto at = published_agree.find("(tol ");
+    return at == std::string::npos ? -1.0 : std::atof(published_agree.c_str() + at + 5);
+  }
+  // "Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9"
+  std::string hardware_line() const {
+    if (hw_cpu.empty()) return "not recorded";
+    std::ostringstream o;
+    o << hw_cpu << ", " << static_cast<int>(hw_cores) << " cores, " << hw_os << "; JAX " << hw_jax
+      << " on " << hw_jax_backend << (hw_x64 ? ", float64" : ", float32") << ", Python "
+      << hw_python;
+    return o.str();
+  }
 };
 
 class MiniJsonCursor {
@@ -5200,6 +5222,30 @@ std::unordered_map<std::string, PublishedBenchEntry> load_published_sel_results(
               } else if (sk == "answer") {
                 auto arr = cur.parse_number_array();
                 if (is_sel) e.sel_answer = std::move(arr); else e.ref_answer = std::move(arr);
+              } else if (sk == "first") {
+                double v = cur.parse_number();
+                if (is_sel) e.sel_first = v; else e.ref_first = v;
+              } else if (sk == "import") {
+                double v = cur.parse_number();
+                if (is_sel) e.sel_import = v; else e.ref_import = v;
+              } else if (sk == "hardware" && is_sel) {
+                cur.consume('{');
+                if (!cur.consume('}')) {
+                  while (true) {
+                    std::string hk = cur.parse_string();
+                    cur.consume(':');
+                    if (hk == "cpu") e.hw_cpu = cur.parse_string();
+                    else if (hk == "os") e.hw_os = cur.parse_string();
+                    else if (hk == "jax") e.hw_jax = cur.parse_string();
+                    else if (hk == "jax_backend") e.hw_jax_backend = cur.parse_string();
+                    else if (hk == "python") e.hw_python = cur.parse_string();
+                    else if (hk == "cores") e.hw_cores = cur.parse_number();
+                    else if (hk == "x64") e.hw_x64 = cur.parse_bool();
+                    else cur.skip_value();
+                    if (cur.consume('}')) break;
+                    cur.consume(',');
+                  }
+                }
               } else {
                 cur.skip_value();
               }
@@ -5221,6 +5267,67 @@ std::unordered_map<std::string, PublishedBenchEntry> load_published_sel_results(
   return out;
 }
 
+// The machine this process runs on, and the commits it was built from.
+std::string sysctl_string(const char* key) {
+  char buf[256];
+  size_t n = sizeof(buf);
+  if (sysctlbyname(key, buf, &n, nullptr, 0) != 0) return "";
+  return std::string(buf);
+}
+
+std::string this_machine_line() {
+  int64_t cores = 0, mem = 0;
+  size_t n = sizeof(cores);
+  sysctlbyname("hw.ncpu", &cores, &n, nullptr, 0);
+  n = sizeof(mem);
+  sysctlbyname("hw.memsize", &mem, &n, nullptr, 0);
+  std::ostringstream o;
+  o << sysctl_string("machdep.cpu.brand_string") << ", " << cores << " cores, "
+    << (mem >> 30) << " GB, macOS " << sysctl_string("kern.osproductversion");
+  return o.str();
+}
+
+std::string utc_now() {
+  std::time_t t = std::time(nullptr);
+  char buf[32];
+  std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%MZ", std::gmtime(&t));
+  return buf;
+}
+
+// The commit a checkout is at, read from its .git by hand: this tool runs no
+// other program. Handles a worktree (.git is a file), a branch and packed refs.
+std::string git_short_sha(const fs::path& dir) {
+  auto first_line = [](const fs::path& p) {
+    std::ifstream f(p);
+    std::string line;
+    std::getline(f, line);
+    return line;
+  };
+  std::error_code ec;
+  fs::path git = dir / ".git";
+  if (fs::is_regular_file(git, ec)) {
+    std::string l = first_line(git);                       // "gitdir: <path>"
+    if (l.rfind("gitdir: ", 0) != 0) return "unknown";
+    fs::path g = l.substr(8);
+    git = g.is_absolute() ? g : dir / g;
+  }
+  std::string head = first_line(git / "HEAD");
+  if (head.rfind("ref: ", 0) == 0) {
+    const std::string ref = head.substr(5);
+    fs::path common = git;                                  // a worktree keeps refs in the main .git
+    std::string cd = first_line(git / "commondir");
+    if (!cd.empty()) common = fs::path(cd).is_absolute() ? fs::path(cd) : git / cd;
+    head = first_line(common / ref);
+    if (head.empty()) {
+      std::ifstream packed(common / "packed-refs");
+      for (std::string l; std::getline(packed, l);) {
+        if (l.size() > 41 && l.substr(41) == ref) head = l.substr(0, 40);
+      }
+    }
+  }
+  return head.size() >= 7 ? head.substr(0, 7) : "unknown";
+}
+
 struct RecordedBenchCase {
   std::string name;
   std::string kind;
@@ -5238,11 +5345,16 @@ struct RecordedBenchCase {
   std::string metric;
   std::string verify_source;
   bool agreed = true;
+  std::string backend, convergence, statuses;
+  int warm_reps = 0;
+  bool own_inputs() const { return verify_source != "sel_published"; }
+  double sel_first = 0.0, sel_import = 0.0;
 };
 
 struct RecordedBenchSuite {
   bool loaded = false;
   std::string backend;
+  std::string machine, sel_hardware, sel2metal_commit, sel_commit, run_at;
   int cases_run = 0;
   int cases_agreed = 0;
   double geomean_cold = 1.0;
@@ -5262,6 +5374,11 @@ RecordedBenchSuite load_recorded_benchmark_json(const fs::path& json_path) {
     std::string k = cur.parse_string();
     cur.consume(':');
     if (k == "sel2metal_backend") suite.backend = cur.parse_string();
+    else if (k == "sel2metal_machine") suite.machine = cur.parse_string();
+    else if (k == "published_sel_hardware") suite.sel_hardware = cur.parse_string();
+    else if (k == "sel2metal_commit") suite.sel2metal_commit = cur.parse_string();
+    else if (k == "sel_commit") suite.sel_commit = cur.parse_string();
+    else if (k == "run_at") suite.run_at = cur.parse_string();
     else if (k == "cases_run") suite.cases_run = static_cast<int>(cur.parse_number());
     else if (k == "cases_agreed") suite.cases_agreed = static_cast<int>(cur.parse_number());
     else if (k == "geomean_speedup_vs_sel_cold") suite.geomean_cold = cur.parse_number();
@@ -5292,6 +5409,12 @@ RecordedBenchSuite load_recorded_benchmark_json(const fs::path& json_path) {
               else if (ck == "metric") c.metric = cur.parse_string();
               else if (ck == "verify_source") c.verify_source = cur.parse_string();
               else if (ck == "agreed") c.agreed = cur.parse_bool();
+              else if (ck == "backend") c.backend = cur.parse_string();
+              else if (ck == "convergence") c.convergence = cur.parse_string();
+              else if (ck == "statuses") c.statuses = cur.parse_string();
+              else if (ck == "warm_reps") c.warm_reps = static_cast<int>(cur.parse_number());
+              else if (ck == "sel_published_first_s") c.sel_first = cur.parse_number();
+              else if (ck == "sel_published_import_s") c.sel_import = cur.parse_number();
               else cur.skip_value();
               if (cur.consume('}')) break;
               cur.consume(',');
@@ -5327,12 +5450,169 @@ std::string bench_case_to_example(const std::string& case_name) {
 // Section 4: sellab-Style Side-by-Side Visual + Performance Comparison Writer
 // ============================================================================
 
+// ============================================================================
+// The comparison with sel, as markdown. One generator, used by the benchmark
+// page and by the gallery index, so the two cannot say different things.
+// `page` is the prefix that reaches examples/files/ from the page being written.
+// ============================================================================
+std::string comparison_with_sel_md(const RecordedBenchSuite& bench, const std::string& page) {
+  std::ostringstream md;
+  auto geomean = [&](auto&& keep, bool cold) {
+    double sum = 0.0;
+    int n = 0;
+    for (const auto& c : bench.cases) {
+      if (!keep(c)) continue;
+      double sp = cold ? c.sp_cold : c.sp_warm;
+      if (sp > 0.0) {
+        sum += std::log(sp);
+        ++n;
+      }
+    }
+    return n ? std::exp(sum / n) : 0.0;
+  };
+  auto count = [&](auto&& keep) {
+    int n = 0;
+    for (const auto& c : bench.cases) n += keep(c) ? 1 : 0;
+    return n;
+  };
+  auto same_ok = [](const RecordedBenchCase& c) { return !c.own_inputs() && c.agreed; };
+  auto same_ok_fair = [](const RecordedBenchCase& c) {
+    return !c.own_inputs() && c.agreed && c.kind == "fair";
+  };
+  auto same_ok_caveat = [](const RecordedBenchCase& c) {
+    return !c.own_inputs() && c.agreed && c.kind != "fair";
+  };
+  auto own = [](const RecordedBenchCase& c) { return c.own_inputs() && c.agreed; };
+  auto differ = [](const RecordedBenchCase& c) { return !c.agreed; };
+  auto on_gpu = [](const RecordedBenchCase& c) {
+    return c.backend.find("metal") != std::string::npos;
+  };
+  auto slower = [](const RecordedBenchCase& c) { return c.sp_warm < 1.0; };
+  auto names = [&](auto&& keep) {
+    std::string out;
+    for (const auto& c : bench.cases) {
+      if (keep(c)) out += (out.empty() ? "`" : ", `") + c.name + "`";
+    }
+    return out.empty() ? std::string("none") : out;
+  };
+
+  md << "**Where each side ran**\n\n"
+     << "| | machine | software |\n|---|---|---|\n"
+     << "| sel2metal | " << bench.machine << " | commit `" << bench.sel2metal_commit
+     << "`; backends used: `" << bench.backend << "` |\n"
+     << "| sel, as published | " << bench.sel_hardware << " | commit `" << bench.sel_commit
+     << "` of sel, its `examples/files/benchmark/results.json` |\n\n"
+     << "sel2metal's numbers were measured on " << bench.run_at
+     << ". sel's were **not measured in this run**: they are the numbers sel publishes. "
+     << "Both were taken on the same model of machine, at different times.\n\n"
+     << "**Read these numbers with this in mind**\n\n"
+     << "- **The cold clocks do not start at the same place.** sel's starts at its process's "
+        "first import, so it includes loading Python and JAX and compiling with XLA. "
+        "sel2metal's starts at the first solve in a fresh process: reading the `.sel` file, "
+        "parsing, lowering, differentiating, compiling Metal pipelines where it uses them, and "
+        "solving. It leaves out starting the process and loading the input data. sel leaves "
+        "out preparing its inputs too.\n"
+     << "- **Warm** is the best of three further solves in the same process (one, when the "
+        "cold solve took over 4 s here or over 10 s in sel).\n"
+     << "- **sel checks more.** Each sel solve also runs a curvature verdict and saddle and "
+        "bound checks before it says *certified*. sel2metal runs a gradient test. Part of "
+        "sel's time buys a stronger statement: see [what a status means](" << page
+     << "benchmark/README.md#what-a-status-means).\n"
+     << "- **" << count(on_gpu) << " of " << bench.cases.size()
+     << " cases used the GPU** for some or all of the solve; sel ran all of them on the CPU. "
+        "Those rows compare two processors as well as two compilers. They are marked `gpu`.\n"
+     << "- **" << count([](const RecordedBenchCase& c) { return c.own_inputs(); })
+     << " cases do not run sel's inputs** (" << names([](const RecordedBenchCase& c) {
+          return c.own_inputs();
+        })
+     << "). sel2metal makes its own data of the same size, and checks its answer against a "
+        "C++ reference in `tools/make_gallery.mm`, not against sel. Their times compare the "
+        "same problem on different numbers. They are marked `own inputs` and kept out of the "
+        "headline.\n"
+     << "- **Agreement is held to sel's own tolerance** for each case, against one thing: "
+        "sel's published answer, or for `own inputs` cases the C++ reference.\n"
+     << "- **Answers that differ: " << names(differ) << ".** "
+     << (count(differ) ? "Their times are shown and are not counted in any average.\n"
+                       : "\n")
+     << "- **Slower than sel when warm: " << names(slower) << ".**\n\n";
+
+  md << "**Averages** (geometric mean of sel's time over sel2metal's; above 1 means sel2metal "
+        "was faster)\n\n"
+     << "| which cases | cases | cold | warm |\n|---|---:|---:|---:|\n"
+     << std::fixed << std::setprecision(1) << "| sel's inputs, answers agree | "
+     << count(same_ok) << " | **" << geomean(same_ok, true) << "x** | **"
+     << geomean(same_ok, false) << "x** |\n"
+     << "| &nbsp;&nbsp;of those, sel calls its own row like for like | " << count(same_ok_fair)
+     << " | " << geomean(same_ok_fair, true) << "x | " << geomean(same_ok_fair, false)
+     << "x |\n"
+     << "| &nbsp;&nbsp;of those, sel's reference uses a different method | "
+     << count(same_ok_caveat) << " | " << geomean(same_ok_caveat, true) << "x | "
+     << geomean(same_ok_caveat, false) << "x |\n"
+     << "| own inputs, agree with the C++ reference | " << count(own) << " | "
+     << geomean(own, true) << "x | " << geomean(own, false) << "x |\n"
+     << "| answers differ | " << count(differ) << " | not averaged | not averaged |\n\n"
+     << "An average over cases this different hides more than it shows: the range is "
+        "the point. Read the rows.\n\n";
+
+  md << "**Every timed case**\n\n"
+     << "| case | inputs | ran on | sel2metal cold | sel cold | sel / sel2metal | sel2metal warm "
+        "| sel warm | sel / sel2metal | sel's reference, warm | agreement | solver said |\n"
+     << "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|\n";
+  for (const auto& c : bench.cases) {
+    char a[32], b[32], ag[64];
+    std::snprintf(a, sizeof(a), "%.1fx", c.sp_cold);
+    std::snprintf(b, sizeof(b), "%.1fx", c.sp_warm);
+    std::snprintf(ag, sizeof(ag), "%s %.1e (tol %.0e)", c.agreed ? "PASS" : "**DIFF**", c.diff,
+                  c.tol);
+    md << "| [`" << c.name << "`](" << page << bench_case_to_example(c.name) << "/README.md) | "
+       << (c.own_inputs() ? "own inputs" : "sel's") << " | " << (on_gpu(c) ? "gpu" : "cpu")
+       << " | " << fmt_sec(c.ours_cold) << " | " << fmt_sec(c.sel_cold) << " | " << a << " | "
+       << fmt_sec(c.ours_warm) << " | " << fmt_sec(c.sel_warm) << " | " << b << " | "
+       << fmt_sec(c.ref_warm) << " | " << ag << " | " << c.statuses << " |\n";
+  }
+  md << "\n";
+  return md.str();
+}
+
+const char* kStatusMeaningMd = R"MD(## What a status means
+
+Every solve reports one of these about itself. They are sel2metal's words, not sel's.
+
+| status | what it claims |
+|---|---|
+| `stationary` | The gradient test passed (and, where there are constraints, they hold to 1e-6). A first-order claim. |
+| `converged` | The solver stopped, and that test did **not** pass. Not a claim about the answer. |
+| `saddle` | The solver found a saddle point where it was asked for one. |
+| `eigen` | A dense eigensolve. Exact to rounding; nothing iterative to converge. |
+| `evaluated` | Nothing was solved: the program only computes values. |
+| `annealed` | A sequence of warm-started solves (the travelling salesman); the last one is the answer. |
+
+**`stationary` is weaker than sel's *certified*.** sel also checks curvature, so it
+does not certify a saddle or an inflection as a minimum. sel2metal does not check
+curvature. `make fuzz` measures the gap, on random small problems with a known
+structure: of 996 answers reported `stationary`, 85 had a clearly lower feasible
+point next to them (measured 2026-12-21, seeds 1000..1399, five families).
+
+- 58 of the 85: the gradient test is absolute, so an objective scaled by 1e-7 or
+  less passes it at the start point.
+- 27 of the 85: an inflection. The gradient is zero and the function keeps going
+  down.
+
+In the same run, 892 of 2,000 answers broke a constraint by more than 1e-6 and were
+reported `converged`. No example on these pages is one of the fuzzer's problems,
+and where a case is timed against sel its answer is also compared with sel's. But
+a `stationary` here is the solver's own first-order test, and should be read as that.
+
+)MD";
+
 void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
                            const std::vector<GalleryOutcome>& items) {
   fs::create_directories(out_dir);
   const fs::path sel_files = sel_repo / "examples" / "files";
   auto readme_meta = parse_sel_examples_readme(sel_repo / "examples" / "README.md");
   RecordedBenchSuite bench = load_recorded_benchmark_json(out_dir / "benchmark.json");
+  auto pub_map =
+      load_published_sel_results(sel_files / "benchmark" / "results.json");
 
   std::unordered_map<std::string, std::vector<const RecordedBenchCase*>> bench_by_example;
   for (const auto& bc : bench.cases) {
@@ -5418,23 +5698,108 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
 
     pmd << "*" << it.witness_line << " · backend `" << it.active_backend << "`*\n\n";
 
-    if (bench_by_example.count(nm)) {
-      pmd << "## performance vs published `sel`\n\n"
-          << "| case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |\n"
-          << "|---|---|---:|---:|---:|---:|---:|---:|---|\n";
-      for (const auto* bc : bench_by_example.at(nm)) {
-        char sp_c[32], sp_w[32], ag[64];
-        std::snprintf(sp_c, sizeof(sp_c), "%.2fx", bc->sp_cold);
-        std::snprintf(sp_w, sizeof(sp_w), "%.2fx", bc->sp_warm);
-        std::snprintf(ag, sizeof(ag), "%s %.1e <= %.0e", bc->agreed ? "PASS" : "DIFF", bc->diff,
-                      bc->tol);
-        pmd << "| `" << bc->name << "` | " << bc->what << " | **" << fmt_sec(bc->ours_cold)
-            << "** | " << fmt_sec(bc->sel_cold) << " | **" << sp_c << "** | **"
-            << fmt_sec(bc->ours_warm) << "** | " << fmt_sec(bc->sel_warm) << " (`" << sp_w
-            << "`) | " << fmt_sec(bc->ref_warm) << " | `" << ag << "` |\n";
+    // ---- How it ran: generated, never hand-edited. Everything below comes
+    // from this run's manifest and from examples/benchmark.json.
+    pmd << "<!-- kpi:begin (generated by tools/make_gallery.mm; do not edit) -->\n"
+        << "## How it ran\n\n"
+        << "**The figure's solve**\n\n"
+        << "| | |\n|---|---|\n"
+        << "| backend | `" << it.active_backend << "` |\n"
+        << "| machine | " << this_machine_line() << " |\n"
+        << "| solver | `" << (it.solver_chain.empty() ? "none: evaluated" : it.solver_chain) << "` |\n";
+    {
+      char g[32], c[32];
+      std::snprintf(g, sizeof(g), "%.1e", it.grad_inf);
+      std::snprintf(c, sizeof(c), "%.1e", it.constraint_viol);
+      pmd << "| what the solver said | `" << it.status << "`";
+      if (it.status != "evaluated") pmd << ", max gradient " << g;
+      if (it.constraint_viol > 0) pmd << ", constraint violation " << c;
+      pmd << " |\n"
+          << "| time | " << fmt_sec(it.solve_ms / 1000.0) << " to solve and draw |\n\n";
+      if (it.status == "max_iter") {
+        pmd << "> The solver stopped at its iteration limit. The figure is of where it stopped.\n\n";
+      } else if (it.status == "converged") {
+        pmd << "> `converged` is weaker than `stationary`: the solver stopped, and the gradient "
+               "or constraint test did not pass.\n\n";
+      } else if (it.status == "saddle") {
+        pmd << "> The solver reports a saddle point, not a minimum.\n\n";
       }
-      pmd << "\n";
     }
+    if (!bench_by_example.count(nm)) {
+      pmd << "**Against sel:** sel publishes no timing for this example, so there is no speed "
+             "comparison here, and no automated numerical comparison either. The two figures at "
+             "the top are the comparison.\n\n";
+    } else {
+      for (const auto* bc : bench_by_example.at(nm)) {
+        PublishedBenchEntry pe;
+        if (pub_map.count(bc->name)) pe = pub_map.at(bc->name);
+        const bool own = bc->verify_source != "sel_published";
+        char b1[48], b2[48], ag[96];
+        std::snprintf(b1, sizeof(b1), "%.1fx", bc->sp_cold);
+        std::snprintf(b2, sizeof(b2), "%.1fx", bc->sp_warm);
+        std::snprintf(ag, sizeof(ag), "%s: %s %.1e, tolerance %.0e", bc->agreed ? "PASS" : "DIFF",
+                      bc->metric == "rel" ? "relative difference" : "largest difference",
+                      bc->diff, bc->tol);
+        pmd << "**Against sel: `" << bc->name << "`** (" << bc->what << ")\n\n"
+            << "| | sel2metal | sel, as published | sel's reference |\n|---|---|---|---|\n"
+            << "| ran on | " << bench.machine << "; backend `" << bc->backend << "` | "
+            << bench.sel_hardware << " | the same machine as sel; numpy and scipy on the CPU |\n"
+            << "| cold | **" << fmt_sec(bc->ours_cold) << "** | " << fmt_sec(bc->sel_cold)
+            << " | " << fmt_sec(bc->ref_cold) << " |\n"
+            << "| warm | **" << fmt_sec(bc->ours_warm) << "** ("
+            << (bc->warm_reps == 1 ? std::string("one repetition")
+                                   : "best of " + std::to_string(bc->warm_reps))
+            << ") | " << fmt_sec(bc->sel_warm) << " | " << fmt_sec(bc->ref_warm)
+            << " |\n"
+            << "| sel's time over sel2metal's | cold " << b1 << ", warm " << b2 << " | | |\n\n"
+            << "- **Agreement:** `" << ag << "`, against "
+            << (own ? "a C++ reference in `tools/make_gallery.mm`, on sel2metal's own inputs"
+                    : "sel's published answer for the same inputs")
+            << ".\n"
+            << "- **What the solver said:** " << (bc->convergence.empty() ? "not recorded" : bc->convergence) << ".\n"
+            << "- **sel on its own row** (" << (pe.kind == "fair" ? "like for like" : "different methods")
+            << "): " << pe.fair << ".\n"
+            << "- **Caveats:**\n"
+            << "  - The two cold times do not start at the same place. sel's starts at its "
+               "process's first import, so it includes loading Python and JAX and compiling "
+               "with XLA. sel2metal's starts at the first solve in a fresh process: reading "
+               "the `.sel` file, parsing, lowering, differentiating, compiling Metal pipelines "
+               "where it uses them, and solving. It leaves out starting the process and loading "
+               "the input data.\n"
+            << "  - sel's numbers were not measured in this run. They are the ones sel "
+               "publishes, read from its `results.json`.\n";
+        if (own) {
+          pmd << "  - **This case does not run sel's inputs.** sel2metal makes its own data of "
+                 "the same size, so the times compare the same problem on different numbers, "
+                 "and the agreement above is with sel2metal's own reference, not with sel.\n";
+        }
+        if (bc->name == "ct") {
+          pmd << "  - Only the ridge reconstruction is checked. The total-variation half of the "
+                 "answer has no reference here.\n";
+        }
+        if (bc->warm_reps == 1) {
+          pmd << "  - sel2metal's warm time is a single repetition, because its cold run took "
+                 "over 4 s.\n";
+        }
+        if (bc->backend.find("metal") == std::string::npos) {
+          pmd << "  - No part of this solve ran on the GPU: the backend was `" << bc->backend
+              << "`. sel ran on the CPU too.\n";
+        } else {
+          pmd << "  - Some or all of this solve ran on the GPU (`" << bc->backend
+              << "`); sel ran on the CPU. So this row also compares two processors.\n";
+        }
+        if (!bc->agreed) {
+          pmd << "  - **The answers differ by more than sel's tolerance.** The times are shown "
+                 "as measured; a speedup for an answer that does not agree is not a result.\n";
+        }
+        pmd << "\n";
+      }
+    }
+    pmd << "*sel2metal `" << bench.sel2metal_commit << "`, sel `" << bench.sel_commit
+        << "`, benchmark run " << bench.run_at << ". `stationary` means the gradient test "
+           "passed; it is not a proof of a minimum "
+           "([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*\n"
+        << "<!-- kpi:end -->\n\n";
 
     for (const auto& mb : meta.math_blocks) {
       pmd << "```math\n" << mb << "\n```\n\n";
@@ -5468,57 +5833,64 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
        << "* **Active gallery backend**: `" << backend_used << "` (`" << fmt_sec(total_s)
        << "` total solve + render across " << items.size() << " figures)\n\n";
 
-    // Embedded 29-case Performance Comparison vs sel
-    if (bench.loaded) {
-      auto geomean_slice = [&](const std::string& kind_filter, bool cold) {
-        double s = 0.0;
-        int n = 0;
-        for (const auto& c : bench.cases) {
-          if (!kind_filter.empty() && c.kind != kind_filter) continue;
-          double sp = cold ? c.sp_cold : c.sp_warm;
-          if (sp > 0.0) {
-            s += std::log(sp);
-            ++n;
-          }
-        }
-        return n > 0 ? std::exp(s / static_cast<double>(n)) : 1.0;
-      };
-
-      md << "## Performance comparison vs published `sel`\n\n"
-         << "All **29** cases from [`sel`'s benchmark suite](" << kSelBlobBase
-         << "/files/benchmark/README.md), compared against `sel`'s published Apple M3 Ultra "
-         << "timings (`$SEL_REPO/examples/files/benchmark/results.json`) without running the "
-         << "reference `sel` runtime. Cold runs spawn a fresh child process (`posix_spawn`); warm "
-         << "runs take the best of 3 in-process solves. Full details live in "
-         << "[`files/benchmark/README.md`](files/benchmark/README.md).\n\n"
-         << "| slice | cases | `sel2metal` backend | cold speedup vs `sel` | warm speedup vs `sel` | numerical agreement |\n"
-         << "|---|---:|---|---:|---:|---:|\n"
-         << "| **like-for-like (`fair`)** | 16 | `" << bench.backend << "` | **" << std::fixed
-         << std::setprecision(2) << geomean_slice("fair", true) << "x** | **"
-         << geomean_slice("fair", false) << "x** | 16 / 16 |\n"
-         << "| **different-method (`caveat`)** | 13 | `" << bench.backend << "` | **"
-         << geomean_slice("caveat", true) << "x** | **" << geomean_slice("caveat", false)
-         << "x** | 13 / 13 |\n"
-         << "| **all 29 benchmark cases (geomean)** | " << bench.cases_run << " | `"
-         << bench.backend << "` | **" << bench.geomean_cold << "x** | **" << bench.geomean_warm
-         << "x** | **" << bench.cases_agreed << " / " << bench.cases_run << "** |\n\n"
-         << "<details open><summary><b>All 29 benchmark cases (`sel2metal` vs published `sel` on Apple M3 Ultra)</b></summary>\n\n"
-         << "| case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | warm speedup | `ref` warm | check |\n"
-         << "|---|---|---:|---:|---:|---:|---:|---:|---:|---|\n";
-      for (const auto& c : bench.cases) {
-        std::string ex_nm = bench_case_to_example(c.name);
-        char sp_c[32], sp_w[32], ag[64];
-        std::snprintf(sp_c, sizeof(sp_c), "%.2fx", c.sp_cold);
-        std::snprintf(sp_w, sizeof(sp_w), "%.2fx", c.sp_warm);
-        std::snprintf(ag, sizeof(ag), "%s %.1e <= %.0e", c.agreed ? "PASS" : "DIFF", c.diff, c.tol);
-        md << "| [`" << c.name << "`](#" << ex_nm << ")"
-           << (c.kind == "caveat" ? " \\*" : "") << " | " << c.what << " | **"
-           << fmt_sec(c.ours_cold) << "** | " << fmt_sec(c.sel_cold) << " | **" << sp_c
-           << "** | **" << fmt_sec(c.ours_warm) << "** | " << fmt_sec(c.sel_warm) << " | **"
-           << sp_w << "** | " << fmt_sec(c.ref_warm) << " | `" << ag << "` |\n";
+    // How every example ran, and the comparison with sel where sel publishes one
+    {
+      std::map<std::string, int> by_status, by_backend;
+      for (const auto& it : items) {
+        ++by_status[it.status];
+        ++by_backend[it.active_backend];
       }
-      md << "\n\\* *different method or discretization between `sel` and its domain reference; "
-         << "`sel2metal` solves the identical `.sel` program as `sel`.*\n\n</details>\n\n";
+      auto tally = [](const std::map<std::string, int>& m) {
+        std::string out;
+        for (const auto& [k, n] : m) {
+          out += (out.empty() ? "" : ", ") + std::to_string(n) + " `" + k + "`";
+        }
+        return out;
+      };
+      md << "## How they ran\n\n"
+         << "Each example's own page has a **How it ran** block with the full detail. This "
+         << "section is the same data in one place. All of it is generated by `make bench` "
+         << "and `make gallery`.\n\n"
+         << "- **Figures:** " << items.size() << " examples, solved and drawn on "
+         << this_machine_line() << ".\n"
+         << "- **What the solver said of the figure's solve:** " << tally(by_status)
+         << ". Only `stationary` is a claim about the answer, and it is a first-order one: "
+         << "see [what a status means](files/benchmark/README.md#what-a-status-means).\n"
+         << "- **Backends:** " << tally(by_backend) << ".\n"
+         << "- **Timed against sel:** " << bench.cases.size() << " cases, covering "
+         << bench_by_example.size() << " of the " << items.size()
+         << " examples. sel publishes no timing for the rest, so they have none here.\n\n";
+      if (bench.loaded) {
+        md << "### Against sel\n\n" << comparison_with_sel_md(bench, "files/");
+      }
+      md << "### Every example\n\n"
+         << "The time is for the figure's solve and drawing, on the machine above. The last "
+         << "column is sel's published warm time over sel2metal's, where there is one.\n\n"
+         << "| example | backend | solver | solver said | max gradient | time | against sel, warm |\n"
+         << "|---|---|---|---|---:|---:|---|\n";
+      for (const auto& [nm, ptr] : alpha_map) {
+        const auto& it = *ptr;
+        char g[32];
+        std::snprintf(g, sizeof(g), "%.1e", it.grad_inf);
+        std::string vs;
+        if (bench_by_example.count(nm)) {
+          for (const auto* bc : bench_by_example.at(nm)) {
+            char b[48];
+            std::snprintf(b, sizeof(b), "%.1fx", bc->sp_warm);
+            vs += (vs.empty() ? "" : "<br>") + std::string("`") + bc->name + "` " + b +
+                  (bc->agreed ? "" : ", **answers differ**") +
+                  (bc->own_inputs() ? ", own inputs" : "");
+          }
+        } else {
+          vs = "not timed by sel";
+        }
+        md << "| [" << nm << "](files/" << nm << "/README.md) | `" << it.active_backend
+           << "` | `" << (it.solver_chain.empty() ? "none" : it.solver_chain) << "` | `"
+           << it.status << "` | "
+           << ((it.status == "evaluated") ? std::string("") : std::string(g)) << " | "
+           << fmt_sec(it.solve_ms / 1000.0) << " | " << vs << " |\n";
+      }
+      md << "\n";
     }
 
     // Alphabetical At a glance 6-column thumbnail grid (matching sel/examples/README.md)
@@ -5575,8 +5947,10 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
           std::snprintf(sp_w, sizeof(sp_w), "%.2fx", bc->sp_warm);
           md << "  \n*benchmark `" << bc->name << "`: sel2metal **" << fmt_sec(bc->ours_cold)
              << "** cold / **" << fmt_sec(bc->ours_warm) << "** warm vs sel "
-             << fmt_sec(bc->sel_cold) << " cold / " << fmt_sec(bc->sel_warm) << " warm (**" << sp_c
-             << "** cold, **" << sp_w << "** warm)*";
+             << fmt_sec(bc->sel_cold) << " cold / " << fmt_sec(bc->sel_warm) << " warm (" << sp_c
+             << " cold, " << sp_w << " warm; "
+             << (bc->agreed ? "answers agree" : "**answers differ**")
+             << (bc->own_inputs() ? "; own inputs, not sel's" : "") << ")*";
         }
       }
       md << "\n\n"
@@ -5608,8 +5982,8 @@ struct BenchCaseDef {
   std::string name;
   std::string kind;   // "fair" or "caveat"
   std::string metric; // "max" or "rel"
-  double tol;
-  bool uses_fixture_ref;
+  double tol;              // sel's own tolerance for the case (cases.py), held by a test
+  bool uses_fixture_ref;   // runs sel2metal's own inputs, not sel's: see verify_source
 };
 
 const std::vector<BenchCaseDef>& all_bench_cases() {
@@ -5620,27 +5994,27 @@ const std::vector<BenchCaseDef>& all_bench_cases() {
       {"chirp", "fair", "max", 1e-6, false},
       {"arbitrage", "fair", "max", 2e-7, false},
       {"blowup", "fair", "max", 1e-8, false},
-      {"frontier", "fair", "max", 1e-4, true},
+      {"frontier", "fair", "max", 1e-5, true},
       {"reforming", "fair", "max", 5e-5, false},
-      {"skyrmion", "fair", "max", 1e-5, false},
-      {"swarm", "fair", "max", 5e-5, false},
-      {"transport", "fair", "max", 1e-5, true},
+      {"skyrmion", "fair", "max", 1e-7, false},
+      {"swarm", "fair", "max", 2e-6, false},
+      {"transport", "fair", "max", 1e-7, true},
       {"turing", "fair", "max", 1e-11, true},
-      {"video", "fair", "max", 2e-3, true},
+      {"video", "fair", "max", 1e-3, true},
       {"denoise", "fair", "max", 5e-3, false},
-      {"ct", "fair", "max", 2e-3, true},
-      {"paths-lp", "fair", "max", 2e-3, true},
+      {"ct", "fair", "max", 1e-5, true},
+      {"paths-lp", "fair", "max", 1e-4, true},
       {"momentum", "fair", "max", 1e-12, false},
       // Different-method (caveat) cases (13)
       {"bell", "caveat", "max", 1e-3, false},
-      {"overdrive", "caveat", "max", 2e-3, false},
+      {"overdrive", "caveat", "max", 1e-3, false},
       {"schmitt", "caveat", "max", 0.05, false},
       {"soapfilm", "caveat", "max", 2e-3, false},
       {"paths-bellman", "caveat", "max", 1e-9, true},
       {"rectifier", "caveat", "max", 5e-3, false},
-      {"fano", "caveat", "max", 2e-4, false},
+      {"fano", "caveat", "max", 1e-5, false},
       {"aufbau", "caveat", "max", 2e-4, false},
-      {"maxwell", "caveat", "rel", 2.5e-2, false},
+      {"maxwell", "caveat", "rel", 2e-2, false},
       // sel's cities and sel's tolerance: the tour against sel's published tour
       {"tsp", "caveat", "rel", 1e-2, false},
       {"pendulum", "caveat", "max", 1e-3, false},
@@ -5979,6 +6353,9 @@ struct CellRunResult {
   std::string metric;
   bool agreed = false;
   std::string verify_source;
+  std::string convergence;   // what each solve said of itself
+  std::string statuses;      // the distinct statuses, e.g. "stationary" or "stationary, converged"
+  int warm_reps = 0;
 };
 
 CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& sel_repo,
@@ -6079,6 +6456,37 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
   }
 
   std::string active_backend;
+  std::string convergence;
+  std::string statuses;
+  // what the solver said of each target: its status, iterations, gradient
+  auto note = [&](const std::vector<sel2metal::TargetResult>& rs) {
+    active_backend = rs[0].active_backend;
+    std::ostringstream o;
+    int shown = 0;
+    for (const auto& r : rs) {
+      if (r.status == "evaluated") continue;
+      if (shown == 4) {
+        o << "; and " << (rs.size() - 4) << " more";
+        break;
+      }
+      char g[32];
+      std::snprintf(g, sizeof(g), "%.1e", r.grad_inf_norm);
+      o << (shown ? "; " : "") << r.name << ": " << r.status << ", " << r.iterations
+        << " iterations, max gradient " << g;
+      if (r.constraint_violation > 0) {
+        std::snprintf(g, sizeof(g), "%.1e", r.constraint_violation);
+        o << ", constraint violation " << g;
+      }
+      ++shown;
+    }
+    convergence = shown ? o.str() : "evaluated, nothing solved";
+    std::vector<std::string> seen;
+    for (const auto& r : rs) {
+      if (std::find(seen.begin(), seen.end(), r.status) == seen.end()) seen.push_back(r.status);
+    }
+    statuses.clear();
+    for (const auto& st : seen) statuses += (statuses.empty() ? "" : ", ") + st;
+  };
 
   auto run_once = [&]() -> std::vector<double> {
     LowerOptions lo;
@@ -6086,21 +6494,21 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       std::string src = read_text_file(files / "ring" / "ring.sel");
       lo.target_name = "ground";
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return res[0].spectrum;
     }
     if (case_name == "lqr") {
       std::string src = read_text_file(files / "lqr" / "lqr.sel");
       lo.target_name = "lqr";
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return res[0].params[0].values;
     }
     if (case_name == "chirp") {
       std::string src = read_text_file(files / "chirp" / "chirp.sel");
       lo.target_name = "two";
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       std::vector<double> ans;
       for (const auto& p : res[0].params) ans.push_back(p.values[0]);
       return ans;
@@ -6110,14 +6518,14 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
                                      arb_q_stmt);
       lo.target_name = "trade";
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return {res[0].objective};
     }
     if (case_name == "bell") {
       std::string src = read_text_file(files / "bell" / "bell.sel");
       lo.target_names = {"m1", "m2", "m3"};
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return {std::sqrt(2.0 * res[0].objective), std::sqrt(2.0 * res[1].objective),
               std::sqrt(2.0 * res[2].objective)};
     }
@@ -6125,7 +6533,7 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       std::string src = read_text_file(files / "blowup" / "blowup.sel");
       lo.target_name = "mode1";
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       for (const auto& p : res[0].params) {
         if (p.name == "lam") return {p.values[0]};
       }
@@ -6137,7 +6545,7 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       lo.post_solve_sel = "ans_od[i: 0..399] = u(i / 400)\n";
       lo.extra_eval_targets = {"ans_od"};
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return res[1].value;
     }
     if (case_name == "frontier") {
@@ -6148,7 +6556,7 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
         dmk["rt"] = TensorData{{}, {rt}};
         lo.target_name = "long";
         auto res = sel2metal::execute_sel_program(src, dmk, lo, ropts);
-        active_backend = res[0].active_backend;
+        note(res);
         const auto& w = res[0].params[0].values;
         out.insert(out.end(), w.begin(), w.end());
       }
@@ -6165,7 +6573,7 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
           s1 = edit_sel_def(s1, "P", "P = " + std::to_string(P));
           lo.target_name = "eq";
           auto res = sel2metal::execute_sel_program(s1, {}, lo, ropts);
-          active_backend = res[0].active_backend;
+          note(res);
           const auto& n = res[0].params[0].values;
           out.insert(out.end(), n.begin(), n.end());
         }
@@ -6176,7 +6584,7 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       std::string src = read_text_file(files / "solitons" / "solitons.sel");
       lo.target_name = "skyrmion";
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return {res[0].objective};
     }
     if (case_name == "swarm") {
@@ -6184,7 +6592,7 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
                         "\np_seed : [T1, N, 2]\ntraj via lbfgs(500) start p: p_seed\n";
       lo.target_name = "traj";
       auto res = sel2metal::execute_sel_program(src, base_dm, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return {res[0].objective};
     }
     if (case_name == "transport") {
@@ -6192,21 +6600,21 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       lo.target_name = "plan";
       lo.extra_eval_targets = {"ot"};
       auto res = sel2metal::execute_sel_program(src, base_dm, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return {res[1].value[0]};
     }
     if (case_name == "turing") {
       std::string src = read_text_file(files / "turing" / "turing.sel");
       lo.target_name = "picture";
       auto res = sel2metal::execute_sel_program(src, base_dm, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return res[0].value;
     }
     if (case_name == "video") {
       std::string src = read_text_file(files / "video" / "video.sel");
       lo.target_name = "flow";
       auto res = sel2metal::execute_sel_program(src, base_dm, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       const auto& u = res[0].params[0].values;
       const auto& v = res[0].params[1].values;
       std::vector<double> out(u.size() * 2);
@@ -6231,7 +6639,7 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
           "w_sc[i: 0..2000] = Vdd + (i / 2000) * schmitt(i / 2000)\n";
       lo.extra_eval_targets = {"w_pl", "w_sc"};
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       std::vector<double> out = res[2].value;
       out.insert(out.end(), res[3].value.begin(), res[3].value.end());
       return out;
@@ -6240,14 +6648,14 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       std::string src = read_text_file(files / "denoise" / "denoise.sel");
       lo.target_name = "tv";
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return res[0].params[0].values;
     }
     if (case_name == "ct") {
       std::string src = read_text_file(files / "ct" / "ct.sel");
       lo.target_names = {"ridge", "tvct"};
       auto res = sel2metal::execute_sel_program(src, base_dm, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       std::vector<double> out = res[0].params[0].values;
       out.insert(out.end(), res[1].params[0].values.begin(), res[1].params[0].values.end());
       return out;
@@ -6256,14 +6664,14 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       std::string src = read_text_file(files / "soapfilm" / "soapfilm.sel");
       lo.target_name = "area";
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return {res[0].objective};
     }
     if (case_name == "paths-lp") {
       std::string src = read_text_file(files / "paths" / "paths.sel");
       lo.target_name = "field";
       auto res = sel2metal::execute_sel_program(src, base_dm, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       auto u = res[0].params[0].values;
       int gi = static_cast<int>(base_dm.at("gi").values[0]);
       int gj = static_cast<int>(base_dm.at("gj").values[0]);
@@ -6276,7 +6684,7 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       std::string src = read_text_file(files / "paths" / "paths.sel");
       lo.target_name = "bell";
       auto res = sel2metal::execute_sel_program(src, base_dm, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return res[0].value;
     }
     if (case_name == "rectifier") {
@@ -6285,14 +6693,14 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       lo.post_solve_sel = "ans_rc[i: 0..800] = (3.0 * i / 800) * h(3.0 * i / 800)\n";
       lo.extra_eval_targets = {"ans_rc"};
       auto res = sel2metal::execute_sel_program(src, base_dm, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return res[1].value;
     }
     if (case_name == "fano") {
       std::string src = read_text_file(files / "tline" / "fano.sel");
       lo.target_name = "fano";
       auto res = sel2metal::execute_sel_program(src, base_dm, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       for (const auto& p : res[0].params) {
         if (p.name == "s") return {p.values[0]};
       }
@@ -6302,7 +6710,7 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       std::string src = read_text_file(files / "aufbau" / "aufbau.sel");
       lo.target_names = {"z2p", "z3p"};
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return {res[0].objective, res[1].objective};
     }
     if (case_name == "maxwell") {
@@ -6314,7 +6722,7 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
           "bz_g[i: 0..239, j: 0..239] = 0 - f3(0.5 - 0.5 / 600, (i + 0.5) / 240, (j + 0.5) / 240)\n";
       lo.extra_eval_targets = {"ex_g", "ey_g", "bz_g"};
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       std::vector<double> out = res[1].value;
       out.insert(out.end(), res[2].value.begin(), res[2].value.end());
       out.insert(out.end(), res[3].value.begin(), res[3].value.end());
@@ -6323,6 +6731,8 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
     if (case_name == "tsp") {
       const int n = 40;
       std::vector<double> y = tsp_case::anneal(tsp_cities, n, 100, ropts, &active_backend);
+      convergence = "25 warm-started solves at shrinking temperature; the last is the answer";
+      statuses = "annealed";
       auto [order, distinct] = tsp_case::read_tour(tsp_cities, y);
       tsp_case::require_tour(order, n, distinct);
       return {tsp_case::tour_length(tsp_cities, order)};
@@ -6333,28 +6743,28 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       lo.post_solve_sel = "ans_p[k: 0..24] = th(20.0 * (24 * k) / 599.0)\n";
       lo.extra_eval_targets = {"ans_p"};
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return res[1].value;
     }
     if (case_name == "double-well") {
       std::string src = read_text_file(files / "schrodinger" / "schrodinger.sel");
       lo.target_names = {"w0", "w1"};
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return {res[0].objective, res[1].objective};
     }
     if (case_name == "trefoil") {
       std::string src = read_text_file(files / "trefoil" / "trefoil.sel");
       lo.target_name = "field";
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return {res[0].objective};
     }
     if (case_name == "momentum") {
       std::string src = read_text_file(files / "optimizers" / "optimizers.sel");
       lo.target_name = "fit";
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
-      active_backend = res[0].active_backend;
+      note(res);
       return res[0].params[0].values;
     }
     throw std::runtime_error("unhandled benchmark case: " + case_name);
@@ -6378,7 +6788,7 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
   if (!def->uses_fixture_ref && pub_map.count(case_name) && !pub_map[case_name].sel_answer.empty()) {
     ref_vec = pub_map[case_name].sel_answer;
   } else {
-    v_src = "cpp_ref";
+    v_src = "own_inputs_cpp_ref";
     if (case_name == "frontier") {
       ref_vec = cpp_ref_frontier_long(base_dm, frontier_rts);
     } else if (case_name == "transport") {
@@ -6417,14 +6827,25 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
     return mx;
   };
 
+  // One comparison, against one thing: sel's published answer where this
+  // case runs sel's inputs, the C++ reference where it runs its own. (Until
+  // 2026-12-22 this took the smaller of the distances to sel's answer and to
+  // sel's reference's answer.)
   double diff = compute_err(ans, ref_vec);
-  if (v_src == "sel_published" && pub_map.count(case_name) &&
-      !pub_map[case_name].ref_answer.empty()) {
-    diff = std::min(diff, compute_err(ans, pub_map[case_name].ref_answer));
+
+  // sel's tolerance, not ours: a case may not pass against a wider number
+  if (pub_map.count(case_name) && pub_map[case_name].published_tol() > 0 &&
+      std::abs(pub_map[case_name].published_tol() - def->tol) > 1e-12 * def->tol) {
+    throw std::runtime_error("benchmark case '" + case_name + "' is held to " +
+                             std::to_string(def->tol) + " here and sel holds it to: " +
+                             pub_map[case_name].published_agree);
   }
 
   CellRunResult out;
   out.name = case_name;
+  out.convergence = convergence;
+  out.statuses = statuses;
+  out.warm_reps = warm_reps;
   out.active_backend = active_backend;
   out.cold_s = cold_s;
   out.warm_s = warm_s;
@@ -6507,6 +6928,11 @@ CellRunResult spawn_bench_cell(const std::string& self_exe, const std::string& c
         r.metric = cols[7];
         r.agreed = (cols[8] == "1");
         r.verify_source = cols[9];
+        if (cols.size() >= 12) {
+          r.warm_reps = std::stoi(cols[10]);
+          r.convergence = cols[11];
+          if (cols.size() >= 13) r.statuses = cols[12];
+        }
         return r;
       }
     }
@@ -6558,7 +6984,14 @@ void write_benchmark_reports(
     js << "{\n"
        << "  \"sel_repo\": \"" << json_escape(sel_repo.string()) << "\",\n"
        << "  \"sel2metal_backend\": \"" << json_escape(backend_used) << "\",\n"
-       << "  \"published_sel_hardware\": \"Apple M3 Ultra (32 cores, JAX 0.10.2)\",\n"
+       << "  \"sel2metal_machine\": \"" << json_escape(this_machine_line()) << "\",\n"
+       << "  \"sel2metal_commit\": \"" << git_short_sha(fs::current_path()) << "\",\n"
+       << "  \"sel_commit\": \"" << git_short_sha(sel_repo) << "\",\n"
+       << "  \"run_at\": \"" << utc_now() << "\",\n"
+       << "  \"published_sel_hardware\": \""
+       << json_escape(pub_map.empty() ? std::string("not recorded")
+                                      : pub_map.begin()->second.hardware_line())
+       << "\",\n"
        << "  \"cases_run\": " << cells.size() << ",\n"
        << "  \"cases_agreed\": " << agreed_cnt << ",\n"
        << "  \"geomean_speedup_vs_sel_cold\": " << std::fixed << std::setprecision(3)
@@ -6588,6 +7021,12 @@ void write_benchmark_reports(
          << "      \"tol\": " << std::scientific << std::setprecision(1) << c.tol << ",\n"
          << "      \"metric\": \"" << c.metric << "\",\n"
          << "      \"verify_source\": \"" << c.verify_source << "\",\n"
+         << "      \"backend\": \"" << json_escape(c.active_backend) << "\",\n"
+         << "      \"convergence\": \"" << json_escape(c.convergence) << "\",\n"
+         << "      \"statuses\": \"" << json_escape(c.statuses) << "\",\n"
+         << "      \"warm_reps\": " << c.warm_reps << ",\n"
+         << "      \"sel_published_first_s\": " << std::fixed << std::setprecision(6) << p.sel_first << ",\n"
+         << "      \"sel_published_import_s\": " << std::setprecision(6) << p.sel_import << ",\n"
          << "      \"agreed\": " << (c.agreed ? "true" : "false") << "\n"
          << "    }" << (i + 1 < cells.size() ? "," : "") << "\n";
     }
@@ -6599,66 +7038,19 @@ void write_benchmark_reports(
   {
     std::string gh_bench = std::string(kSelBlobBase) + "/files/benchmark/README.md";
     std::ostringstream md;
-    md << "# Benchmark: `sel2metal` vs published `sel` and domain references\n\n"
+    RecordedBenchSuite rec = load_recorded_benchmark_json(out_dir / "benchmark.json");
+    md << "# Benchmark: sel2metal against sel's published timings\n\n"
        << "[&larr; the gallery](../../README.md) &middot; "
-       << "[the published `sel` benchmark](" << gh_bench << ")\n\n"
-       << "Compares `sel2metal` against [`sel`'s published Apple M3 Ultra timings](" << gh_bench
-       << ") (`$SEL_REPO/examples/files/benchmark/results.json`) **without running the `sel` "
-       << "reference implementation**.\n\n"
-       << "* **`sel2metal` active backend**: `" << backend_used << "`\n";
+       << "[sel's own benchmark page](" << gh_bench << ")\n\n"
+       << "The " << rec.cases.size() << " cases of sel's benchmark, run by sel2metal with "
+       << "`make bench`, beside the times and answers sel publishes for them. This page is "
+       << "generated from [`examples/benchmark.json`](../../benchmark.json); nothing on it is "
+       << "typed by hand.\n\n";
     if (!gpu_live) {
-      md << "  * *Note*: Metal GPU access was restricted in the sandbox that ran this build, "
-         << "so `sel2metal` ran its IEEE-754 `Accelerate.framework` float64 backend. "
-         << "Run `make bench && make gallery` in macOS Terminal to record live "
-         << "`metal-df64 (Apple M3 Ultra)` GPU timings, or `./build/make_gallery bench --backend cpu` "
-         << "to compare CPU/AMX vs GPU directly.\n";
+      md << "> Metal was not available to the process that ran this, so every case ran on the "
+         << "CPU (`Accelerate`, float64).\n\n";
     }
-    md << "* **Published `sel` baseline**: Apple M3 Ultra (32 cores, JAX 0.10.2 on CPU float64)\n"
-       << "* **Cold protocol**: fresh child process via `posix_spawn` — pays full `.sel` file read, "
-       << "parse, lower, analytical VJP/JVP autodiff, shader compilation, and first solve.\n"
-       << "* **Warm protocol**: best of 3 in-process re-runs reusing cached compute pipelines.\n"
-       << "* **Numerical agreement**: **" << agreed_cnt << " / " << cells.size()
-       << "** benchmark cases verified within tolerance (`sel_published` = direct elementwise "
-       << "check against `results.json`; `cpp_ref` = exact C++ reference solver on local `.npz` "
-       << "fixture).\n\n"
-       << "## Summary speedups (`sel` published time / `sel2metal` time; `> 1.0x` = `sel2metal` faster)\n\n"
-       << "| slice | cases | cold speedup vs `sel` | warm speedup vs `sel` |\n"
-       << "|---|---:|---:|---:|\n"
-       << "| **like-for-like (`fair`)** | 16 | **" << std::fixed << std::setprecision(2)
-       << geomean_ratio("fair", true, true) << "x** | **" << geomean_ratio("fair", false, true)
-       << "x** |\n"
-       << "| **different-method (`caveat`)** | 13 | **" << geomean_ratio("caveat", true, true)
-       << "x** | **" << geomean_ratio("caveat", false, true) << "x** |\n"
-       << "| **all 29 benchmark cases (geomean)** | " << cells.size() << " | **"
-       << geomean_ratio("", true, true) << "x** | **" << geomean_ratio("", false, true)
-       << "x** |\n\n";
-
-    auto emit_table = [&](const std::string& title, const std::string& kind_filter) {
-      md << "## " << title << "\n\n"
-         << "| case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | warm speedup | `ref` warm | agreement |\n"
-         << "|---|---|---:|---:|---:|---:|---:|---:|---:|---|\n";
-      for (const auto& c : cells) {
-        if (!pub_map.count(c.name)) continue;
-        const auto& p = pub_map.at(c.name);
-        if (p.kind != kind_filter) continue;
-        std::string ex_nm = bench_case_to_example(c.name);
-        double sp_cold = (c.cold_s > 0.0) ? (p.sel_cold / c.cold_s) : 0.0;
-        double sp_warm = (c.warm_s > 0.0) ? (p.sel_warm / c.warm_s) : 0.0;
-        char sp_c[32], sp_w[32], err_buf[64];
-        std::snprintf(sp_c, sizeof(sp_c), "%.2fx", sp_cold);
-        std::snprintf(sp_w, sizeof(sp_w), "%.2fx", sp_warm);
-        std::snprintf(err_buf, sizeof(err_buf), "%s %.1e <= %.0e (%s)",
-                      c.agreed ? "PASS" : "DIFF", c.diff, c.tol, c.verify_source.c_str());
-        md << "| [`" << c.name << "`](../" << ex_nm << "/README.md) | " << p.what << " | **"
-           << fmt_sec(c.cold_s) << "** | " << fmt_sec(p.sel_cold) << " | **" << sp_c << "** | **"
-           << fmt_sec(c.warm_s) << "** | " << fmt_sec(p.sel_warm) << " | **" << sp_w << "** | "
-           << fmt_sec(p.ref_warm) << " | `" << err_buf << "` |\n";
-      }
-      md << "\n";
-    };
-
-    emit_table("1. Like-for-like solves (`fair`)", "fair");
-    emit_table("2. Different-method comparisons (`caveat`)", "caveat");
+    md << comparison_with_sel_md(rec, "../") << kStatusMeaningMd;
     write_text_file(out_dir / "files" / "benchmark" / "README.md", md.str());
   }
 }
@@ -6725,7 +7117,8 @@ int main(int argc, char** argv) {
         std::cout << "CELL_RESULT\t" << r.name << "\t" << r.active_backend << "\t"
                   << std::setprecision(9) << r.cold_s << "\t" << r.warm_s << "\t" << r.diff << "\t"
                   << r.tol << "\t" << r.metric << "\t" << (r.agreed ? "1" : "0") << "\t"
-                  << r.verify_source << "\n";
+                  << r.verify_source << "\t" << r.warm_reps << "\t" << r.convergence << "\t" << r.statuses
+                  << "\n";
         return 0;
       }
 

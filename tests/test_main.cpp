@@ -938,6 +938,104 @@ void test_tsp_case_is_sels_instance_and_tour() {
 // tools/certfuzz.hpp, after sel's tests/certfuzz.py: where sel2metal says
 // `stationary`, no feasible point next to the answer may be lower. The oracle
 // evaluates the objective itself and shares no code with the solvers.
+// The published pages are generated, and each must say how its example ran:
+// on what, what the solver said of it, and how it compares with sel. This
+// reads what is committed under examples/. It does not solve anything.
+void test_published_pages_say_how_they_ran() {
+  auto count = [](const std::string& hay, const std::string& needle) {
+    int n = 0;
+    for (size_t at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + 1)) ++n;
+    return n;
+  };
+  auto field = [](const std::string& obj, const std::string& key) {   // "key": value
+    size_t at = obj.find("\"" + key + "\": ");
+    if (at == std::string::npos) return std::string();
+    at += key.size() + 4;
+    size_t end = obj.find('\n', at);
+    std::string v = obj.substr(at, end - at);
+    while (!v.empty() && (v.back() == ',' || v.back() == ' ')) v.pop_back();
+    if (v.size() >= 2 && v.front() == '"') v = v.substr(1, v.size() - 2);
+    return v;
+  };
+
+  const std::string bench = read_file_str("examples/benchmark.json");
+  CHECK(!bench.empty());
+  const std::string head = bench.substr(0, bench.find("\"cases\""));
+  for (const char* key : {"sel2metal_machine", "sel2metal_commit", "sel_commit", "run_at",
+                          "published_sel_hardware", "sel2metal_backend"}) {
+    std::string v = field(head, key);
+    if (v.empty() || v == "unknown" || v == "not recorded") {
+      std::cerr << "    benchmark.json does not record " << key << "\n";
+    }
+    CHECK(!v.empty() && v != "unknown" && v != "not recorded");
+  }
+
+  // each case: held to sel's tolerance, and says where it ran and what the solver said
+  const std::string sel_json = read_file_str(fs::path(discover_sel_repo()) / "examples" /
+                                             "files" / "benchmark" / "results.json");
+  CHECK(!sel_json.empty());
+  std::vector<std::string> differ;   // the examples whose answers do not agree
+  int cases = 0;
+  const std::string open = "    {\n      \"name\": \"";
+  for (size_t at = bench.find(open); at != std::string::npos; at = bench.find(open, at + 1)) {
+    const std::string obj = bench.substr(at, bench.find("\n    }", at) - at);
+    const std::string name = field(obj, "name");
+    ++cases;
+    size_t in_sel = sel_json.find("\"name\": \"" + name + "\"");
+    CHECK(in_sel != std::string::npos);
+    if (in_sel == std::string::npos) continue;
+    size_t agree = sel_json.find("(tol ", sel_json.rfind("\"agree\": \"", in_sel));
+    double sel_tol = std::atof(sel_json.c_str() + agree + 5);
+    double our_tol = std::atof(field(obj, "tol").c_str());
+    if (std::abs(sel_tol - our_tol) > 1e-9 * sel_tol) {
+      std::cerr << "    " << name << " is held to " << our_tol << " and sel holds it to "
+                << sel_tol << "\n";
+    }
+    CHECK(std::abs(sel_tol - our_tol) <= 1e-9 * sel_tol);
+    CHECK(!field(obj, "backend").empty());
+    CHECK(!field(obj, "convergence").empty());
+    CHECK(!field(obj, "statuses").empty());
+    const std::string src = field(obj, "verify_source");
+    CHECK(src == "sel_published" || src == "own_inputs_cpp_ref");
+    // agreed is what diff and tol say, not something typed
+    const bool agreed = field(obj, "agreed") == "true";
+    CHECK(agreed == (std::atof(field(obj, "diff").c_str()) <= our_tol));
+    if (!agreed) differ.push_back(name);
+  }
+  CHECK(cases == count(sel_json, "\"hardware_note\""));   // every case sel publishes, none dropped
+
+  // each example's page carries one generated block
+  const std::string index = read_file_str("examples/README.md");
+  int pages = 0;
+  for (const auto& dir : fs::directory_iterator("examples/files")) {
+    const std::string nm = dir.path().filename().string();
+    if (!dir.is_directory() || nm == "benchmark") continue;
+    const std::string page = read_file_str(dir.path() / "README.md");
+    ++pages;
+    bool ok = count(page, "<!-- kpi:begin") == 1 && count(page, "<!-- kpi:end -->") == 1 &&
+              page.find("| backend | `") != std::string::npos &&
+              page.find("| machine | ") != std::string::npos &&
+              page.find("| what the solver said | `") != std::string::npos &&
+              (page.find("**Against sel: `") != std::string::npos ||
+               page.find("sel publishes no timing for this example") != std::string::npos);
+    if (!ok) std::cerr << "    examples/files/" << nm << "/README.md: no complete How it ran block\n";
+    CHECK(ok);
+    CHECK(index.find("| [" + nm + "](files/" + nm + "/README.md) | `") != std::string::npos);
+  }
+  CHECK(pages == 70);
+
+  // an answer that differs is said to differ, on the summary pages and on its own page
+  const std::string bench_page = read_file_str("examples/files/benchmark/README.md");
+  CHECK(bench_page.find("## What a status means") != std::string::npos);
+  for (const auto& name : differ) {
+    CHECK(bench_page.find("Answers that differ: ") != std::string::npos &&
+          bench_page.find("`" + name + "`", bench_page.find("Answers that differ: ")) !=
+              std::string::npos);
+    CHECK(index.find("**answers differ**") != std::string::npos);
+  }
+  if (differ.empty()) CHECK(index.find("**answers differ**") == std::string::npos);
+}
+
 void test_certification_fuzz() {
   // the oracle first, on a problem whose answers are known: the double well
   // x^4 - 2 x^2 in [-2, 2] has minima at +-1 and a maximum at 0
@@ -1037,6 +1135,8 @@ int main() {
              test_tsp_case_is_sels_instance_and_tour);
     run_test("Certification fuzz: `stationary` means no lower feasible point nearby (8 open)",
              test_certification_fuzz);
+    run_test("Published pages: every example says where it ran, what the solver said, and how it compares",
+             test_published_pages_say_how_they_ran);
     run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",
              test_explicit_named_refusals);
     run_test("T4: planted-bug falsifiability (VJP sign, softmax temp, scan lag, MSL const bias)",
