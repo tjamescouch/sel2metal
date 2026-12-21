@@ -10,7 +10,7 @@
 
 Check: the verification theorem says the three must agree, and they do.
 
-*argmin hjb: objective 0.136892 via lbfgs(250), converged, ||grad||_inf 0.65  (45.9 ms) · backend `cpu-accelerate-f64`*
+*argmin hjb: objective 6.78477e-06 via adam(lr=0.008, steps=2500) >> lbfgs(200) >> newton(30), converged, ||grad||_inf 0.012  (1.07 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{h,p,q}\ \int_0^1\int_{-0.7}^{0.7}\Big(R_{\mathrm{HJB}}^2 + R_{\mathrm{FOC}}^2 + R_{\mathrm{env}}^2\Big)\,dx\,dt \;+\; 10\int_{-0.7}^{0.7}\big(h(1,x) - e^{-\rho}\big)^2\,dx

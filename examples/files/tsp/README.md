@@ -10,7 +10,7 @@
 
 Check: 0.4% from 2-opt's best of 20 on 40 cities; against brute force on ten 8-city instances it finds 4 exact optima and misses by up to 20% — the relaxation is not exact, and the captions say so.
 
-*argmin net: objective -1.3594 via lbfgs(2500), stationary, ||grad||_inf 3.7e-12  (40.2 ms) · backend `cpu-accelerate-f64`*
+*argmin net: objective -1.3594 via lbfgs(2500), stationary, ||grad||_inf 3.7e-12  (39.2 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

@@ -10,7 +10,7 @@
 
 Check: an explicit welded triangulation agrees on the area, P lands on the published 2.345103, and the Euler characteristics give the published genera 3 and 9.
 
-*argmin schwarz: objective 3.5216 via lbfgs(200), stationary, ||grad||_inf 6.9e-13  (1.83 s) · backend `cpu-accelerate-f64`*
+*argmin schwarz: objective 3.5216 via lbfgs(200), stationary, ||grad||_inf 6.9e-13  (1.78 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{a\in\mathbb{R}^5}\ \mathrm{area}\{\,F_P(a) = 0\,\}\qquad\text{(marching-tetrahedra area of the level set)}

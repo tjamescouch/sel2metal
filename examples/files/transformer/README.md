@@ -10,7 +10,7 @@
 
 Check: beats the bigram bound without beating the oracle (the mask does not leak).
 
-*argmin fit: objective 0.465696 via adam(lr=0.015, steps=220), converged, ||grad||_inf 0.015  (0.19 s) · backend `cpu-accelerate-f64`*
+*argmin fit: objective 0.465657 via adam(lr=0.013, steps=420), converged, ||grad||_inf 0.015  (0.33 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{\Theta}\ \mathbb{E}_{(x,y)\sim D_{\mathrm{tr}}}\ \mathrm{xent}\big(\mathrm{model}_\Theta(x),\,y\big)

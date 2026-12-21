@@ -10,7 +10,7 @@
 
 Check: drag 0.239558 matches scipy quadrature on Newton's exact parametric curve to 1e-4, the flat-nose radius lands on r0 = 0.2037, the profile hugs the exact curve within 2.4e-6, and the 45° shoulder slope emerges rather than being imposed.
 
-*argmin cone: objective 0.239558 via lbfgs(800) >> newton(30), stationary, ||grad||_inf 2.5e-16  (27.7 ms) · backend `cpu-accelerate-f64`*
+*argmin cone: objective 0.239558 via lbfgs(800) >> newton(30), stationary, ||grad||_inf 2.5e-16  (27.2 ms) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{y,\,r_0}\ r_0^2+\int_0^1\frac{2\,r(s)\,(1-r_0)}{1+\big(y'(s)/(1-r_0)\big)^2}\,ds,\qquad r(s)=r_0+(1-r_0)\,s\quad\text{(Newton's least-resistance nose)}

@@ -1145,7 +1145,7 @@ class Lowerer {
         if (th.plain_cached.has_value()) {
           return *th.plain_cached;
         }
-        if (!discovery && probe_depth == 0 && th.graph_cached.has_value() &&
+        if (!discovery && th.graph_cached.has_value() &&
             th.cached_graph == g && th.cached_epoch == current_graph_epoch && g &&
             g->nodes.size() >= th.cached_min_nodes) {
           return *th.graph_cached;
@@ -1169,14 +1169,15 @@ class Lowerer {
             std::holds_alternative<IteratedSelectionVal>(computed.v)) {
           th.plain_cached = computed;
         } else if (!discovery && probe_depth == 0 && g &&
-                   std::holds_alternative<BatchedTensor>(computed.v)) {
-          const auto& bt = std::get<BatchedTensor>(computed.v);
-          if (bt.batch_axes.empty()) {
-            th.cached_graph = g;
-            th.cached_epoch = current_graph_epoch;
-            th.cached_min_nodes = g->nodes.size();
-            th.graph_cached = computed;
-          }
+                   (std::holds_alternative<BatchedTensor>(computed.v) ||
+                    std::holds_alternative<DiscreteDistVal>(computed.v) ||
+                    std::holds_alternative<TupleVal>(computed.v) ||
+                    std::holds_alternative<NormalDistVal>(computed.v) ||
+                    std::holds_alternative<UniformDistVal>(computed.v))) {
+          th.cached_graph = g;
+          th.cached_epoch = current_graph_epoch;
+          th.cached_min_nodes = g->nodes.size();
+          th.graph_cached = computed;
         }
         return computed;
       }

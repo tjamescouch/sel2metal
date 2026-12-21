@@ -10,7 +10,7 @@
 
 Check: the scan matches a numpy loop to 4e-15, and the feed/kill rates are recovered to ten digits by differentiating through the rollout.
 
-*evaluated picture [64, 64]  (2.07 s, cpu-accelerate-f64) · backend `cpu-accelerate-f64`*
+*evaluated picture [128, 128]  (11.7 s, cpu-accelerate-f64) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

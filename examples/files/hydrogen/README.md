@@ -10,7 +10,7 @@
 
 Check: ionization 13.5983 eV (measured 13.5984), Lyman-α 121.568 nm (121.567), the 21 cm line 1420.5 MHz (1420.4) from the solved density at the proton — and 1418.8 without the electron's anomalous moment, so the line sees QED; polarizability 9/2 a₀³ to 2e-5.
 
-*argmin stark: objective -2.25 via newton(30), stationary, ||grad||_inf 7.1e-13  (16.8 ms) · backend `cpu-accelerate-f64`*
+*argmin stark: objective -2.25 via newton(30), stationary, ||grad||_inf 7.1e-13  (37.1 ms) · backend `cpu-accelerate-f64`*
 
 ```math
 E_{1s}=\min_u \int_0^{R_m}\Big(\tfrac12 u'(r)^2-\frac{u(r)^2}{r}\Big)dr\quad\text{s.t.}\quad\int_0^{R_m}u^2=1,\qquad u(r)=r\,R(r)

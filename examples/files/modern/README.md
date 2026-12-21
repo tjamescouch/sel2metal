@@ -10,7 +10,7 @@
 
 Check: a numpy forward pass agrees to 1e-15, and the rotary scores come out Toeplitz.
 
-*argmin fit: objective 0.494542 via adam(lr=0.015, steps=220), converged, ||grad||_inf 0.023  (12.5 s) · backend `cpu-accelerate-f64`*
+*argmin fit: objective 0.497622 via adam(lr=0.013, steps=420), converged, ||grad||_inf 0.035  (7.70 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{\Theta}\ \mathbb{E}_{(x,y)\sim D_{\mathrm{tr}}}\ \mathrm{xent}\big(\mathrm{model}_\Theta(x),\,y\big)

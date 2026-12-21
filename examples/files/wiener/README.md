@@ -10,7 +10,7 @@
 
 Check: the Kelly bet lands on Merton's closed form, and the learned delta matches Black–Scholes.
 
-*argmin hedge: objective 2.18008e-04 via lbfgs(120), converged, ||grad||_inf 6.3e-05  (0.46 s) · backend `cpu-accelerate-f64`*
+*argmin hedge: objective 2.44349e-04 via lbfgs(180), converged, ||grad||_inf 2.0e-04  (1.27 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{h,\,c}\ \mathbb E\Big[\big((S_T-K)^+-\,c-\textstyle\sum_t h(t,S_t)\,(S_{t+1}-S_t)\big)^2\Big],\qquad S_{t+1}=S_t\,(1+\sigma\sqrt{\Delta t}\,z_t)

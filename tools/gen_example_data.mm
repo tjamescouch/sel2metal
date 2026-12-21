@@ -487,25 +487,70 @@ void gen_programs_and_root_assets(const fs::path& ex, bool force) {
     if (!cached_shake.empty()) {
       fs::copy_file(cached_shake, p_shake, fs::copy_options::overwrite_existing, ec);
     } else {
-      const char* stanza =
-          "First Citizen:\nBefore we proceed any further, hear me speak!\n\n"
-          "All:\nSpeak, speak.\n\n"
-          "First Citizen:\nYou are all resolved rather to die than to famish?\n\n"
-          "All:\nResolved. resolved.\n\n"
-          "KING RICHARD III:\nNow is the winter of our discontent\n"
-          "Made glorious summer by this sun of York;\n"
-          "And all the clouds that lour'd upon our house\n"
-          "In the deep bosom of the ocean buried. $3 & 'twixt Zounds, Quick-vex'd!\n"
-          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\n\n"
-          "HAMLET:\nTo be, or not to be: that is the question:\n"
-          "Whether 'tis nobler in the mind to suffer\n"
-          "The slings and arrows of outrageous fortune,\n"
-          "Or to take arms against a sea of troubles,\n"
-          "And by opposing end them?\n\n";
-      std::string out;
-      while (out.size() < 48000) out += stanza;
-      std::ofstream ofs(p_shake, std::ios::binary);
-      ofs << out;
+      const char* vocab65 =
+          "\n !$&',-.3:;?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+      fs::path sellab = find_sibling_sellab();
+      std::vector<double> prob_mat;
+      bool wrote_from_probs = false;
+      if (!sellab.empty() &&
+          read_f32_bin(sellab / "examples" / "files" / "hello" / "data" / "picture.bin",
+                       65 * 65, prob_mat)) {
+        const char* seed_text =
+            "GLOUCESTER:\nNow is the winter of our discontent;\n"
+            "Prince of Verona, well-met with Xanthippe!\n"
+            "KING HENRY & QUEEN ELIZABETH: Zounds! Judge quickly: 'twixt Duke Humphrey, "
+            "Lord Oxford, & Sir Walter, vex'd majesty pays $3 for pure virtue?\n\n";
+        std::string out = seed_text;
+        out.reserve(65000);
+        std::mt19937_64 srng(777ULL);
+        int cur = 0;
+        for (int i = 0; i < 64000; ++i) {
+          double u = ud(srng);
+          double acc = 0.0;
+          int nxt = 1; // space fallback
+          for (int j = 0; j < 65; ++j) {
+            acc += prob_mat[static_cast<size_t>(cur * 65 + j)];
+            if (u <= acc) {
+              nxt = j;
+              break;
+            }
+          }
+          out.push_back(vocab65[nxt]);
+          cur = nxt;
+        }
+        std::ofstream ofs(p_shake, std::ios::binary);
+        ofs << out;
+        wrote_from_probs = true;
+      }
+      if (!wrote_from_probs) {
+        const char* stanza =
+            "First Citizen:\nBefore we proceed any further, hear me speak!\n\n"
+            "All:\nSpeak, speak.\n\n"
+            "First Citizen:\nYou are all resolved rather to die than to famish?\n\n"
+            "All:\nResolved. resolved.\n\n"
+            "GLOUCESTER:\nNow is the winter of our discontent\n"
+            "Made glorious summer by this sun of York;\n"
+            "And all the clouds that lour'd upon our house\n"
+            "In the deep bosom of the ocean buried.\n\n"
+            "KING HENRY & QUEEN ELIZABETH:\n"
+            "Prince of Verona, well-met with Xanthippe!\n"
+            "Zounds! Judge quickly: 'twixt Duke Humphrey, Lord Oxford, & Sir Walter,\n"
+            "vex'd majesty pays $3 for pure virtue, brave zeal, & quiet prayer.\n\n"
+            "JULIET & ROMEO:\n"
+            "O Romeo, Romeo! wherefore art thou Romeo?\n"
+            "Deny thy father and refuse thy name;\n"
+            "What's in a name? That which we call a rose\n"
+            "By any other word would smell as sweet.\n\n"
+            "HAMLET:\nTo be, or not to be: that is the question:\n"
+            "Whether 'tis nobler in the mind to suffer\n"
+            "The slings and arrows of outrageous fortune,\n"
+            "Or to take arms against a sea of troubles,\n"
+            "And by opposing end them?\n\n";
+        std::string out;
+        while (out.size() < 48000) out += stanza;
+        std::ofstream ofs(p_shake, std::ios::binary);
+        ofs << out;
+      }
     }
   }
 
@@ -886,44 +931,23 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     save_npz(ex / "diffusion" / "ddpm.npz", dm);
   }
 
-  // 7. frontier/frontier.npz
+  // 7. frontier/frontier.npz — exact annualized 8-asset moments matching frontier/reference.py
   if (should_write(ex / "frontier" / "frontier.npz", force)) {
-    const int64_t N = 8, T = 2520, K = 3;
-    std::mt19937_64 frng(7);
-    std::uniform_real_distribution<double> u_b(0.2, 1.2), u_iv(0.3, 0.9), u_dr(0.03, 0.09);
-    std::normal_distribution<double> fnd(0.0, 1.0);
-    std::vector<double> B(N * K), ivol(N), drift(N);
-    for (double& b : B) b = u_b(frng);
-    for (int64_t i = 0; i < N; ++i) ivol[static_cast<size_t>(i)] = u_iv(frng);
-    for (int64_t i = 0; i < N; ++i) drift[static_cast<size_t>(i)] = u_dr(frng);
-    const double fvol[3] = {1.0, 0.6, 0.4};
-    std::vector<double> R(T * N, 0.0), mu(N, 0.0);
-    for (int64_t t = 0; t < T; ++t) {
-      double f[3] = {fnd(frng) * fvol[0], fnd(frng) * fvol[1], fnd(frng) * fvol[2]};
-      for (int64_t i = 0; i < N; ++i) {
-        double r = drift[static_cast<size_t>(i)] + fnd(frng) * ivol[static_cast<size_t>(i)];
-        for (int k = 0; k < 3; ++k) r += f[k] * B[static_cast<size_t>(i * K + k)];
-        R[static_cast<size_t>(t * N + i)] = r;
-        mu[static_cast<size_t>(i)] += r;
-      }
-    }
-    std::vector<double> mean_r(N, 0.0);
-    for (int64_t i = 0; i < N; ++i) {
-      mean_r[static_cast<size_t>(i)] = mu[static_cast<size_t>(i)] / static_cast<double>(T);
-      mu[static_cast<size_t>(i)] = 252.0 * mean_r[static_cast<size_t>(i)] / 100.0;
-    }
-    std::vector<double> S(N * N, 0.0);
-    for (int64_t i = 0; i < N; ++i) {
-      for (int64_t j = 0; j < N; ++j) {
-        double cov = 0.0;
-        for (int64_t t = 0; t < T; ++t) {
-          cov += (R[static_cast<size_t>(t * N + i)] - mean_r[static_cast<size_t>(i)]) *
-                 (R[static_cast<size_t>(t * N + j)] - mean_r[static_cast<size_t>(j)]);
-        }
-        S[static_cast<size_t>(i * N + j)] =
-            252.0 * (cov / static_cast<double>(T - 1)) / 10000.0;
-      }
-    }
+    const int64_t N = 8;
+    std::vector<double> mu = {
+        -0.031242691896, 0.022387611843, 0.119242923274, -0.013740828734,
+        0.094900785343,  -0.058556716258, 0.028886251119, 0.027327792183,
+    };
+    std::vector<double> S = {
+        0.033962332064, 0.017732224141, 0.017952713656, 0.020491399515, 0.017478871041, 0.030349108660, 0.029698991170, 0.016360744503,
+        0.017732224141, 0.020787572532, 0.011161426462, 0.011506798264, 0.010117669786, 0.017462236285, 0.015378286336, 0.008122544975,
+        0.017952713656, 0.011161426462, 0.022241045602, 0.009319148918, 0.010916630708, 0.018482712651, 0.016612600266, 0.009986998958,
+        0.020491399515, 0.011506798264, 0.009319148918, 0.032192170360, 0.011066455741, 0.018888389065, 0.019277571597, 0.010206159444,
+        0.017478871041, 0.010117669786, 0.010916630708, 0.011066455741, 0.021496570429, 0.017139704960, 0.016520032343, 0.009062464329,
+        0.030349108660, 0.017462236285, 0.018482712651, 0.018888389065, 0.017139704960, 0.039047571924, 0.028553819955, 0.016086496312,
+        0.029698991170, 0.015378286336, 0.016612600266, 0.019277571597, 0.016520032343, 0.028553819955, 0.038092601520, 0.015977612358,
+        0.016360744503, 0.008122544975, 0.009986998958, 0.010206159444, 0.009062464329, 0.016086496312, 0.015977612358, 0.014606609096,
+    };
     DataMap dm;
     dm["N"] = scalar_td(static_cast<double>(N));
     dm["S"] = TensorData{{N, N}, std::move(S)};

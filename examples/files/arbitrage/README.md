@@ -10,7 +10,7 @@
 
 Check: the two selections meet, scipy's linear program agrees, and every round trip is multiplied out in exact fractions.
 
-*max trade: objective 0.00399736 via AL[lbfgs(2500)], stationary, ||grad||_inf 3.9e-16  (1.2 ms) · backend `cpu-accelerate-f64`*
+*max trade: objective 0.00399736 via AL[lbfgs(2500)], stationary, ||grad||_inf 3.9e-16  (1.1 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

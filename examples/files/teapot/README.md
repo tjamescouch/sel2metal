@@ -10,7 +10,7 @@
 
 Check: 1,500 rays against a brute-force tracer in numpy, and normals against finite differences.
 
-*evaluated red [10800]  (15.0 s, cpu-accelerate-f64) · backend `cpu-accelerate-f64`*
+*evaluated all7 [7, 19200]  (7.68 s, cpu-accelerate-f64) · backend `cpu-accelerate-f64`*
 
 ```math
 \mathrm{smin}_k(a,b)=\min(a,b)-\frac{\max(k-|a-b|,0)^2}{4k},\qquad t_{j}=t_{j-1}+0.9\,d(o+t_{j-1}r)

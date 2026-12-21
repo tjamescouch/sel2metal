@@ -10,7 +10,7 @@
 
 Check: the eigenvalues equal Airy zeros / 2^⅓ to ten digits; the CODATA conversion puts the ground state at 13.7 µm and 1.41 peV.
 
-*argmin n3: objective 6.30526 via AL[newton(30)], stationary, ||grad||_inf 6.0e-15, violation 2.2e-16  (32.6 ms) · backend `cpu-accelerate-f64`*
+*argmin n3: objective 6.30526 via AL[newton(30)], stationary, ||grad||_inf 6.0e-15, violation 2.2e-16  (32.1 ms) · backend `cpu-accelerate-f64`*
 
 ```math
 E_n=\min_u \int_0^{Z_m}\Big(\tfrac12u'(z)^2+z\,u(z)^2\Big)dz\quad\text{s.t.}\quad\int u^2=1\ \big(\perp\text{ the states below}\big),\qquad E_n=\frac{-a_n}{2^{1/3}}

@@ -10,7 +10,7 @@
 
 Check: 32/32 samples drawn from pure noise classify as the class they were conditioned on, in both spaces.
 
-*argmin fit: objective 0.0227506 via adam(lr=0.005, steps=350), converged, ||grad||_inf 0.0032  (0.48 s) · backend `cpu-accelerate-f64`*
+*argmin fit: objective 0.111976 via adam(lr=0.003, steps=1800), converged, ||grad||_inf 0.0078  (2.48 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{\theta}\ \mathbb E_{(x_t,\,t),\,\varepsilon}\ \tfrac{1}{D}\big\|\varepsilon_\theta(x_t,t)-\varepsilon\big\|^2

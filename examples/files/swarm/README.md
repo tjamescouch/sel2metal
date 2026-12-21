@@ -10,7 +10,7 @@
 
 Check: the closest pair rides exactly on dmin, and scipy's SLSQP agrees to nine digits on a small instance.
 
-*argmin traj: objective 0.260333 via AL[lbfgs(500)], stationary, ||grad||_inf 1.0e-08, violation 7.6e-10  (1.03 s) · backend `cpu-accelerate-f64`*
+*argmin traj: objective 0.131107 via AL[lbfgs(420)], stationary, ||grad||_inf 3.4e-07, violation 5.8e-08  (23.2 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

@@ -10,7 +10,7 @@
 
 Check: matches a log-domain Sinkhorn fixed point entrywise.
 
-*argmax plan: objective 0.157408 via lbfgs(2500), stationary, ||grad||_inf 1.2e-10  (0.46 s) · backend `cpu-accelerate-f64`*
+*argmax plan: objective 0.157408 via lbfgs(2500), stationary, ||grad||_inf 1.2e-10  (0.45 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

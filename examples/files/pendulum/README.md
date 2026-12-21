@@ -10,7 +10,7 @@
 
 Check: RK45 dots on every curve.
 
-*argmin swing: objective 1.47931e-07 via AL[newton(30)], stationary, ||grad||_inf 6.7e-13, violation 1.4e-14  (22.8 ms) · backend `cpu-accelerate-f64`*
+*argmin swing: objective 1.47931e-07 via AL[newton(30)], stationary, ||grad||_inf 6.7e-13, violation 1.4e-14  (22.9 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

@@ -10,7 +10,7 @@
 
 Check: the light cone is found, not imposed, and an independent FDTD solve is 1e-3 away.
 
-*argmin em: objective 2.24897e-04 via newton(30), converged, ||grad||_inf 6.8e-05  (3.96 s) · backend `cpu-accelerate-f64`*
+*argmin em: objective 2.24897e-04 via newton(30), converged, ||grad||_inf 6.8e-05  (3.90 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 

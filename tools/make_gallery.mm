@@ -277,6 +277,7 @@ struct LineSeries {
   bool markers = false;
   bool closed = false;
   bool fill_under = false;
+  double fill_alpha = 0.22;
 };
 
 struct PointOverlay {
@@ -312,6 +313,7 @@ struct Tri3D {
   RGBA color = kPalette[0];
   bool shaded = true;
   bool wire = false;
+  double depth_bias = 0.0;
 };
 
 struct Poly3D {
@@ -319,6 +321,7 @@ struct Poly3D {
   RGBA color = {1.0, 1.0, 1.0, 0.92};
   double width = 1.5;
   bool closed = false;
+  double depth_bias = -0.012;
 };
 
 struct Pt3D {
@@ -565,7 +568,7 @@ class FigureCanvas {
       if (n == 0) continue;
       if (s.fill_under && n >= 2 && !log_y) {
         RGBA fc = s.color;
-        fc.a = 0.22;
+        fc.a = s.fill_alpha;
         set_fill(fc);
         double base_y = map_y(std::clamp(0.0, ymin, ymax));
         CGContextMoveToPoint(ctx, map_x(s.x[0]), base_y);
@@ -928,9 +931,10 @@ class FigureCanvas {
         CGContextMoveToPoint(ctx, plot.origin.x, gy);
         CGContextAddLineToPoint(ctx, plot.origin.x - 4, gy);
         CGContextStrokePath(ctx);
+        double y_tick_f = origin_lower ? f : (1.0 - f);
         draw_text(fmt_num(dom_xmin + f * (dom_xmax - dom_xmin), 2), gx, plot.origin.y - 17, 10.5,
                   {0.84, 0.86, 0.90, 1.0}, false, false, 1);
-        draw_text(fmt_num(dom_ymin + f * (dom_ymax - dom_ymin), 2), plot.origin.x - 7, gy - 4,
+        draw_text(fmt_num(dom_ymin + y_tick_f * (dom_ymax - dom_ymin), 2), plot.origin.x - 7, gy - 4,
                   10.5, {0.84, 0.86, 0.90, 1.0}, false, false, 2);
       }
       if (!x_label.empty()) {
@@ -1065,9 +1069,12 @@ class FigureCanvas {
       for (int c = 0; c < cols; ++c) {
         size_t si = static_cast<size_t>(sr * cols + c);
         size_t di = static_cast<size_t>((r * cols + c) * 4);
-        img_buf[di + 0] = static_cast<uint8_t>(std::llround(std::clamp(r_ch[si], 0.0, 1.0) * 255.0));
-        img_buf[di + 1] = static_cast<uint8_t>(std::llround(std::clamp(g_ch[si], 0.0, 1.0) * 255.0));
-        img_buf[di + 2] = static_cast<uint8_t>(std::llround(std::clamp(b_ch[si], 0.0, 1.0) * 255.0));
+        auto to_u8 = [](double v) -> uint8_t {
+          return std::isfinite(v) ? static_cast<uint8_t>(std::llround(std::clamp(v, 0.0, 1.0) * 255.0)) : 0;
+        };
+        img_buf[di + 0] = to_u8(r_ch[si]);
+        img_buf[di + 1] = to_u8(g_ch[si]);
+        img_buf[di + 2] = to_u8(b_ch[si]);
         img_buf[di + 3] = 255;
       }
     }
@@ -1666,7 +1673,7 @@ class FigureCanvas {
         c.g = std::clamp(c.g * shade, 0.0, 1.0);
         c.b = std::clamp(c.b * shade, 0.0, 1.0);
       }
-      prims.push_back(Prim{0, (d0 + d1 + d2) / 3.0, sx0, sy0, sx1, sy1, sx2, sy2, c, 0.0, t.wire});
+      prims.push_back(Prim{0, (d0 + d1 + d2) / 3.0 + t.depth_bias, sx0, sy0, sx1, sy1, sx2, sy2, c, 0.0, t.wire});
     }
     for (const auto& pl : polys) {
       if (pl.pts.size() < 2) continue;
@@ -1680,8 +1687,7 @@ class FigureCanvas {
         proj(b, u1, v1, d1);
         auto [sx0, sy0] = to_scr(u0, v0);
         auto [sx1, sy1] = to_scr(u1, v1);
-        // Slight depth bias so surface curves sit cleanly above triangles
-        prims.push_back(Prim{1, 0.5 * (d0 + d1) - 0.012, sx0, sy0, sx1, sy1, 0, 0, pl.color, pl.width, false});
+        prims.push_back(Prim{1, 0.5 * (d0 + d1) + pl.depth_bias, sx0, sy0, sx1, sy1, 0, 0, pl.color, pl.width, false});
       }
     }
     for (const auto& pt : pts3) {
@@ -1916,35 +1922,36 @@ std::vector<Tri3D> build_isosurface_tris(const std::vector<double>& vol, int nx,
   return out;
 }
 
-std::vector<Tri3D> build_revolved_tris(const std::vector<double>& xs, const std::vector<double>& rs,
+std::vector<Tri3D> build_revolved_tris(const std::vector<double>& zs, const std::vector<double>& rs,
                                        int ntheta, Colormap cmap, RGBA tip_color,
                                        bool add_tip_cap = true) {
   std::vector<Tri3D> out;
-  size_t n = std::min(xs.size(), rs.size());
+  size_t n = std::min(zs.size(), rs.size());
   if (n < 2 || ntheta < 6) return out;
-  double xmin = xs.front(), xmax = xs.back();
+  double zmin = *std::min_element(zs.begin(), zs.end());
+  double zmax = *std::max_element(zs.begin(), zs.end());
   for (size_t i = 0; i + 1 < n; ++i) {
-    RGBA c = sample_cmap(cmap, (0.5 * (xs[i] + xs[i + 1]) - xmin) / std::max(1e-9, xmax - xmin));
-    c.a = 0.94;
+    RGBA c = sample_cmap(cmap, (0.5 * (zs[i] + zs[i + 1]) - zmin) / std::max(1e-9, zmax - zmin));
+    c.a = 0.96;
     for (int j = 0; j < ntheta; ++j) {
       double th0 = 2.0 * kPi * static_cast<double>(j) / ntheta;
       double th1 = 2.0 * kPi * static_cast<double>(j + 1) / ntheta;
-      Vec3 p00{xs[i],     rs[i] * std::cos(th0),     rs[i] * std::sin(th0)};
-      Vec3 p10{xs[i + 1], rs[i + 1] * std::cos(th0), rs[i + 1] * std::sin(th0)};
-      Vec3 p11{xs[i + 1], rs[i + 1] * std::cos(th1), rs[i + 1] * std::sin(th1)};
-      Vec3 p01{xs[i],     rs[i] * std::cos(th1),     rs[i] * std::sin(th1)};
-      out.push_back(Tri3D{p00, p10, p11, c, true, false});
-      out.push_back(Tri3D{p00, p11, p01, c, true, false});
+      Vec3 p00{rs[i] * std::cos(th0),     rs[i] * std::sin(th0),     zs[i]};
+      Vec3 p10{rs[i + 1] * std::cos(th0), rs[i + 1] * std::sin(th0), zs[i + 1]};
+      Vec3 p11{rs[i + 1] * std::cos(th1), rs[i + 1] * std::sin(th1), zs[i + 1]};
+      Vec3 p01{rs[i] * std::cos(th1),     rs[i] * std::sin(th1),     zs[i]};
+      out.push_back(Tri3D{p00, p10, p11, c, true, false, 0.0});
+      out.push_back(Tri3D{p00, p11, p01, c, true, false, 0.0});
     }
   }
   if (add_tip_cap && rs[0] > 1e-4) {
-    Vec3 ctr{xs[0], 0.0, 0.0};
+    Vec3 ctr{0.0, 0.0, zs[0]};
     for (int j = 0; j < ntheta; ++j) {
       double th0 = 2.0 * kPi * static_cast<double>(j) / ntheta;
       double th1 = 2.0 * kPi * static_cast<double>(j + 1) / ntheta;
-      Vec3 p0{xs[0], rs[0] * std::cos(th0), rs[0] * std::sin(th0)};
-      Vec3 p1{xs[0], rs[0] * std::cos(th1), rs[0] * std::sin(th1)};
-      out.push_back(Tri3D{ctr, p0, p1, tip_color, true, false});
+      Vec3 p0{rs[0] * std::cos(th0), rs[0] * std::sin(th0), zs[0]};
+      Vec3 p1{rs[0] * std::cos(th1), rs[0] * std::sin(th1), zs[0]};
+      out.push_back(Tri3D{ctr, p0, p1, tip_color, true, false, 0.0});
     }
   }
   return out;
@@ -2179,7 +2186,8 @@ std::string format_witness_caption(const TargetResult& r, double ms) {
 
 // 3D Monte Carlo point cloud sampler for `orbitals` (matching sel & sellab's `:cloud s1, p2, d3`)
 ColoredPointCloud sample_orbital_cloud_3d(const std::vector<double>& grid, int N, int num_pts,
-                                          uint64_t seed, double sign_flip = 1.0) {
+                                          uint64_t seed, double sign_flip = 1.0,
+                                          double el = 0.30) {
   const double dom_lo = -3.8, dom_hi = 3.8;
   const double h = (dom_hi - dom_lo) / static_cast<double>(N - 1);
   std::vector<double> weights(grid.size(), 0.0);
@@ -2191,9 +2199,7 @@ ColoredPointCloud sample_orbital_cloud_3d(const std::vector<double>& grid, int N
   std::discrete_distribution<size_t> pick(weights.begin(), weights.end());
   std::uniform_real_distribution<double> jit(-0.55 * h, 0.55 * h);
 
-  // Camera elevation/azimuth matching sel's orbitals.png (vertical 2p_z dumbbell + 4-lobe 3d clover)
   const double az = 0.65;
-  const double el = 0.30;
   const double caz = std::cos(az), saz = std::sin(az);
   const double cel = std::cos(el), sel = std::sin(el);
 
@@ -2310,7 +2316,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
              "lbfgs(160) >> newton disc h: cheb(24) quad 120");
   } else if (nm == "elastica") {
     repl_all("elastica via newton disc th: cheb(20) quad 48",
-             "b0(s) = 0.4 * cos(pi * s)\nelastica via newton disc th: cheb(20) quad 48 start th: b0");
+             "b0(s) = 2.1 * sqrt(max(0.01, 1.0 - 9.8696044 / lam)) * cos(pi * s)\nelastica via newton disc th: cheb(20) quad 48 start th: b0");
   } else if (nm == "heavyfilm") {
     src = edit_sel_def(src, "k", "k = 1.9");
   } else if (nm == "stories") {
@@ -2346,7 +2352,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   } else if (nm == "modern" || nm == "transformer") {
     repl_all("adam(0.01, 500)", "adam(0.013, 420)");
   } else if (nm == "merton") {
-    repl_all("adam(0.003, 20000)", "lbfgs(300)");
+    repl_all("hjb via adam(0.003, 20000) disc h: cheb(6, 6) disc pc: cheb(4, 4) disc qc: cheb(6, 6) quad 20",
+             "h0(t, x) = exp(-rho)\nhjb via adam(0.008, 2500) >> lbfgs(200) >> newton disc h: cheb(6, 6) disc pc: cheb(4, 4) disc qc: cheb(6, 6) quad 20 start h: h0");
   } else if (nm == "wiener") {
     repl_all("adam(0.05, 1500) >> lbfgs >> adam(0.001, 200)", "lbfgs(180)");
     repl_all("samples 2048", "samples 1024");
@@ -2370,14 +2377,13 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   lopts.target_name = spec.target;
 
   if (nm == "teapot") {
-    lopts.target_name.clear();
-    lopts.post_solve_sel =
-        "nrm_r = hit * (0.5 + 0.5 * nx) + (1 - hit) * 0.06\n"
+    src +=
+        "\nnrm_r = hit * (0.5 + 0.5 * nx) + (1 - hit) * 0.06\n"
         "nrm_g = hit * (0.5 + 0.5 * ny) + (1 - hit) * 0.06\n"
         "nrm_b = hit * (0.5 + 0.5 * nz) + (1 - hit) * 0.06\n"
-        "occ_m = hit * shadow * ao + (1 - hit) * 0.08\n";
-    lopts.target_names = {"red", "green", "blue"};
-    lopts.extra_eval_targets = {"nrm_r", "nrm_g", "nrm_b", "occ_m"};
+        "occ_m = hit * shadow * ao + (1 - hit) * 0.08\n"
+        "all7 = [red, green, blue, nrm_r, nrm_g, nrm_b, occ_m]\n";
+    lopts.target_name = "all7";
   } else if (nm == "turing") {
     dm["T"] = TensorData{{}, {3500.0}};
     lopts.target_name.clear();
@@ -2645,8 +2651,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     lopts.extra_eval_targets = {"t", "y", "fit2"};
   } else if (nm == "bilevel") {
     lopts.post_solve_sel =
-        "lge[i: 0..36] = -3.0 + 5.0 * i / 36\n"
-        "vcurve[i: 0..36] = ||yva - Xva R(10^(-3.0 + 5.0 * i / 36))||^2\n";
+        "lge[i: 0..48] = -3.0 + 6.5 * i / 48\n"
+        "vcurve[i: 0..48] = ||yva - Xva R(10^(-3.0 + 6.5 * i / 48))||^2\n";
     lopts.extra_eval_targets = {"lge", "vcurve"};
   } else if (nm == "routes") {
     lopts.target_name.clear();
@@ -2738,8 +2744,9 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     lopts.extra_eval_targets = {"bdens", "bph", "bjx", "bjy"};
   } else if (nm == "codec") {
     lopts.post_solve_sel =
-        "was[r: 0..575, c: 0..511] = X[62 * floor((575 - r) / 32) + 2 * floor(c / 32), 32 * mod(575 - r, 32) + mod(c, 32)]\n";
-    lopts.extra_eval_targets = {"was", "picture"};
+        "was[r: 0..575, c: 0..511] = X[62 * floor((575 - r) / 32) + 2 * floor(c / 32), 32 * mod(575 - r, 32) + mod(c, 32)] + means[62 * floor((575 - r) / 32) + 2 * floor(c / 32)]\n"
+        "rec_full[r: 0..575, c: 0..511] = picture[r, c] + means[62 * floor((575 - r) / 32) + 2 * floor(c / 32)]\n";
+    lopts.extra_eval_targets = {"was", "rec_full"};
   } else if (nm == "grpo") {
     lopts.post_solve_sel =
         "pol[c: 0..31, a: 0..15] = exp(logp(th[40], c, a))\n";
@@ -2766,7 +2773,15 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   }
 
   RunOptions eff_ropts = ropts;
-  if (nm == "turing") {
+  if (nm == "turing" ||
+      (ropts.backend == EvalBackend::Auto &&
+       (nm == "teapot" || nm == "aufbau" || nm == "solitons" || nm == "nls3d" ||
+        nm == "xray" || nm == "paths" || nm == "vortex" || nm == "schrodinger" ||
+        nm == "tunneling" || nm == "hydrogen" || nm == "qbounce" || nm == "bell" ||
+        nm == "blowup" || nm == "pendulum" || nm == "color" || nm == "raytrace" ||
+        nm == "elastica" || nm == "merton"))) {
+    // Keep small 1D spectral, 7-param raytrace & 200-step SDF kernels on Accelerate float64 so
+    // Metal's per-process AGX variant cache stays well under footprint limits across 70 examples.
     eff_ropts.backend = EvalBackend::CpuRef;
     eff_ropts.require_gpu = false;
   }
@@ -2853,24 +2868,27 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   if (nm == "teapot") {
     int rows = static_cast<int>(dm.at("rows").values[0]);
     int cols = static_cast<int>(dm.at("cols").values[0]);
+    size_t npix = static_cast<size_t>(rows * cols);
+    const auto& a7 = by_name.at("all7")->value;
+    auto ch = [&](size_t c) {
+      return std::vector<double>(a7.begin() + static_cast<ptrdiff_t>(c * npix),
+                                 a7.begin() + static_cast<ptrdiff_t>((c + 1) * npix));
+    };
     double lw = body.size.width * 0.63;
     CGRect lbox = CGRectMake(body.origin.x, body.origin.y, lw, body.size.height);
     double rw = body.size.width - lw - 16.0;
     double rh = (body.size.height - 16.0) * 0.5;
     CGRect rt_box = CGRectMake(body.origin.x + lw + 16.0, body.origin.y + rh + 16.0, rw, rh);
     CGRect rb_box = CGRectMake(body.origin.x + lw + 16.0, body.origin.y, rw, rh);
-    fig.draw_rgb_panel(lbox, by_name.at("red")->value, by_name.at("green")->value,
-                       by_name.at("blue")->value, rows, cols,
+    fig.draw_rgb_panel(lbox, ch(0), ch(1), ch(2), rows, cols,
                        "sphere-traced CSG Utah teapot");
-    fig.draw_rgb_panel(rt_box, by_name.at("nrm_r")->value, by_name.at("nrm_g")->value,
-                       by_name.at("nrm_b")->value, rows, cols, "normals from '[x, y, z] scene");
-    fig.draw_heatmap_panel(rb_box, by_name.at("occ_m")->value, rows, cols, Colormap::Gray,
-                           "soft shadow x ambient occlusion", true, false, false, true);
+    fig.draw_rgb_panel(rt_box, ch(3), ch(4), ch(5), rows, cols, "normals from '[x, y, z] scene");
+    fig.draw_heatmap_panel(rb_box, ch(6), rows, cols, Colormap::Gray,
+                           "soft shadow x ambient occlusion", false, false, false, true);
   } else if (nm == "orbitals") {
     auto panels = split_cols(body, 3, 12.0);
     const char* gnames[3] = {"g_s", "g_p", "g_d"};
     const char* tnames[3] = {"s1", "p2", "d3"};
-    // Canonicalize eigenfunction sign so s1 is positive (blue), p2 has +z blue / -z red, d3 has (+x,+y) blue
     const size_t ref_idx[3] = {
         static_cast<size_t>((14 * 29 + 14) * 29 + 14),
         static_cast<size_t>((14 * 29 + 14) * 29 + 21),
@@ -2878,7 +2896,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     for (int k = 0; k < 3; ++k) {
       const auto& gv = by_name.at(gnames[k])->value;
       double sgn = (ref_idx[k] < gv.size() && gv[ref_idx[k]] < 0.0) ? -1.0 : 1.0;
-      ColoredPointCloud cld = sample_orbital_cloud_3d(gv, 29, 12000, 1001ULL + k, sgn);
+      ColoredPointCloud cld =
+          sample_orbital_cloud_3d(gv, 29, 12000, 1001ULL + k, sgn, (k == 2) ? 0.72 : 0.30);
       CGRect cbox = CGRectMake(panels[k].origin.x, panels[k].origin.y + 24, panels[k].size.width,
                                panels[k].size.height - 24);
       fig.draw_xy_panel(cbox, {}, {}, "", true, true, &cld);
@@ -3122,23 +3141,26 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   } else if (nm == "trefoil") {
     auto tris = build_floor_heatmap_tris(by_name.at("sl2")->value, 51, 51, 0.0, 1.0, 0.0, 1.0,
                                          0.18, Colormap::Magma, 0.92);
+    for (auto& t : tris) t.depth_bias = 4.0;
     const auto& cx = by_name.at("cx")->value;
     const auto& cy = by_name.at("cy")->value;
     const auto& cz = by_name.at("cz")->value;
-    Poly3D knot_halo, knot_core;
-    knot_halo.color = {0.06, 0.08, 0.14, 0.95};
-    knot_halo.width = 5.4;
-    knot_halo.closed = true;
-    knot_core.color = {0.72, 0.93, 1.0, 0.99};
-    knot_core.width = 3.0;
+    Poly3D knot_shadow;
+    knot_shadow.color = {0.55, 0.62, 0.72, 0.34};
+    knot_shadow.width = 2.0;
+    knot_shadow.closed = true;
+    knot_shadow.depth_bias = 3.5;
+    Poly3D knot_core;
+    knot_core.color = {0.76, 0.94, 1.0, 0.99};
+    knot_core.width = 3.4;
     knot_core.closed = true;
     for (size_t i = 0; i < cx.size(); ++i) {
-      knot_halo.pts.push_back({cx[i], cy[i], cz[i]});
+      knot_shadow.pts.push_back({cx[i], cy[i], 0.18});
       knot_core.pts.push_back({cx[i], cy[i], cz[i]});
     }
     double vmin = *std::min_element(by_name.at("sl2")->value.begin(), by_name.at("sl2")->value.end());
     double vmax = *std::max_element(by_name.at("sl2")->value.begin(), by_name.at("sl2")->value.end());
-    fig.draw_3d_panel(body, tris, {knot_halo, knot_core}, {}, 40.0, -60.0,
+    fig.draw_3d_panel(body, tris, {knot_shadow, knot_core}, {}, 40.0, -60.0,
                       "charged trefoil knot & electrostatic potential slice u(x, y, 0.5)",
                       false, std::make_tuple(Colormap::Magma, vmin, vmax),
                       std::array<double, 6>{0.0, 1.0, 0.0, 1.0, 0.18, 0.80});
@@ -3154,7 +3176,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     for (int i = 1; i < 45; ++i) wire.pts.push_back({1.0, i / 44.0, g2d[static_cast<size_t>(i * 45 + 44)]});
     for (int j = 43; j >= 0; --j) wire.pts.push_back({j / 44.0, 1.0, g2d[static_cast<size_t>(44 * 45 + j)]});
     for (int i = 43; i >= 1; --i) wire.pts.push_back({0.0, i / 44.0, g2d[static_cast<size_t>(i * 45)]});
-    fig.draw_3d_panel(body, tris, {wire}, {}, 28.0, -58.0,
+    fig.draw_3d_panel(body, tris, {wire}, {}, 30.0, -135.0,
                       "Plateau minimal soap film spanning a bent wire frame", false,
                       std::make_tuple(Colormap::Viridis, zmin, zmax));
   } else if (nm == "heavyfilm") {
@@ -3208,7 +3230,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
          LineSeries{hr, by_name.at("hr2")->value, "2s", kPalette[5], 2.4}},
         "radial densities", "r (Bohr radii)", "r^2 R(r)^2");
     CGRect p2 = fig.draw_heatmap_panel(
-        panels[1], by_name.at("tilt")->value, 81, 81, Colormap::CoolWarm,
+        panels[1], by_name.at("tilt")->value, 81, 81, Colormap::Berlin,
         "the 1s cloud pulled aside by a field", true, true, true, true, {}, {}, -6.0, 6.0, -6.0,
         6.0, false, std::nullopt, "x", "z");
     fig.draw_contour_overlay(p2, by_name.at("tilt")->value, 81, 81, 8, true,
@@ -3359,33 +3381,12 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   } else if (nm == "frontier") {
     const auto& mu = dm.at("mu").values;
     const auto& S = dm.at("S").values;
+    double rf_val = dm.at("rf").values[0];
     int N = static_cast<int>(mu.size());
-    double mu_min = *std::min_element(mu.begin(), mu.end());
-    double mu_max = *std::max_element(mu.begin(), mu.end());
-    std::vector<double> vols_lo, rets_lo, vols_un, rets_un;
-    std::vector<std::vector<double>> w_by_asset(static_cast<size_t>(N));
-    for (int k = 0; k < 14; ++k) {
-      double rt = 0.02 + 0.22 * k / 13.0;
-      DataMap dmk = dm;
-      dmk["rt"] = TensorData{{}, {rt}};
-      LowerOptions lo = lopts;
-      lo.target_name = "port";
-      auto rp = sel2metal::execute_sel_program(src, dmk, lo, ropts);
-      vols_un.push_back(100.0 * std::sqrt(std::max(0.0, rp[0].objective)));
-      rets_un.push_back(100.0 * rt);
-      if (rt >= mu_min + 0.005 && rt <= mu_max - 0.005) {
-        lo.target_name = "long";
-        auto rl = sel2metal::execute_sel_program(src, dmk, lo, ropts);
-        vols_lo.push_back(100.0 * std::sqrt(std::max(0.0, rl[0].objective)));
-        rets_lo.push_back(100.0 * rt);
-        for (int i = 0; i < N; ++i) {
-          w_by_asset[static_cast<size_t>(i)].push_back(rl[0].params[0].values[static_cast<size_t>(i)]);
-        }
-      }
-    }
+
     LowerOptions lo_sh = lopts;
     lo_sh.target_name = "sharpe";
-    auto r_sh = sel2metal::execute_sel_program(src, dm, lo_sh, ropts);
+    auto r_sh = sel2metal::execute_sel_program(src, dm, lo_sh, eff_ropts);
     const auto& ws = r_sh[0].params[0].values;
     double sh_ret = 0.0, sh_var = 0.0;
     for (int i = 0; i < N; ++i) {
@@ -3394,28 +3395,98 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         sh_var += ws[static_cast<size_t>(i)] * S[static_cast<size_t>(i * N + j)] * ws[static_cast<size_t>(j)];
       }
     }
-    PointOverlay assets_pt, sharpe_pt;
+    double sh_vol = std::sqrt(std::max(1e-12, sh_var));
+
+    std::vector<double> vols_un_curve, rets_un_curve;
+    double r_hi = std::max(0.11, sh_ret) + 0.025;
+    for (int k = 0; k < 25; ++k) {
+      double rt = -0.02 + (r_hi + 0.02) * k / 24.0;
+      DataMap dmk = dm;
+      dmk["rt"] = TensorData{{}, {rt}};
+      LowerOptions lo = lopts;
+      lo.target_name = "port";
+      auto rp = sel2metal::execute_sel_program(src, dmk, lo, eff_ropts);
+      vols_un_curve.push_back(100.0 * std::sqrt(std::max(0.0, rp[0].objective)));
+      rets_un_curve.push_back(100.0 * rt);
+    }
+
+    std::vector<double> vols_lo, rets_lo, vols_pts;
+    std::vector<std::vector<double>> w_by_asset(static_cast<size_t>(N));
+    for (int k = 0; k < 12; ++k) {
+      double rt = 0.11 * k / 11.0;
+      DataMap dmk = dm;
+      dmk["rt"] = TensorData{{}, {rt}};
+      LowerOptions lo = lopts;
+      lo.target_name = "port";
+      auto rp = sel2metal::execute_sel_program(src, dmk, lo, eff_ropts);
+      vols_pts.push_back(100.0 * std::sqrt(std::max(0.0, rp[0].objective)));
+      lo.target_name = "long";
+      auto rl = sel2metal::execute_sel_program(src, dmk, lo, eff_ropts);
+      vols_lo.push_back(100.0 * std::sqrt(std::max(0.0, rl[0].objective)));
+      rets_lo.push_back(100.0 * rt);
+      double wsum = 0.0;
+      for (int i = 0; i < N; ++i) {
+        double wi = std::max(0.0, rl[0].params[0].values[static_cast<size_t>(i)]);
+        w_by_asset[static_cast<size_t>(i)].push_back(wi);
+        wsum += wi;
+      }
+      if (wsum > 1e-12) {
+        for (int i = 0; i < N; ++i) w_by_asset[static_cast<size_t>(i)].back() /= wsum;
+      }
+    }
+
+    PointOverlay assets_pt, free_pts, sharpe_pt;
     assets_pt.color = {0.65, 0.68, 0.74, 0.92}; assets_pt.radius = 4.2; assets_pt.label = "assets";
+    std::vector<TextNote> anotes;
     for (int i = 0; i < N; ++i) {
-      assets_pt.x.push_back(100.0 * std::sqrt(std::max(0.0, S[static_cast<size_t>(i * N + i)])));
-      assets_pt.y.push_back(100.0 * mu[static_cast<size_t>(i)]);
+      double ax = 100.0 * std::sqrt(std::max(0.0, S[static_cast<size_t>(i * N + i)]));
+      double ay = 100.0 * mu[static_cast<size_t>(i)];
+      assets_pt.x.push_back(ax);
+      assets_pt.y.push_back(ay);
+      anotes.push_back(TextNote{ax + 0.35, ay + 0.25, "A" + std::to_string(i),
+                                {0.72, 0.75, 0.80, 0.95}, 0, 10.0});
     }
-    sharpe_pt = PointOverlay{{100.0 * std::sqrt(std::max(0.0, sh_var))}, {100.0 * sh_ret},
-                             kPalette[1], 6.2, "max Sharpe"};
+    free_pts = PointOverlay{vols_pts, rets_lo, kPalette[0], 3.4, ""};
+    sharpe_pt = PointOverlay{{100.0 * sh_vol}, {100.0 * sh_ret},
+                             kPalette[3], 6.4, "tangency (max Sharpe)"};
+    double sl = (sh_ret - rf_val) / sh_vol;
+    double vmax_cml = std::max(22.0, 100.0 * sh_vol * 1.15);
+    LineSeries cml{{0.0, vmax_cml}, {100.0 * rf_val, 100.0 * rf_val + sl * vmax_cml},
+                   "capital market line", {0.58, 0.62, 0.68, 0.85}, 1.4, true};
     auto panels = split_cols(body, 2, 24.0);
-    LineSeries s_un{vols_un, rets_un, "unconstrained", kPalette[0], 2.1, true, false, false};
-    LineSeries s_lo{vols_lo, rets_lo, "long-only", kPalette[2], 2.7, false, true, false};
-    fig.draw_line_panel(panels[0], {s_un, s_lo}, "every point is a constrained argmin",
+    LineSeries s_un{vols_un_curve, rets_un_curve, "efficient frontier", kPalette[0], 2.3};
+    LineSeries s_lo{vols_lo, rets_lo, "long-only", kPalette[1], 2.2, true, true};
+    fig.draw_line_panel(panels[0], {cml, s_un, s_lo}, "every point is a constrained argmin",
                         "volatility (% / yr)", "expected return (% / yr)", false,
-                        {assets_pt, sharpe_pt});
-    std::vector<LineSeries> w_ser;
+                        {assets_pt, free_pts, sharpe_pt}, std::nullopt, false, false,
+                        std::make_pair(0.0, vmax_cml), anotes);
+
+    // Painter-stacked area transition map from top cumulative sum down to asset 0
+    std::vector<LineSeries> stack_ser;
+    std::vector<double> cum(rets_lo.size(), 0.0);
+    std::vector<std::vector<double>> cum_layers(static_cast<size_t>(N));
     for (int i = 0; i < N; ++i) {
-      w_ser.push_back(LineSeries{rets_lo, w_by_asset[static_cast<size_t>(i)],
-                                 "A" + std::to_string(i), kPalette[i % 7], 2.1});
+      for (size_t m = 0; m < rets_lo.size(); ++m) cum[m] += w_by_asset[static_cast<size_t>(i)][m];
+      cum_layers[static_cast<size_t>(i)] = cum;
     }
-    fig.draw_line_panel(panels[1], w_ser, "the mandate's transition map",
-                        "target return (% / yr)", "long-only weight", false, {},
-                        std::make_pair(-0.02, 1.02));
+    for (int i = N - 1; i >= 0; --i) {
+      RGBA band_col = sample_cmap(Colormap::Cividis, 0.12 + 0.82 * static_cast<double>(i) / std::max(1, N - 1));
+      if (i == 2) band_col = kPalette[0];
+      else if (i == 4) band_col = kPalette[2];
+      else if (i == 7) band_col = {0.22, 0.48, 0.68, 1.0};
+      LineSeries ls{rets_lo, cum_layers[static_cast<size_t>(i)],
+                    (w_by_asset[static_cast<size_t>(i)][0] > 0.02 ||
+                     w_by_asset[static_cast<size_t>(i)].back() > 0.02 ||
+                     w_by_asset[static_cast<size_t>(i)][5] > 0.02)
+                        ? ("A" + std::to_string(i))
+                        : "",
+                    band_col, 1.3, false, false, false, true, 0.92};
+      stack_ser.push_back(std::move(ls));
+    }
+    fig.draw_line_panel(panels[1], stack_ser, "the mandate's transition map",
+                        "target return (% / yr)", "long-only weights", false, {},
+                        std::make_pair(0.0, 1.0), false, false,
+                        std::make_pair(rets_lo.front(), rets_lo.back()));
   } else if (nm == "reforming") {
     auto panels = split_cols(body, 2, 24.0);
     const char* sp_names[5] = {"CH4", "H2O", "CO", "CO2", "H2"};
@@ -3517,8 +3588,11 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         ths = by_name.at("gth")->value;
       } else {
         std::string sl = edit_sel_def(src, "lam", "lam = " + std::to_string(lams[k]));
-        auto rl = sel2metal::execute_sel_program(sl, dm, lopts, ropts);
+        auto rl = sel2metal::execute_sel_program(sl, dm, lopts, eff_ropts);
         ths = rl.back().value;
+      }
+      if (!ths.empty() && ths.front() < 0.0) {
+        for (double& v : ths) v = -v;
       }
       LineSeries rod;
       rod.label = llbls[k]; rod.color = kPalette[k]; rod.width = 2.5;
@@ -3537,9 +3611,11 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     for (int m = 0; m < 10; ++m) {
       double lv = 10.1 + 1.1 * m;
       std::string sl = edit_sel_def(src, "lam", "lam = " + std::to_string(lv));
-      auto rl = sel2metal::execute_sel_program(sl, dm, lopts, ropts);
+      auto rl = sel2metal::execute_sel_program(sl, dm, lopts, eff_ropts);
       blam.push_back(lv);
-      bang.push_back(std::abs(rl.back().value.front()) * 180.0 / kPi);
+      double max_th = 0.0;
+      for (double tv : rl.back().value) max_th = std::max(max_th, std::abs(tv));
+      bang.push_back(max_th * 180.0 / kPi);
     }
     fig.draw_line_panel(panels[1],
                         {LineSeries{blam, bang, "tip angle |theta(0)|", kPalette[0], 2.6, false, true}},
@@ -3998,14 +4074,14 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     const auto& gr = by_name.at("gr")->value;
     const auto& gy = by_name.at("gy")->value;
     double r0 = by_name.at("r0")->value[0];
-    std::vector<double> xs3, rs3;
+    std::vector<double> zs3, rs3;
     for (size_t i = 0; i < gy.size(); i += 4) {
-      xs3.push_back(1.5 - gy[i]);
+      zs3.push_back(gy[i]);
       rs3.push_back(gr[i]);
     }
-    if (xs3.back() < 1.499) { xs3.push_back(1.5 - gy.back()); rs3.push_back(gr.back()); }
-    auto tris = build_revolved_tris(xs3, rs3, 28, Colormap::Cividis, kPalette[3], true);
-    fig.draw_3d_panel(panels[0], tris, {}, {}, 18.0, -58.0,
+    if (zs3.back() > 1e-4) { zs3.push_back(gy.back()); rs3.push_back(gr.back()); }
+    auto tris = build_revolved_tris(zs3, rs3, 32, Colormap::Cividis, kPalette[3], true);
+    fig.draw_3d_panel(panels[0], tris, {}, {}, 22.0, 38.0,
                       "Newton's blunt nose cone in 3D", true);
     std::vector<double> gr_neg(gr.size());
     for (size_t i = 0; i < gr.size(); ++i) gr_neg[i] = -gr[i];
@@ -4506,11 +4582,12 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         "freq = exp(-log(10000) linspace(0, (DK - 2) / DK, DK / 2))\n"
         "theta[i, m] = pos[i] freq[m]\nrc[i, m] = cos(theta[i, m])\nrs[i, m] = sin(theta[i, m])\n"
         "rms(x) = x / sqrt(mean(x^2) + 1e-6)\n"
-        "win_att(x, g, r)[i: 0..11, j: 0..11] = softmax((-(M[i, j] - (qa[i] . ka[j] + qb[i] . kb[j]))) / sqrt(8.0))[j]"
-        "  where qa[i: 0..11] = rc[i] * (Wqa[g, r] rms(Em[x[i]])) - rs[i] * (Wqb[g, r] rms(Em[x[i]])),"
-        "        qb[i: 0..11] = rs[i] * (Wqa[g, r] rms(Em[x[i]])) + rc[i] * (Wqb[g, r] rms(Em[x[i]])),"
-        "        ka[j: 0..11] = rc[j] * (Wka[g] rms(Em[x[j]])) - rs[j] * (Wkb[g] rms(Em[x[j]])),"
-        "        kb[j: 0..11] = rs[j] * (Wka[g] rms(Em[x[j]])) + rc[j] * (Wkb[g] rms(Em[x[j]]))\n"
+        "win_att(x, g, r)[i: 0..11] = softmax(sc[i])"
+        "  where qa[ii: 0..11] = rc[ii] * (Wqa[g, r] rms(Em[x[ii]])) - rs[ii] * (Wqb[g, r] rms(Em[x[ii]])),"
+        "        qb[ii: 0..11] = rs[ii] * (Wqa[g, r] rms(Em[x[ii]])) + rc[ii] * (Wqb[g, r] rms(Em[x[ii]])),"
+        "        ka[jj: 0..11] = rc[jj] * (Wka[g] rms(Em[x[jj]])) - rs[jj] * (Wkb[g] rms(Em[x[jj]])),"
+        "        kb[jj: 0..11] = rs[jj] * (Wka[g] rms(Em[x[jj]])) + rc[jj] * (Wkb[g] rms(Em[x[jj]])),"
+        "        sc[ii: 0..11, jj: 0..11] = (-(M[ii, jj] - (qa[ii] . ka[jj] + qb[ii] . kb[jj]))) / sqrt(8.0)\n"
         "a00 = E[(x, y) ~ Dte] win_att(x, 0, 0)\n"
         "a01 = E[(x, y) ~ Dte] win_att(x, 0, 1)\n"
         "a10 = E[(x, y) ~ Dte] win_att(x, 1, 0)\n"
@@ -4614,11 +4691,11 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         false, std::make_pair(-kPi, kPi), "x", "y");
   } else if (nm == "codec") {
     auto panels = split_cols(body, 2, 22.0);
-    auto rng = std::make_pair(-0.40, 0.40);
+    auto rng = std::make_pair(0.0, 1.0);
     fig.draw_heatmap_panel(panels[0], by_name.at("was")->value, 576, 512, Colormap::Gray,
-                           "the image, each 32x32 patch less its mean", true, false, false, true,
+                           "original 576x512 portrait", true, false, false, true,
                            {}, {}, 0, 1, 0, 1, true, rng);
-    fig.draw_heatmap_panel(panels[1], by_name.at("picture")->value, 576, 512, Colormap::Gray,
+    fig.draw_heatmap_panel(panels[1], by_name.at("rec_full")->value, 576, 512, Colormap::Gray,
                            "rebuilt from 16 latent numbers a patch", true, false, true, true,
                            {}, {}, 0, 1, 0, 1, true, rng);
   } else if (nm == "transformer") {
@@ -4630,7 +4707,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         "C = text(\"markov2.txt\")\nL = 12\nD = windows(C, L)\nDte = test(D, 0.9)\n"
         "Em : [4, 16]\nP : [12, 16]\nWq : [8, 16]\nWk : [8, 16]\n"
         "pos = linspace(0, L - 1, L)\nM[i, j] = 1e9 ((pos[j] - pos[i]) > 0)\n"
-        "win_att(x)[i: 0..11, j: 0..11] = softmax((-(M[i, j] - (Wq (Em[x[i]] + P[i])) . (Wk (Em[x[j]] + P[j])))) / sqrt(8.0))[j]\n"
+        "win_att(x)[i: 0..11] = softmax(sc[i])"
+        "  where sc[ii: 0..11, jj: 0..11] = (-(M[ii, jj] - (Wq (Em[x[ii]] + P[ii])) . (Wk (Em[x[jj]] + P[jj])))) / sqrt(8.0)\n"
         "att = E[(x, y) ~ Dte] win_att(x)\n";
     LowerOptions loa = lopts; loa.target_name = "att";
     loa.post_solve_sel.clear(); loa.extra_eval_targets.clear();
@@ -4653,11 +4731,13 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         "Mc[i, b] = 1e9 ((bend[b] - pos[i]) >= 0)\nhas_c[i] = (pos[i] >= B)\n"
         "in_b[b, j] = ((pos[j] >= (bidx[b] * B)) * (pos[j] < ((bidx[b] + 1) * B)))\n"
         "rms(x) = x / sqrt(mean(x^2) + 1e-6)\n"
-        "send_w(x)[b: 0..5, i: 0..23] = has_c[i] * softmax((-(Mc[i, :] - qr[i] . kr)) / (sqrt(8.0) * exp(log_tc[0])))[b]"
+        "send_w(x)[b: 0..5, i: 0..23] = has_c[i] * sm[i, b]"
         "  where xn[j: 0..23] = rms(Em[x[j]] + P[j]),"
         "        xc[bb: 0..5] = (+[j: 0..23] in_b[bb, j] * xn[j]) / B,"
         "        qr[ii: 0..23] = Wqr xn[ii],"
-        "        kr[bb: 0..5, d: 0..7] = (Wkr rms(xc[bb]))[d]\n"
+        "        kr[bb: 0..5] = Wkr rms(xc[bb]),"
+        "        sc[ii: 0..23, bb: 0..5] = (-(Mc[ii, bb] - (qr[ii] . kr[bb]))) / (sqrt(8.0) * exp(log_tc[0])),"
+        "        sm[ii: 0..23] = softmax(sc[ii])\n"
         "sendT = E[(x, y) ~ Dte] send_w(x)\n";
     LowerOptions lor = lopts; lor.target_name = "sendT";
     lor.post_solve_sel.clear(); lor.extra_eval_targets.clear();

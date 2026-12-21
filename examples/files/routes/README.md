@@ -10,7 +10,7 @@
 
 Check: an independent descent gains less than 6e-3 on each survivor, and the unstable class's escape is pinned, not narrated.
 
-*argmin weave_nsn: objective 1.32445 via lbfgs(400) >> newton(30), stationary, ||grad||_inf 2.4e-15  (58.6 ms) · backend `cpu-accelerate-f64`*
+*argmin weave_nsn: objective 1.33568 via lbfgs(160) >> newton(30), stationary, ||grad||_inf 4.4e-16  (30.8 ms) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{h}\ \int_0^1\big(w_\ell + V(x, y(x))\big)\sqrt{1 + y'(x)^2}\,dx,\qquad y = (\text{seed}(x) + h(x))\,x(1-x)
