@@ -1578,8 +1578,12 @@ class FigureCanvas {
       sx_s = 1.0 / m; sy_s = 1.0 / m; sz_s = 1.0 / m;
     }
 
-    // Matplotlib-compatible azimuth/elevation camera (azim=-60 puts +x front-right, +y back-right, +z up)
-    double az = (azim_deg + 90.0) * kPi / 180.0;
+    // matplotlib's camera: it stands at azimuth `azim` around the z axis and
+    // `elev` above the floor, and looks at the middle of the box. So azim=-60
+    // puts +x front-right and +y back-right, with +z up. (Until 2026-12-22 the
+    // signs here put the camera under the floor, looking up: surfaces were
+    // seen from below and the floor was drawn in front of them.)
+    double az = azim_deg * kPi / 180.0;
     double el = elev_deg * kPi / 180.0;
     double caz = std::cos(az), saz = std::sin(az);
     double cel = std::cos(el), sel_e = std::sin(el);
@@ -1588,10 +1592,10 @@ class FigureCanvas {
       double nx = (v.x - cx) * sx_s;
       double ny = (v.y - cy) * sy_s;
       double nz = (v.z - cz) * sz_s;
-      ux = caz * nx - saz * ny;
-      double ry_c = saz * nx + caz * ny;
-      uy = -sel_e * ry_c + cel * nz;
-      depth = cel * ry_c + sel_e * nz; // larger = farther away
+      ux = -saz * nx + caz * ny;                 // to the camera's right
+      double away = -caz * nx - saz * ny;        // along the floor, away from the camera
+      uy = sel_e * away + cel * nz;              // up the screen
+      depth = cel * away - sel_e * nz;           // larger = farther away
     };
 
     // Determine projected 2D bounding box over the 8 corners of the 3D domain box
@@ -2983,7 +2987,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         const auto* tr = r_map.at(keys[c]);
         int n = static_cast<int>(tr->value_shape[0]);
         fig.draw_heatmap_panel(cells[static_cast<size_t>(r * 4 + c)], tr->value, n, n,
-                               Colormap::Magma, (r == 0) ? ttls[c] : "", true, false, false, true,
+                               Colormap::Magma, (r == 0) ? ttls[c] : " ", false, false, false, true,
                                {}, {}, 0, 1, 0, 1, true);
       }
     }
@@ -3203,7 +3207,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     }
     double vmin = *std::min_element(by_name.at("sl2")->value.begin(), by_name.at("sl2")->value.end());
     double vmax = *std::max_element(by_name.at("sl2")->value.begin(), by_name.at("sl2")->value.end());
-    fig.draw_3d_panel(body, tris, {knot_shadow, knot_core}, {}, 40.0, -60.0,
+    fig.draw_3d_panel(body, tris, {knot_shadow, knot_core}, {}, 48.0, -55.0,
                       "charged trefoil knot & electrostatic potential slice u(x, y, 0.5)",
                       false, std::make_tuple(Colormap::Magma, vmin, vmax),
                       std::array<double, 6>{0.0, 1.0, 0.0, 1.0, 0.18, 0.80});
@@ -3219,7 +3223,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     for (int i = 1; i < 45; ++i) wire.pts.push_back({1.0, i / 44.0, g2d[static_cast<size_t>(i * 45 + 44)]});
     for (int j = 43; j >= 0; --j) wire.pts.push_back({j / 44.0, 1.0, g2d[static_cast<size_t>(44 * 45 + j)]});
     for (int i = 43; i >= 1; --i) wire.pts.push_back({0.0, i / 44.0, g2d[static_cast<size_t>(i * 45)]});
-    fig.draw_3d_panel(body, tris, {wire}, {}, 30.0, -135.0,
+    fig.draw_3d_panel(body, tris, {wire}, {}, 28.0, -60.0,
                       "Plateau minimal soap film spanning a bent wire frame", false,
                       std::make_tuple(Colormap::Viridis, zmin, zmax));
   } else if (nm == "heavyfilm") {
@@ -3227,7 +3231,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     double zmin = 0, zmax = 0;
     auto tris = build_surface_tris(by_name.at("g2d")->value, 45, 45, 0.0, 1.0, 0.0, 1.0,
                                    Colormap::Viridis, &zmin, &zmax, true);
-    fig.draw_3d_panel(panels[0], tris, {}, {}, 24.0, -60.0, "sagging film at k = 1.9", false,
+    fig.draw_3d_panel(panels[0], tris, {}, {}, 14.0, -58.0, "sagging film at k = 1.9", false,
                       std::make_tuple(Colormap::Viridis, zmin, zmax));
     std::vector<double> ks, sags;
     for (int m = 0; m < 13; ++m) {
@@ -3763,7 +3767,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       rays3.push_back(std::move(r3));
       rays2.push_back(std::move(r2));
     }
-    fig.draw_3d_panel(panels[0], tris, rays3, {}, 46.0, -74.0,
+    fig.draw_3d_panel(panels[0], tris, rays3, {}, 52.0, -90.0,
                       "24 geodesics over the curved hill");
     fig.draw_heatmap_panel(panels[1], by_name.at("hmap")->value, 61, 61, Colormap::Inferno,
                            "gravitational-style lensing from above", true, false, false, false,
@@ -4710,7 +4714,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     const auto& dens = by_name.at("bdens")->value;
     auto tris = build_surface_tris(dens, 81, 81, -5.2, 5.2, -5.2, 5.2, Colormap::Inferno,
                                    nullptr, nullptr, false);
-    fig.draw_3d_panel(panels[0], tris, {}, {}, 38.0, -60.0,
+    fig.draw_3d_panel(panels[0], tris, {}, {}, 42.0, -55.0,
                       "condensate density |psi|^2 (vortex cores)");
     CGRect p2 = fig.draw_heatmap_panel(
         panels[1], dens, 81, 81, Colormap::Inferno, "superfluid current Im(psi* grad psi)", true,
@@ -5877,7 +5881,11 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
         std::snprintf(ag, sizeof(ag), "%s: %s %.1e, tolerance %.0e", bc->agreed ? "PASS" : "DIFF",
                       bc->metric == "rel" ? "relative difference" : "largest difference",
                       bc->diff, bc->tol);
-        pmd << "**Against sel: `" << bc->name << "`** (" << bc->what << ")\n\n"
+        pmd << "<details><summary>Against sel, case <code>" << bc->name << "</code>: sel's time "
+            << "over sel2metal's is " << b1 << " cold and " << b2 << " warm; "
+            << (bc->agreed ? "the answers agree" : "<b>the answers differ</b>")
+            << (own ? "; own inputs, not sel's" : "") << "</summary>\n\n"
+            << "**Against sel: `" << bc->name << "`** (" << bc->what << ")\n\n"
             << "| | sel2metal | sel, as published | sel's reference |\n|---|---|---|---|\n"
             << "| ran on | " << bench.machine << "; backend `" << bc->backend << "` | "
             << bench.sel_hardware << " | the same machine as sel; numpy and scipy on the CPU |\n"
@@ -5933,7 +5941,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
           pmd << "  - **The answers differ by more than sel's tolerance.** The times are shown "
                  "as measured; a speedup for an answer that does not agree is not a result.\n";
         }
-        pmd << "\n";
+        pmd << "\n</details>\n\n";
       }
     }
     pmd << "*sel2metal `" << bench.sel2metal_commit << "`, sel `" << bench.sel_commit
@@ -6015,9 +6023,12 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
          << bench_by_example.size() << " of the " << items.size()
          << " examples. sel publishes no timing for the rest, so they have none here.\n\n";
       if (bench.loaded) {
-        md << "### Against sel\n\n" << comparison_with_sel_md(bench, "files/");
+        md << "<details><summary><b>Against sel:</b> the " << bench.cases.size()
+           << " timed cases, where each side ran, and the caveats</summary>\n\n"
+           << comparison_with_sel_md(bench, "files/") << "</details>\n\n";
       }
-      md << "### Every example\n\n"
+      md << "<details><summary><b>Every example:</b> program, backend, solver, status and time "
+         << "for all " << items.size() << "</summary>\n\n"
          << "The time is for the figure's solve and drawing, on the machine above. The last "
          << "column is sel's published warm time over sel2metal's, where there is one.\n\n"
          << "| example | program | backend | solver | solver said | max gradient | time | against sel, warm |\n"
@@ -6045,7 +6056,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
            << ((it.status == "evaluated") ? std::string("") : std::string(g)) << " | "
            << fmt_sec(it.solve_ms / 1000.0) << " | " << vs << " |\n";
       }
-      md << "\n";
+      md << "\n</details>\n\n";
     }
 
     // Alphabetical At a glance 6-column thumbnail grid (matching sel/examples/README.md)
