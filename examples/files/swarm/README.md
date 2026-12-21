@@ -27,7 +27,7 @@
 | what the solver said | `stationary`, max gradient 3.4e-07, constraint violation 5.8e-08 |
 | time | 12.5 s to solve and draw |
 
-<details><summary>Against sel, case <code>swarm</code>: sel's time over sel2metal's is 67.7x cold and 15.1x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>swarm</code>: sel's time over sel2metal's is 67.6x cold and 15.1x warm; the answers agree</summary>
 
 **Against sel: `swarm`** (8 agents, 24 steps, collision-free (368 unknowns, ~700 constraints))
 
@@ -36,7 +36,7 @@
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
 | cold | **0.15 s** | 10.0 s | 0.95 s |
 | warm | **0.13 s** (best of 3) | 1.94 s | 0.72 s |
-| sel's time over sel2metal's | cold 67.7x, warm 15.1x | | |
+| sel's time over sel2metal's | cold 67.6x, warm 15.1x | | |
 
 - **Agreement:** `PASS: largest difference 6.6e-12, tolerance 2e-06`, against sel's published answer for the same inputs.
 - **What the solver said:** traj: stationary, 736 iterations, max gradient 5.4e-09, constraint violation 4.2e-10.
@@ -49,7 +49,7 @@
 
 </details>
 
-*sel2metal `ca64609`, sel `b084cd7`, benchmark run 2026-12-21T19:38Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `a4070e7`, sel `0a55d38`, benchmark run 2026-12-21T21:22Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

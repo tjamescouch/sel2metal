@@ -6,6 +6,11 @@ directly to standalone **Metal Shading Language (`.metal`)** compute shaders and
 solves optimization targets on Apple Silicon Unified Memory — with **zero
 Python, zero JAX, zero XLA, and zero `MPSGraph`**.
 
+**How much faster than sel: 32x on sel's small benchmark problems, 4.1x on a
+transformer's training step.** On an M3 Ultra, against sel on JAX on the same
+machine's CPU; what each figure does and does not compare is at the top of
+[the benchmark page](examples/files/benchmark/README.md).
+
 Links only macOS system frameworks (`Foundation`, `Metal`, `Accelerate`,
 `ImageIO`, `CoreGraphics`, `CoreText`) and `libz`.
 

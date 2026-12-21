@@ -35,7 +35,7 @@
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
 | cold | **0.63 s** | 10.6 s | 0.29 s |
-| warm | **0.61 s** (best of 3) | 8.77 s | 67.4 ms |
+| warm | **0.60 s** (best of 3) | 8.77 s | 67.4 ms |
 | sel's time over sel2metal's | cold 16.9x, warm 14.5x | | |
 
 - **Agreement:** `PASS: largest difference 1.0e-15, tolerance 1e-03`, against sel's published answer for the same inputs.
@@ -49,7 +49,7 @@
 
 </details>
 
-*sel2metal `ca64609`, sel `b084cd7`, benchmark run 2026-12-21T19:38Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `a4070e7`, sel `0a55d38`, benchmark run 2026-12-21T21:22Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

@@ -1019,6 +1019,29 @@ void test_published_pages_say_how_they_ran() {
   }
   CHECK(cases == count(sel_json, "\"hardware_note\""));   // every case sel publishes, none dropped
 
+  // the speedup over sel leads the benchmark page and the gallery index, and
+  // the two figures the top-level README quotes are the ones those pages print
+  {
+    const std::string bench_page = read_file_str("examples/files/benchmark/README.md");
+    const std::string front = read_file_str("README.md");
+    const size_t head = bench_page.find("**Speedup over sel**");
+    CHECK(head != std::string::npos);
+    CHECK(head < bench_page.find("**Where each side ran**"));        // before any caveat
+    CHECK(read_file_str("examples/README.md").find("**Speedup over sel**") != std::string::npos);
+    auto bold_figure = [&](const std::string& row) {                   // "| **row** | **32x** |" -> "32x"
+      size_t at = bench_page.find("| **" + row + "** | **", head);
+      if (at == std::string::npos) return std::string("?");
+      at += row.size() + 11;
+      return bench_page.substr(at, bench_page.find("**", at) - at);
+    };
+    const std::string small = bold_figure("Small problems, solved again");
+    const std::string heavy = bold_figure("Heavy work");
+    std::cout << "    speedup over sel: small problems " << small << ", heavy work " << heavy << "\n";
+    CHECK(small.back() == 'x' && heavy.back() == 'x');
+    CHECK(front.find("**How much faster than sel: " + small + " on sel's small benchmark problems, " +
+                     heavy + " on a\ntransformer's training step.**") != std::string::npos);
+  }
+
   // each example's page carries one generated block
   const std::string index = read_file_str("examples/README.md");
   int pages = 0;

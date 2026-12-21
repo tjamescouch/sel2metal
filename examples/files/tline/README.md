@@ -25,16 +25,16 @@
 | what the solver said | `stationary`, max gradient 5.6e-15, constraint violation 1.7e-16 |
 | time | 0.11 s to solve and draw |
 
-<details><summary>Against sel, case <code>fano</code>: sel's time over sel2metal's is 58.5x cold and 48.0x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>fano</code>: sel's time over sel2metal's is 56.0x cold and 47.4x warm; the answers agree</summary>
 
 **Against sel: `fano`** (broadband matching network: minimax gain over a band)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **24.0 ms** | 1.41 s | 1.12 s |
-| warm | **6.3 ms** (best of 3) | 0.30 s | 0.89 s |
-| sel's time over sel2metal's | cold 58.5x, warm 48.0x | | |
+| cold | **25.1 ms** | 1.41 s | 1.12 s |
+| warm | **6.4 ms** (best of 3) | 0.30 s | 0.89 s |
+| sel's time over sel2metal's | cold 56.0x, warm 47.4x | | |
 
 - **Agreement:** `PASS: largest difference 2.0e-09, tolerance 1e-05`, against sel's published answer for the same inputs.
 - **What the solver said:** fano: stationary, 308 iterations, max gradient 5.0e-15.
@@ -46,7 +46,7 @@
 
 </details>
 
-*sel2metal `ca64609`, sel `b084cd7`, benchmark run 2026-12-21T19:38Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `a4070e7`, sel `0a55d38`, benchmark run 2026-12-21T21:22Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

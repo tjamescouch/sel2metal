@@ -1,0 +1,12 @@
+{
+  "model": "stories",
+  "backend": "metal-f32 (Apple M3 Ultra)",
+  "sel2metal_ms": 36.9,
+  "sel_float32_ms": 152.3,
+  "sel_float64_ms": 273.5,
+  "sel_date": "2026-12-21",
+  "sel_commit": "0a55d38",
+  "sel2metal_commit": "a4070e7",
+  "machine": "Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3",
+  "run_at": "2026-12-21T21:19Z"
+}

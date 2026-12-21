@@ -38,7 +38,7 @@ TEST_BIN    := $(BUILD)/test_sel2metal
 GEN_BIN     := $(BUILD)/gen_example_data
 GALLERY_BIN := $(BUILD)/make_gallery
 
-.PHONY: all data test gallery bench check-closed clean clean-all fuzz
+.PHONY: step all data test gallery bench check-closed clean clean-all fuzz
 
 all: $(BIN)
 
@@ -98,6 +98,11 @@ gallery: $(GALLERY_BIN) data check-closed
 
 bench: $(GALLERY_BIN) data check-closed
 	BUILD=$(BUILD) FORCE_GPU=$(FORCE_GPU) sh scripts/run_benchmark.sh
+
+# make step: one training step of sel's stories transformer on Metal, to
+# examples/step.json. The pages pick it up at the next make bench or gallery.
+step: $(GALLERY_BIN) data
+	./$(GALLERY_BIN) step
 
 clean:
 	rm -rf build build-gpu out
