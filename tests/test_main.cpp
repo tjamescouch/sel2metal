@@ -512,32 +512,46 @@ net = lin(2, 8) >> relu >> lin(8, 2)
 fit = @ E[(x, y) ~ D] xent(net x, y)
 fit via adam(0.05, 600) batch 2
 )";
-  auto p_xor = compile_sel_source(xor_mb);
-  auto r_xor = run_target(p_xor.targets[0]);
-  // Full-dataset XOR cross-entropy well below ln(2) = 0.693 -> all 4 corners separated!
-  CHECK(r_xor.objective < 0.02);
+  // Whether this net solves XOR depends on where it starts: a hidden unit whose
+  // two weights start negative is dead for good, and a start can leave too few.
+  // sel itself solves 163 of 200 seeds of this program, and a plain numpy
+  // model of the same training 827 of 1000, so one seed tests luck. Eight
+  // seeds are run; most must solve, and every one that does must classify all
+  // four corners from its learned weights.
+  int xor_solved = 0;
+  for (int xor_seed = 1; xor_seed <= 8; ++xor_seed) {
+    LowerOptions xor_lo;
+    xor_lo.seed = xor_seed;
+    auto p_xor = compile_sel_source(xor_mb, {}, xor_lo);
+    auto r_xor = run_target(p_xor.targets[0]);
+    // Full-dataset XOR cross-entropy well below ln(2) = 0.693 -> all 4 corners separated!
+    if (!(r_xor.objective < 0.02)) continue;
+    ++xor_solved;
 
-  // Verify forward classification on all 4 XOR corners using learned weights!
-  const auto& W0 = r_xor.params[0].values; // [8, 2]
-  const auto& b0 = r_xor.params[1].values; // [8]
-  const auto& W1 = r_xor.params[2].values; // [2, 8]
-  const auto& b1 = r_xor.params[3].values; // [2]
-  const double corners[4][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
-  const int labels[4] = {0, 1, 1, 0};
-  for (int c = 0; c < 4; ++c) {
-    double h[8];
-    for (int i = 0; i < 8; ++i) {
-      double z = W0[i * 2 + 0] * corners[c][0] + W0[i * 2 + 1] * corners[c][1] + b0[i];
-      h[i] = std::max(0.0, z);
+    // Verify forward classification on all 4 XOR corners using learned weights!
+    const auto& W0 = r_xor.params[0].values; // [8, 2]
+    const auto& b0 = r_xor.params[1].values; // [8]
+    const auto& W1 = r_xor.params[2].values; // [2, 8]
+    const auto& b1 = r_xor.params[3].values; // [2]
+    const double corners[4][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+    const int labels[4] = {0, 1, 1, 0};
+    for (int c = 0; c < 4; ++c) {
+      double h[8];
+      for (int i = 0; i < 8; ++i) {
+        double z = W0[i * 2 + 0] * corners[c][0] + W0[i * 2 + 1] * corners[c][1] + b0[i];
+        h[i] = std::max(0.0, z);
+      }
+      double l0 = b1[0], l1 = b1[1];
+      for (int i = 0; i < 8; ++i) {
+        l0 += W1[0 * 8 + i] * h[i];
+        l1 += W1[1 * 8 + i] * h[i];
+      }
+      int pred = (l1 > l0) ? 1 : 0;
+      CHECK(pred == labels[c]);
     }
-    double l0 = b1[0], l1 = b1[1];
-    for (int i = 0; i < 8; ++i) {
-      l0 += W1[0 * 8 + i] * h[i];
-      l1 += W1[1 * 8 + i] * h[i];
-    }
-    int pred = (l1 > l0) ? 1 : 0;
-    CHECK(pred == labels[c]);
   }
+  std::cout << "    XOR: " << xor_solved << " of 8 seeds solved\n";
+  CHECK(xor_solved >= 5);
 
   // 4. Symmetric Eigenproblem (both min and max eigenvectors/eigenvalues)
   const char* eig_src = R"(
