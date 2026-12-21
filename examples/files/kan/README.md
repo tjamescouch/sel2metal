@@ -10,7 +10,7 @@
 
 Check: a sel-free forward pass generalises to 2e-6, and each learned edge matches its formula part with R² > 0.99.
 
-*argmin kan: objective 1.15969e-05 via lbfgs(700), converged, ||grad||_inf 2.8e-05  (0.66 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin kan: objective 1.35410e-05 via lbfgs(700), converged, ||grad||_inf 0.0014  (0.14 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{A,B}\ \frac{1}{600}\sum_r\big(\mathrm{net}(A,B,X_r) - y_r\big)^2 + 10^{-9}\big(\lVert A\rVert^2+\lVert B\rVert^2\big),\qquad \mathrm{net} = \ell_B\circ\ell_A,\ \ \ell_C(x)_o = \textstyle\sum_{i,m} C_{oim}\,T_m(\tanh x_i)

@@ -10,13 +10,13 @@
 
 Check: the closest pair rides exactly on dmin, and scipy's SLSQP agrees to nine digits on a small instance.
 
-*argmin traj: objective 0.130226 via AL[lbfgs(420)], stationary, ||grad||_inf 2.6e-08, violation 7.9e-08  (5.90 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin traj: objective 0.131107 via AL[lbfgs(420)], stationary, ||grad||_inf 3.4e-07, violation 5.8e-08  (22.4 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `swarm` | 8 agents, 24 steps, collision-free (368 unknowns, ~700 constraints) | **0.21 s** | 9.97 s | **47.89x** | **0.20 s** | 1.86 s (`9.52x`) | 0.74 s | `PASS 6.6e-12 <= 5e-05` |
+| `swarm` | 8 agents, 24 steps, collision-free (368 unknowns, ~700 constraints) | **0.20 s** | 9.97 s | **49.59x** | **0.18 s** | 1.86 s (`10.54x`) | 0.74 s | `PASS 6.6e-12 <= 5e-05` |
 
 ```math
 \min_{p}\ \tfrac1N\sum_{t,i}\Big(\|p_{t+1,i}-p_{t,i}\|^2+\lambda\,\|p_{t+1,i}-2p_{t,i}+p_{t-1,i}\|^2\Big)\ \ \text{s.t.}\ \ p_0=P_0,\ p_T=P_1,\ \|p_{t,i}-p_{t,j}\|^2\ge d_{\min}^2

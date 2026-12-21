@@ -8,7 +8,7 @@
 
 **hello** — the first program: a bigram of Shakespeare, and what it learned.
 
-*argmin fit: objective 2.44142 via adam(lr=0.06, steps=1500), converged, ||grad||_inf 0.0023  (1.25 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin fit: objective 2.44142 via adam(lr=0.06, steps=1500), converged, ||grad||_inf 0.0023  (0.79 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{W}\ \mathbb{E}_{(c,\,c')\sim D_{\mathrm{tr}}}\ \mathrm{xent}\big(W_{c},\,c'\big)

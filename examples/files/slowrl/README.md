@@ -10,7 +10,7 @@
 
 Check: the group's rewards are flat until the fast pathway makes routing consequential (spread ×1352 by round 2); the loss falls from chance 1.388 to 0.834 — and falls under a frozen-uniform control too, so the policy update's pinned effect is its mass concentrating on the far source's block, which the control cannot do; frozen-predictor reward evals match a numpy replica to 1e-15.
 
-*argmin fit: objective 1.38727 via adam(lr=0.01, steps=250), converged, ||grad||_inf 0.063  (2.90 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin fit: objective 1.38727 via adam(lr=0.01, steps=250), converged, ||grad||_inf 0.063  (0.73 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ```math
 \theta_{k+1}=\theta_k+\eta\,\frac1G\sum_{g,i}\min\big(\rho\,A_g,\ \mathrm{clip}(\rho,1\pm\epsilon)A_g\big)\nabla_\theta\log\pi_\theta(b_{g,i}\,|\,i),\qquad R_g=-\mathrm{loss}(\text{predictor}\,|\,\text{routing}_g)

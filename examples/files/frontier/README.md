@@ -10,13 +10,13 @@
 
 Check: every portfolio matches its closed form (KKT, two-fund, tangency), and the long-only mandate matches scipy.
 
-*argmin long: objective 0.0167992 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.9e-14, violation 3.4e-10  (94.4 ms) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin long: objective 0.0167992 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.1e-13, violation 3.4e-10  (0.96 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `frontier` | long-only mean-variance frontier, 8 assets, 12 target returns | **31.3 ms** | 4.43 s | **141.40x** | **18.2 ms** | 2.06 s (`113.20x`) | 24.6 ms | `PASS 6.7e-09 <= 1e-04` |
+| `frontier` | long-only mean-variance frontier, 8 assets, 12 target returns | **37.3 ms** | 4.43 s | **118.70x** | **18.2 ms** | 2.06 s (`113.60x`) | 24.6 ms | `PASS 8.2e-09 <= 1e-04` |
 
 ```math
 \min_{w}\ w^{ \top}\Sigma\,w\quad\text{s.t.}\quad\textstyle\sum_i w_i=1,\ \ w^{ \top}\mu=r_t\qquad\qquad\max_{w}\ \frac{w^{ \top}\mu-r_f}{\sqrt{w^{ \top}\Sigma\,w}}\quad\text{s.t.}\quad\textstyle\sum_i w_i=1

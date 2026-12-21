@@ -10,13 +10,13 @@
 
 Check: 26 compositions match the equilibrium-constant route to 5e-5 mol, and the atoms balance to 1e-6.
 
-*argmin eq: objective -205.979 via AL[lbfgs(2500)], stationary, ||grad||_inf 7.2e-10, violation 3.7e-11  (0.53 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin eq: objective -205.979 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.5e-13, violation 9.5e-10  (2.8 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `reforming` | steam-reforming equilibrium, 13 temperatures x 2 pressures | **80.3 ms** | 13.1 s | **162.70x** | **67.9 ms** | 11.4 s (`168.20x`) | 6.8 ms | `PASS 2.0e-09 <= 5e-05` |
+| `reforming` | steam-reforming equilibrium, 13 temperatures x 2 pressures | **84.7 ms** | 13.1 s | **154.30x** | **64.8 ms** | 11.4 s (`176.20x`) | 6.8 ms | `PASS 2.0e-09 <= 5e-05` |
 
 ```math
 \min_{n\ge0}\ \sum_i n_i\Big(\frac{\mu_i(T)}{RT}+\ln\frac{P\,n_i}{\sum_j n_j}\Big)\quad\text{s.t.}\quad A\,n=b

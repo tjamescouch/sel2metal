@@ -10,7 +10,7 @@
 
 Check: the exact elliptic pitchfork &radic;&lambda; = 2K(sin &theta;<sub>m</sub>/2), and the closed-form Jacobi profile to 2e-9.
 
-*argmin elastica: objective 10.4616 via AL[newton(30)], stationary, ||grad||_inf 2.7e-15  (2.2 ms) · backend `cpu-accelerate-f64`*
+*argmin elastica: objective 10.4616 via AL[newton(30)], stationary, ||grad||_inf 2.7e-15  (2.0 ms) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{\theta}\ \int_0^1\Big(\tfrac12\,\theta'(s)^2 + \lambda\cos\theta(s)\Big)\,ds\qquad \text{s.t.}\ \int_0^1 \sin\theta(s)\,ds = 0

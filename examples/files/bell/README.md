@@ -10,13 +10,13 @@
 
 Check: frequencies match a finite-difference Sturm–Liouville solve to 1e-4, the uniform string lands on 1:2:3 to 1e-6, the loaded one on the inharmonic 1:2.3049:3.5818, and the note's FFT peaks sit at f₀ times those ratios.
 
-*argmin m3: objective 45.6371 via AL[newton(30)], stationary, ||grad||_inf 5.3e-15, violation 2.2e-16  (10.2 ms) · backend `cpu-accelerate-f64`*
+*argmin m3: objective 45.6371 via AL[newton(30)], stationary, ||grad||_inf 5.3e-15, violation 2.2e-16  (10.0 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `bell` | three lowest modes of a beaded string | **19.4 ms** | 7.63 s | **392.20x** | **8.6 ms** | 4.48 s (`518.50x`) | 4.1 ms | `PASS 6.3e-10 <= 1e-03` |
+| `bell` | three lowest modes of a beaded string | **26.5 ms** | 7.63 s | **287.40x** | **8.5 ms** | 4.48 s (`525.80x`) | 4.1 ms | `PASS 6.3e-10 <= 1e-03` |
 
 ```math
 \min_{u_k}\ \int_0^1\tfrac12\,u_k'(x)^2\,dx\quad\text{s.t.}\quad\int_0^1\rho\,u_k^2=1,\ \ \int_0^1\rho\,u_k u_j=0\ (j<k),\qquad\rho(x)=1-\beta\cos 2\pi x,\ \ u_k(0)=u_k(1)=0

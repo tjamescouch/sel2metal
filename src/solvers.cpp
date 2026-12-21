@@ -29,7 +29,49 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-EvalBackend resolve_backend(const RunOptions& opts) {
+bool graph_has_scan(const IRGraph& g) {
+  for (const auto& n : g.nodes) {
+    if (n.op == OpKind::Scan || n.op == OpKind::ScanBwd) return true;
+  }
+  return false;
+}
+
+bool should_auto_use_metal(const IRGraph& g, bool has_serial_hessian_probes) {
+  if (has_serial_hessian_probes) return false;
+  if (g.nodes.size() > 900) return false;
+  if (graph_has_scan(g)) return false;
+
+  int64_t max_numel = 0;
+  int64_t total_gemm_macs = 0;
+  for (const auto& n : g.nodes) {
+    max_numel = std::max(max_numel, shape_numel(n.shape));
+    if (n.op == OpKind::MatMul && n.inputs.size() == 2) {
+      const auto& sa = g.node(n.inputs[0]).shape;
+      const auto& sb = g.node(n.inputs[1]).shape;
+      if (sa.size() == 2 && sb.size() >= 1) {
+        int64_t m = sa[0];
+        int64_t k = sa[1];
+        int64_t cols = (sb.size() == 2) ? sb[1] : 1;
+        total_gemm_macs += m * k * cols;
+      }
+    } else if (n.op == OpKind::BatchedMatMul && n.inputs.size() == 2) {
+      const auto& sa = g.node(n.inputs[0]).shape;
+      const auto& sb = g.node(n.inputs[1]).shape;
+      if (sa.size() >= 3 && sb.size() >= 3) {
+        int64_t batch = 1;
+        for (size_t i = 0; i + 2 < sa.size(); ++i) batch *= sa[i];
+        int64_t m = sa[sa.size() - 2];
+        int64_t k = sa[sa.size() - 1];
+        int64_t cols = sb[sb.size() - 1];
+        total_gemm_macs += batch * m * k * cols;
+      }
+    }
+  }
+  return (total_gemm_macs >= 4'000'000 || max_numel >= 262'144);
+}
+
+EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
+                            bool has_serial_hessian_probes = false) {
   bool has_gpu = metal_gpu_available();
   if (opts.require_gpu && !has_gpu) {
     throw std::runtime_error(
@@ -43,10 +85,11 @@ EvalBackend resolve_backend(const RunOptions& opts) {
     }
     return opts.backend;
   }
-  if (opts.backend == EvalBackend::CpuRef) {
+  if (opts.backend == EvalBackend::CpuRef || !has_gpu) {
     return EvalBackend::CpuRef;
   }
-  return has_gpu ? EvalBackend::MetalDF64 : EvalBackend::CpuRef;
+  return should_auto_use_metal(g, has_serial_hessian_probes) ? EvalBackend::MetalDF64
+                                                             : EvalBackend::CpuRef;
 }
 
 class GraphRunner {
@@ -56,8 +99,9 @@ class GraphRunner {
   std::unique_ptr<MetalCompiledGraph> metal_runner;
   int calls = 0;
 
-  GraphRunner(const IRGraph& g, const RunOptions& opts)
-      : graph(g), resolved(resolve_backend(opts)) {
+  GraphRunner(const IRGraph& g, const RunOptions& opts,
+              bool has_serial_hessian_probes = false)
+      : graph(g), resolved(resolve_backend(g, opts, has_serial_hessian_probes)) {
     CodegenOptions cg = opts.codegen_opts;
     if (resolved == EvalBackend::MetalDF64) {
       cg.precision = Precision::DF64;
@@ -1760,7 +1804,7 @@ TargetResult solve_eigen_target(const CompiledTarget& target, const RunOptions& 
                       std::to_string(N) + ")");
   }
 
-  GraphRunner runner(g, opts);
+  GraphRunner runner(g, opts, true);
   const size_t m_eq = static_cast<size_t>(target.num_eq);
   const bool has_eq = m_eq > 0;
 
@@ -2029,8 +2073,8 @@ TargetResult solve_eigen_target(const CompiledTarget& target, const RunOptions& 
 
 TargetResult solve_saddle_target(const CompiledTarget& target, const RunOptions& opts) {
   const auto& g = target.val_grad_graph;
-  GraphRunner runner(g, opts);
   FlatParamLayout layout(g.params);
+  GraphRunner runner(g, opts, layout.total_dim <= 128);
   const size_t D = layout.total_dim;
   size_t outer_dim = 0;
   for (size_t p = 0; p < target.num_outer_params && p < layout.sizes.size(); ++p) {
@@ -2287,9 +2331,18 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   }
 
   // TaskKind::Selection (unconstrained, box-bounded, or Augmented-Lagrangian constrained)
-  GraphRunner runner(target.val_grad_graph, opts);
   FlatParamLayout layout(target.val_grad_graph.params);
   auto stages = resolve_stages(target, layout.total_dim);
+  bool serial_probes = false;
+  if (layout.total_dim <= 512) {
+    if (target.num_eq > 0 && target.num_ineq == 0) serial_probes = true;
+    for (const auto& st : stages) {
+      if (st.method == "newton" || st.method == "lsq" || st.method == "nelder") {
+        serial_probes = true;
+      }
+    }
+  }
+  GraphRunner runner(target.val_grad_graph, opts, serial_probes);
   double tol = runner.grad_tol();
   const bool is_constrained = (target.num_eq > 0 || target.num_ineq > 0);
 

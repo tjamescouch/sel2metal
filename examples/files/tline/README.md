@@ -10,13 +10,13 @@
 
 Check: C and L on the log closed forms (2.2e-9 / 6.7e-11) with LC = mu eps; Z_in on the tanh transformation and the standing wave on the two-wave form (2.2e-16 / 4.2e-16); the stub argmin on the Smith chart's own solution at |Gamma| = 6e-32; the minimax equal to 60-start Nelder-Mead (3.4e-9), above Fano's floor, within the integral budget.
 
-*argmin line: objective 1.16514e-28 via AL[lbfgs(2500) >> newton(30)], stationary, ||grad||_inf 1.4e-13, violation 5.5e-15  (4.06 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin line: objective 2.80622e-31 via AL[lbfgs(2500) >> newton(30)], stationary, ||grad||_inf 5.6e-15, violation 1.7e-16  (77.0 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `fano` | broadband matching network: minimax gain over a band | **15.2 ms** | 1.38 s | **90.58x** | **6.0 ms** | 0.28 s (`47.50x`) | 0.89 s | `PASS 1.5e-09 <= 2e-04` |
+| `fano` | broadband matching network: minimax gain over a band | **33.0 ms** | 1.38 s | **41.72x** | **5.6 ms** | 0.28 s (`50.33x`) | 0.89 s | `PASS 1.5e-09 <= 2e-04` |
 
 ```math
 \min_{f}\ \int_a^b\pi\,r\,f'(r)^2\,dr\quad\text{s.t.}\quad f(a)=1,\ f(b)=0\qquad\text{(the coax potential; }C\text{ and }L\text{ fall out of the minimum)}

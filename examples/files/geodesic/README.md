@@ -10,7 +10,7 @@
 
 Check: scipy's geodesic-ODE solve to 3e-5, and the half-plane's exact circles.
 
-*argmin geo: objective 7.11101 via AL[lbfgs(220)], stationary, ||grad||_inf 5.4e-09, violation 7.3e-10  (1.36 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin geo: objective 7.11101 via AL[lbfgs(220)], stationary, ||grad||_inf 1.9e-08, violation 2.9e-10  (0.60 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{p}\ \sum_{k,t}v_{k,t}^{ \top}\,g(\bar p_{k,t})\,v_{k,t},\qquad v_{k,t}=p_{k,t+1}-p_{k,t},\quad g=I+\nabla h\,\nabla h^{ \top}\ \ \text{(the metric of the surface }z=h(x,y)\text{)}

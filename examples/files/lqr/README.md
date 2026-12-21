@@ -10,13 +10,13 @@
 
 Check: controls, trajectory and objective match dynamic programming to 8.7e-14 / 1.1e-14 / 2.8e-14; the strictly convex quadratic solves in newton's first step, Hessian certified positive definite.
 
-*argmin lqr: objective 69.2179 via newton(30), stationary, ||grad||_inf 9.8e-13  (1.06 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin lqr: objective 69.2179 via newton(30), stationary, ||grad||_inf 2.4e-14  (9.7 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `lqr` | 40-step linear-quadratic regulator, 2 states | **22.6 ms** | 1.65 s | **72.97x** | **10.2 ms** | 0.40 s (`39.78x`) | 0.41 ms | `PASS 1.3e-15 <= 1e-09` |
+| `lqr` | 40-step linear-quadratic regulator, 2 states | **34.9 ms** | 1.65 s | **47.16x** | **9.5 ms** | 0.40 s (`42.65x`) | 0.41 ms | `PASS 1.3e-15 <= 1e-09` |
 
 ```math
 \min_{u}\ \sum_{t=0}^{H-1}\big(x_{t+1}^{ \top}Q\,x_{t+1}+u_t^{ \top}R\,u_t\big)+x_H^{ \top}Q_f\,x_H\quad\text{s.t.}\quad x_{t+1}=A\,x_t+B\,u_t,\ x_0\ \text{given}

@@ -10,13 +10,13 @@
 
 Check: 0.4% from 2-opt's best of 20 on 40 cities; against brute force on ten 8-city instances it finds 4 exact optima and misses by up to 20% — the relaxation is not exact, and the captions say so.
 
-*argmin net: objective -1.3594 via lbfgs(2500), stationary, ||grad||_inf 2.3e-09  (0.20 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin net: objective -1.3594 via lbfgs(2500), stationary, ||grad||_inf 3.7e-12  (38.7 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `tsp` | travelling salesman, 40 cities: tour length | **0.45 s** | 9.98 s | **22.37x** | **0.43 s** | 8.79 s (`20.31x`) | 0.26 s | `DIFF 1.6e-01 <= 2e-02` |
+| `tsp` | travelling salesman, 40 cities: tour length | **0.44 s** | 9.98 s | **22.59x** | **0.42 s** | 8.79 s (`20.87x`) | 0.26 s | `DIFF 1.6e-01 <= 2e-02` |
 
 ```math
 \min_{y}\ \beta\,\overline{\|y_{j+1}-y_j\|^2}-\alpha\,\overline{\mathrm{lse}_j\big(-\|C_i-y_j\|^2/2\kappa^2\big)}\qquad\text{(an elastic net pulled onto the cities)}

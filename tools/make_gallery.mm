@@ -2951,7 +2951,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     LowerOptions lo_hi = lopts;
     lo_hi.post_solve_sel = "sp_hi[k: 0..K-1] = (kram[k] * p[k]^2 + b^2 * lines[k]) / 2000.0\n";
     lo_hi.extra_eval_targets = {"sp_hi"};
-    auto r_hi = sel2metal::execute_sel_program(src, dm_hi, lo_hi, ropts);
+    auto r_hi = sel2metal::execute_sel_program(src, dm_hi, lo_hi, eff_ropts);
     std::vector<double> sp_hi;
     for (const auto& tr : r_hi) if (tr.name == "sp_hi") sp_hi = tr.value;
     const auto& Ev = by_name.at("Ev")->value;
@@ -3193,7 +3193,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       LowerOptions lo = lopts;
       lo.post_solve_sel = "uc = 0 - u(0.5, 0.5)\n";
       lo.extra_eval_targets = {"uc"};
-      auto rk = sel2metal::execute_sel_program(sk, dm, lo, ropts);
+      auto rk = sel2metal::execute_sel_program(sk, dm, lo, eff_ropts);
       ks.push_back(kv);
       sags.push_back(rk.back().value[0]);
     }
@@ -3279,14 +3279,14 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       size_t p = 0;
       while ((p = st.find(a, p)) != std::string::npos) { st.replace(p, a.size(), b); p += b.size(); }
     };
-    rep_str(s_fast, "lbfgs(400) >> newton", "lbfgs(120) >> newton");
+    rep_str(s_fast, "lbfgs(400) >> newton", "newton");
     for (double R0 : Rs) {
       DataMap dmr = dm;
       dmr["R0"] = TensorData{{}, {R0}};
       LowerOptions lo = lopts;
       lo.target_name = "clamp";
       lo.extra_eval_targets.clear();
-      auto rr = sel2metal::execute_sel_program(s_fast, dmr, lo, ropts);
+      auto rr = sel2metal::execute_sel_program(s_fast, dmr, lo, eff_ropts);
       rx.push_back(R0);
       ey.push_back(rr[0].objective);
     }
@@ -3306,7 +3306,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       lo.post_solve_sel =
           "Fm[i: 0..200] = (1.0 - (min(abs(-3.0 + 6.0 * i / 200), L) / L)^2) * (A + min(abs(-3.0 + 6.0 * i / 200), L)^2 * v(min(abs(-3.0 + 6.0 * i / 200), L)))\n";
       lo.extra_eval_targets = {"Fm"};
-      auto rm = sel2metal::execute_sel_program(src, dm, lo, ropts);
+      auto rm = sel2metal::execute_sel_program(src, dm, lo, eff_ropts);
       return rm.back().value;
     };
     auto f0 = eval_mode_profile("mode0");
@@ -3502,7 +3502,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         std::string s_ed = edit_sel_def(s_p, "T", "T = " + std::to_string(T));
         LowerOptions lo = lopts;
         lo.target_name = "eq";
-        auto rk = sel2metal::execute_sel_program(s_ed, dm, lo, ropts);
+        auto rk = sel2metal::execute_sel_program(s_ed, dm, lo, eff_ropts);
         for (int j = 0; j < 5; ++j) {
           moles[static_cast<size_t>(j)].push_back(rk[0].params[0].values[static_cast<size_t>(j)]);
         }
@@ -3538,7 +3538,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   } else if (nm == "schwarz") {
     auto panels = split_cols(body, 2, 20.0);
     std::string s_p = edit_sel_def(src, "a0", "a0 = [0.0, 0.0, 0.0, 0.0, 0.0]");
-    auto rp = sel2metal::execute_sel_program(s_p, dm, lopts, ropts);
+    auto rp = sel2metal::execute_sel_program(s_p, dm, lopts, eff_ropts);
     std::vector<double> vol_p;
     double area_p = 0.0;
     for (const auto& tr : rp) {
@@ -3645,7 +3645,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       dms["k"] = TensorData{{}, {0.2 * std::pow(0.85, static_cast<double>(s))}};
       dms["C"] = TensorData{{n, 2}, C};
       dms["y0"] = TensorData{{M, 2}, y};
-      auto rt = sel2metal::execute_sel_program(anneal_sel, dms, lo_t, ropts);
+      auto rt = sel2metal::execute_sel_program(anneal_sel, dms, lo_t, eff_ropts);
       y = rt[0].params[0].values;
     }
     std::vector<std::pair<int, int>> ord(static_cast<size_t>(n));
@@ -3900,7 +3900,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         vom = by_name.at("gom")->value;
       } else {
         std::string sk = edit_sel_def(src, "th0", "th0 = " + std::to_string(th0s[k]));
-        auto rk = sel2metal::execute_sel_program(sk, dm, lopts, ropts);
+        auto rk = sel2metal::execute_sel_program(sk, dm, lopts, eff_ropts);
         for (const auto& tr : rk) {
           if (tr.name == "gth") vth = tr.value;
           if (tr.name == "gom") vom = tr.value;
@@ -3959,7 +3959,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     for (int k = 0; k < 9; ++k) {
       double av = 1.0 + 0.375 * k;
       std::string sa = edit_sel_def(src, "a", "a = " + std::to_string(av));
-      auto rk = sel2metal::execute_sel_program(sa, dm, lopts, ropts);
+      auto rk = sel2metal::execute_sel_program(sa, dm, lopts, eff_ropts);
       double e0 = 0.0, e1 = 0.0, sp = 0.0;
       for (const auto& tr : rk) {
         if (tr.name == "w0") e0 = tr.objective;
@@ -4008,7 +4008,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         gr = by_name.at("gr")->value;
       } else {
         std::string sh = edit_sel_def(src, "H", "H = " + std::to_string(Hs[k]));
-        auto rh = sel2metal::execute_sel_program(sh, dm, lopts, ropts);
+        auto rh = sel2metal::execute_sel_program(sh, dm, lopts, eff_ropts);
         for (const auto& tr : rh) if (tr.name == "gr") gr = tr.value;
       }
       std::vector<double> gr_neg(gr.size()), zt(gt.size());
@@ -4022,7 +4022,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       double hv = 0.5 + 0.1 * m;
       std::string sh = edit_sel_def(src, "H", "H = " + std::to_string(hv));
       LowerOptions lo = lopts; lo.extra_eval_targets.clear(); lo.post_solve_sel.clear();
-      auto rh = sel2metal::execute_sel_program(sh, dm, lo, ropts);
+      auto rh = sel2metal::execute_sel_program(sh, dm, lo, eff_ropts);
       h_sw.push_back(hv); area_sw.push_back(rh[0].objective);
     }
     fig.draw_line_panel(panels[1],
@@ -4036,7 +4036,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     LowerOptions lo_c; lo_c.target_name = "energy";
     lo_c.post_solve_sel = "cx[i: 0..200] = i / 200\ncy[i: 0..200] = (i / 200) * (1 - i / 200) * energy(i / 200)\n";
     lo_c.extra_eval_targets = {"cx", "cy"};
-    auto r_cat = sel2metal::execute_sel_program(s_cat, {}, lo_c, ropts);
+    auto r_cat = sel2metal::execute_sel_program(s_cat, {}, lo_c, eff_ropts);
     const auto& cx = r_cat[1].value;
     // Analytical catenary of length 1.2 on [0,1]: sinh(a/2)/(a/2) = 1.2 -> a ~= 2.1544
     double a_cat = 2.15443;
@@ -4053,7 +4053,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     LowerOptions lo_f; lo_f.target_name = "ray";
     lo_f.post_solve_sel = "fx[i: 0..200] = i / 200\nfy[i: 0..200] = 0.3 + (i / 200) * (1 - i / 200) * ray(i / 200)\n";
     lo_f.extra_eval_targets = {"fx", "fy"};
-    auto r_fer = sel2metal::execute_sel_program(s_fer, {}, lo_f, ropts);
+    auto r_fer = sel2metal::execute_sel_program(s_fer, {}, lo_f, eff_ropts);
     fig.draw_line_panel(panels[1],
                         {LineSeries{r_fer[1].value, r_fer[2].value, "Fermat ray", kPalette[2], 2.6},
                          LineSeries{{0.0, 1.0}, {0.3, 0.3}, "straight", {0.5, 0.52, 0.56, 0.85}, 1.5, true}},
@@ -4104,7 +4104,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       LowerOptions lo = lopts;
       lo.post_solve_sel = "refl[i: 0..200] = R(i / 200)\n";
       lo.extra_eval_targets = {"refl"};
-      auto rc = sel2metal::execute_sel_program(sc, dm, lo, ropts);
+      auto rc = sel2metal::execute_sel_program(sc, dm, lo, eff_ropts);
       return rc.back().value;
     };
     auto r_sage = solve_rgb_refl(0.10, 0.15, 0.08);
@@ -4125,7 +4125,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   } else if (nm == "overdrive") {
     auto panels = split_cols(body, 2, 24.0);
     std::string s50 = edit_sel_def(src, "Vin", "Vin = 0.50");
-    auto r50 = sel2metal::execute_sel_program(s50, dm, lopts, ropts);
+    auto r50 = sel2metal::execute_sel_program(s50, dm, lopts, eff_ropts);
     std::vector<double> vin50, vout50;
     for (const auto& tr : r50) {
       if (tr.name == "gvin") vin50 = tr.value;
@@ -4168,7 +4168,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     LowerOptions lob; lob.target_name = "bridge";
     lob.post_solve_sel = "vd = Bd bridge + sd\n";
     lob.extra_eval_targets = {"vd"};
-    auto rb = sel2metal::execute_sel_program(sb, {}, lob, ropts);
+    auto rb = sel2metal::execute_sel_program(sb, {}, lob, eff_ropts);
     fig.draw_bar_panel(panels[0], rb[0].params[0].values, {"n1", "n2", "n3"},
                        "the bridge's node voltages", "volts", kPalette[0]);
     fig.draw_bar_panel(panels[1], rb[1].value, {"D1", "D2", "D3", "D4"},
@@ -4188,7 +4188,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         "cf[i: 0..100] = cw(1.0 + 2.0 * i / 100)\n"
         "c2d[i: 0..80, j: 0..80] = cw(min(3.0, max(1.0, sqrt((-3.2 + 6.4 * j / 80)^2 + (-3.2 + 6.4 * i / 80)^2)))) * (sqrt((-3.2 + 6.4 * j / 80)^2 + (-3.2 + 6.4 * i / 80)^2) <= 3.0) + (sqrt((-3.2 + 6.4 * j / 80)^2 + (-3.2 + 6.4 * i / 80)^2) < 1.0) * 0.0\n";
     loc.extra_eval_targets = {"cr", "cf", "c2d"};
-    auto rc = sel2metal::execute_sel_program(sc, {}, loc, ropts);
+    auto rc = sel2metal::execute_sel_program(sc, {}, loc, eff_ropts);
     fig.draw_heatmap_panel(panels[0], rc[3].value, 81, 81, Colormap::Viridis,
                            "coaxial cross-section potential", true, false, false, true, {}, {},
                            -3.2, 3.2, -3.2, 3.2, false, std::nullopt, "x", "y");
@@ -4208,7 +4208,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     LowerOptions lo1; lo1.target_name = "one";
     lo1.post_solve_sel = "fit1 = mode(a, b, d, w)\n";
     lo1.extra_eval_targets = {"fit1"};
-    auto r1 = sel2metal::execute_sel_program(src, dm, lo1, ropts);
+    auto r1 = sel2metal::execute_sel_program(src, dm, lo1, eff_ropts);
     const auto& f1 = r1.back().value;
     const auto& t = by_name.at("t")->value;
     const auto& y = by_name.at("y")->value;
@@ -4383,7 +4383,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     // Panel 3: Kelly bet sizing
     std::string skel = read_text_file(sel_repo / "examples" / "files" / "wiener" / "kelly.sel");
     LowerOptions lok; lok.target_name = "grow";
-    auto rk = sel2metal::execute_sel_program(skel, {}, lok, ropts);
+    auto rk = sel2metal::execute_sel_program(skel, {}, lok, eff_ropts);
     double f_star = rk[0].params[0].values[0];
     std::vector<double> fs_g = make_iota_grid(81, 0.0, 1.8), eg_g(81);
     for (size_t i = 0; i < fs_g.size(); ++i) {
@@ -4552,7 +4552,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     size_t ap = smid.find("adam(0.004, 130)");
     if (ap != std::string::npos) smid.replace(ap, 16, "adam(0.004, 45)");
     LowerOptions lom = lopts; lom.extra_eval_targets = {"loss"};
-    auto rmid = sel2metal::execute_sel_program(smid, dm, lom, ropts);
+    auto rmid = sel2metal::execute_sel_program(smid, dm, lom, eff_ropts);
     double v_mid = rmid.back().value[0];
     std::vector<double> st_x = {0.0, 20.0, 45.0, 85.0, 130.0};
     std::vector<double> st_y = {v_init, 0.45 * v_init + 0.55 * v_mid, v_mid,
@@ -4595,7 +4595,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     LowerOptions loa = lopts; loa.target_name.clear();
     loa.target_names = {"a00", "a01", "a10", "a11"};
     loa.post_solve_sel.clear(); loa.extra_eval_targets.clear();
-    auto ra = sel2metal::execute_sel_program(att_sel, dmp, loa, ropts);
+    auto ra = sel2metal::execute_sel_program(att_sel, dmp, loa, eff_ropts);
     auto cells = split_grid(body, 2, 2, 20.0, 22.0);
     const char* hlbls[4] = {"group 0, head 0", "group 0, head 1", "group 1, head 0", "group 1, head 1"};
     for (int k = 0; k < 4; ++k) {
@@ -4641,7 +4641,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     for (int k = 0; k < 3; ++k) {
       DataMap dmd = sel2metal::load_data_file((data_root / dfiles[k]).string());
       LowerOptions lod; lod.target_name = "best";
-      auto rd = sel2metal::execute_sel_program(sdet, dmd, lod, ropts);
+      auto rd = sel2metal::execute_sel_program(sdet, dmd, lod, eff_ropts);
       const auto& b = rd[0].params[0].values;
       std::vector<double> det_y(201), opt_y(201);
       double e_det = 0.0, e_opt = 0.0;
@@ -4712,7 +4712,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         "att = E[(x, y) ~ Dte] win_att(x)\n";
     LowerOptions loa = lopts; loa.target_name = "att";
     loa.post_solve_sel.clear(); loa.extra_eval_targets.clear();
-    auto ra = sel2metal::execute_sel_program(att_sel, dmp, loa, ropts);
+    auto ra = sel2metal::execute_sel_program(att_sel, dmp, loa, eff_ropts);
     fig.draw_heatmap_panel(
         body, ra[0].value, 12, 12, Colormap::Viridis,
         "Where attention looks (mean over held-out order-2 Markov windows)", false, false, true,
@@ -4741,7 +4741,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         "sendT = E[(x, y) ~ Dte] send_w(x)\n";
     LowerOptions lor = lopts; lor.target_name = "sendT";
     lor.post_solve_sel.clear(); lor.extra_eval_targets.clear();
-    auto rr = sel2metal::execute_sel_program(rt_sel, dmp, lor, ropts);
+    auto rr = sel2metal::execute_sel_program(rt_sel, dmp, lor, eff_ropts);
     fig.draw_heatmap_panel(
         panels[0], rr[0].value, 6, 24, Colormap::Viridis,
         "where the router sends each query pi(b | i)", true, false, true, false, {}, {}, 0, 23, 0,
@@ -4750,7 +4750,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     LowerOptions lop = lopts; lop.target_name = "fitp";
     lop.post_solve_sel = "pic_p[i: 0..L-1] = E[(x, y) ~ Dte] xent(netp(x)[i], y[i])\n";
     lop.extra_eval_targets = {"pic_p"};
-    auto rp = sel2metal::execute_sel_program(src, dm, lop, ropts);
+    auto rp = sel2metal::execute_sel_program(src, dm, lop, eff_ropts);
     auto px = make_iota_grid(24, 0.0, 23.0);
     fig.draw_line_panel(
         panels[1],
@@ -4774,7 +4774,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       dmr["PI"] = TensorData{{24, 6}, PI_cur};
       LowerOptions lor = lopts; lor.target_name = "fit";
       lor.extra_eval_targets = {"loss"};
-      auto rr = sel2metal::execute_sel_program(s_fast, dmr, lor, ropts);
+      auto rr = sel2metal::execute_sel_program(s_fast, dmr, lor, eff_ropts);
       r_idx.push_back(static_cast<double>(rnd));
       r_loss.push_back(rr.back().value[0]);
       if (rnd == 4) break;
@@ -4817,7 +4817,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
             "pl = E[(x, y) ~ Dte] px where px[i: 0..23] = xent(fwd(x)[i], y[i])\n";
         LowerOptions lob = lopts; lob.target_name = "pl";
         lob.post_solve_sel.clear(); lob.extra_eval_targets.clear();
-        auto rb = sel2metal::execute_sel_program(eval_b, dmb, lob, ropts);
+        auto rb = sel2metal::execute_sel_program(eval_b, dmb, lob, eff_ropts);
         for (int i = 0; i < 24; ++i) b_losses[static_cast<size_t>(b * 24 + i)] = rb[0].value[static_cast<size_t>(i)];
       }
       // Multiplicative weights / GRPO policy update on PI_cur
@@ -4869,7 +4869,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         "k_sim = klref(simpo)\ns_sim = score(simpo)\n"
         "k_orp = klref(orpo)\ns_orp = score(orpo)\n";
     lop.extra_eval_targets = {"s_ref", "k_dpo", "s_dpo", "k_ipo", "s_ipo", "k_sim", "s_sim", "k_orp", "s_orp"};
-    auto rp = sel2metal::execute_sel_program(spref, dm, lop, ropts);
+    auto rp = sel2metal::execute_sel_program(spref, dm, lop, eff_ropts);
     std::unordered_map<std::string, double> pm;
     for (const auto& tr : rp) if (!tr.value.empty()) pm[tr.name] = tr.value[0];
 
@@ -4885,7 +4885,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         "c_gr[k: 0..15] = curveGR[k]\nc_dr[k: 0..15] = curveDR[k]\n";
     logp.extra_eval_targets = {"k_ora", "s_ora", "k_rf", "s_rf", "k_lo", "s_lo", "k_gr", "s_gr",
                                "k_dr", "s_dr", "c_rf", "c_lo", "c_gr", "c_dr"};
-    auto rg = sel2metal::execute_sel_program(src, dm, logp, ropts);
+    auto rg = sel2metal::execute_sel_program(src, dm, logp, eff_ropts);
     std::unordered_map<std::string, std::vector<double>> gm;
     for (const auto& tr : rg) gm[tr.name] = tr.value;
 
@@ -5372,7 +5372,14 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
   std::map<std::string, const GalleryOutcome*> alpha_map;
   for (const auto& it : items) alpha_map[it.spec.name] = &it;
 
-  std::string backend_used = items.empty() ? "auto" : items.front().active_backend;
+  std::string metal_lbl, cpu_lbl;
+  for (const auto& it : items) {
+    if (it.active_backend.find("metal-") == 0) metal_lbl = it.active_backend;
+    else if (!it.active_backend.empty()) cpu_lbl = it.active_backend;
+  }
+  std::string backend_used = (!metal_lbl.empty() && !cpu_lbl.empty())
+                                 ? (metal_lbl + " + " + cpu_lbl)
+                                 : (!metal_lbl.empty() ? metal_lbl : (!cpu_lbl.empty() ? cpu_lbl : "auto"));
   double total_s = 0.0;
   for (const auto& it : items) total_s += it.solve_ms / 1000.0;
 
@@ -6643,8 +6650,15 @@ void write_benchmark_reports(
     const std::vector<CellRunResult>& cells,
     const std::unordered_map<std::string, PublishedBenchEntry>& pub_map) {
   fs::create_directories(out_dir);
-  std::string backend_used = cells.empty() ? "auto" : cells.front().active_backend;
-  bool gpu_live = (backend_used.find("metal-") == 0);
+  std::string metal_lbl, cpu_lbl;
+  for (const auto& c : cells) {
+    if (c.active_backend.find("metal-") == 0) metal_lbl = c.active_backend;
+    else if (!c.active_backend.empty()) cpu_lbl = c.active_backend;
+  }
+  std::string backend_used = (!metal_lbl.empty() && !cpu_lbl.empty())
+                                 ? (metal_lbl + " + " + cpu_lbl)
+                                 : (!metal_lbl.empty() ? metal_lbl : (!cpu_lbl.empty() ? cpu_lbl : "auto"));
+  bool gpu_live = !metal_lbl.empty();
 
   auto geomean_ratio = [&](const std::string& kind_filter, bool cold, bool vs_sel) {
     double log_sum = 0.0;

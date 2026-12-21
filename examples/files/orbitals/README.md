@@ -10,7 +10,7 @@
 
 Check: the energies match the closed forms to 5e-5; the clouds are draws from each solved orbital's own |ψ|².
 
-*argmin d3: objective 3.80053 via eigen, eigen, ||grad||_inf 4.3e-13, violation 8.8e-16  (4.43 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin d3: objective 3.80053 via eigen, eigen, ||grad||_inf 3.9e-13, violation 2.2e-16  (1.92 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{u}\ \int_{[-4,4]^3}\Big(\tfrac12|\nabla u|^2+\tfrac12 r^2u^2\Big)\quad\text{s.t.}\quad\int u^2=1\ \ \big(\text{and }\textstyle\int u\,u_j=0\text{ against the states below}\big)

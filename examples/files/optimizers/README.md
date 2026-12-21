@@ -10,13 +10,13 @@
 
 Check: the SEL sgd rule reproduces <code>via sgd</code> exactly.
 
-*argmin fit: objective 7.44071e-10 via rule(500), converged, ||grad||_inf 0.0011  (1.47 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin fit: objective 7.44071e-10 via rule(500), converged, ||grad||_inf 0.0011  (4.3 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `momentum` | 500 steps of heavy-ball momentum on the Rosenbrock function | **13.6 ms** | 0.97 s | **71.34x** | **1.2 ms** | 80.2 ms (`69.12x`) | 0.90 ms | `PASS 2.7e-15 <= 1e-12` |
+| `momentum` | 500 steps of heavy-ball momentum on the Rosenbrock function | **19.5 ms** | 0.97 s | **49.81x** | **1.1 ms** | 80.2 ms (`72.01x`) | 0.90 ms | `PASS 2.7e-15 <= 1e-12` |
 
 ```math
 \min_{p}\ (1-p_1)^2+100\,(p_2-p_1^2)^2,\qquad x_{k+1}=x_k-\eta\,(\beta\,m_k+\nabla f(x_k)),\ \ m_{k+1}=\beta\,m_k+\nabla f(x_k)

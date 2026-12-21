@@ -10,13 +10,13 @@
 
 Check: ladder == nodal solve == continued fraction (1e-10, heading for the golden-ratio conjugate); bridge |KCL| = 6e-11 with scipy's Newton pinned failing from a start the convex argmin shrugs off; rectifier vs stiff Radau 2.1e-3; both tunnel wells on the load line's roots.
 
-*argmin tran: objective 0.00276425 via lbfgs(300) >> newton(30), stationary, ||grad||_inf 7.8e-12  (1.85 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin tran: objective 0.00276425 via lbfgs(300) >> newton(30), stationary, ||grad||_inf 4.8e-13  (94.1 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `rectifier` | half-wave rectifier transient, 801 time points | **0.13 s** | 3.35 s | **25.92x** | **0.12 s** | 1.71 s (`14.32x`) | 0.17 s | `PASS 7.7e-14 <= 5e-03` |
+| `rectifier` | half-wave rectifier transient, 801 time points | **0.14 s** | 3.35 s | **23.36x** | **0.12 s** | 1.71 s (`14.50x`) | 0.17 s | `PASS 7.7e-14 <= 5e-03` |
 
 ```math
 \min_{v}\ \tfrac12\sum_e g_e\,(B^{\mathrm r}v+s^{\mathrm r})_e^2+\sum_d\Big(I_sV_T\big(e^{u_d/V_T}-1\big)-I_s\,u_d\Big),\qquad u=B^{\mathrm d}v+s^{\mathrm d}\quad\text{(the co-content; its stationarity is KCL)}

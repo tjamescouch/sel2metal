@@ -10,13 +10,13 @@
 
 Check: every route matches an independent NumPy/SciPy reference, and nonnegative TV halves the RMSE.
 
-*argmin tvct: objective 1.66656 via lbfgs(55), converged, ||grad||_inf 5.1e-04  (0.47 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin tvct: objective 1.66656 via lbfgs(55), converged, ||grad||_inf 5.1e-04  (0.46 s) · backend `metal-df64 (Apple M3 Ultra)`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `ct` | CT reconstruction, 48x48: ridge then total variation | **6.68 s** | 5.74 s | **0.86x** | **6.63 s** | 4.13 s (`0.62x`) | 0.63 s | `PASS 5.8e-15 <= 2e-03` |
+| `ct` | CT reconstruction, 48x48: ridge then total variation | **0.60 s** | 5.74 s | **9.65x** | **0.49 s** | 4.13 s (`8.47x`) | 0.63 s | `PASS 8.0e-15 <= 2e-03` |
 
 ```math
 \min_{x}\ \tfrac12\sum_{\text{rays}}w\,(Ax-p)^2+\tfrac{\lambda_2}{2}\|x\|^2\qquad\min_{x\ge 0}\ \tfrac12\sum_{\text{rays}}w\,(Ax-p)^2+\lambda_{\mathrm{TV}}\mathrm{TV}_\epsilon(x),\qquad p=-\log(I/I_0),\ \ w=I/I_0

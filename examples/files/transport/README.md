@@ -10,13 +10,13 @@
 
 Check: matches a log-domain Sinkhorn fixed point entrywise.
 
-*argmax plan: objective 0.157408 via lbfgs(2500), stationary, ||grad||_inf 1.5e-10  (0.23 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmax plan: objective 0.157408 via lbfgs(2500), stationary, ||grad||_inf 1.2e-10  (0.45 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `transport` | entropic optimal transport, 2200 x 1800 points | **16.6 s** | 2.82 s | **0.17x** | **16.3 s** | 0.99 s (`0.06x`) | 34.8 s | `PASS 2.3e-09 <= 1e-05` |
+| `transport` | entropic optimal transport, 2200 x 1800 points | **2.31 s** | 2.82 s | **1.22x** | **1.93 s** | 0.99 s (`0.51x`) | 34.8 s | `PASS 4.3e-10 <= 1e-05` |
 
 ```math
 \max_{f,\,g}\ f^{ \top}a+g^{ \top}b-\epsilon\sum_{i,j}a_i\,b_j\,e^{(f_i+g_j-c_{ij})/\epsilon},\qquad c_{ij}=\|X_i-Y_j\|^2\quad\text{(entropic optimal transport, dual)}

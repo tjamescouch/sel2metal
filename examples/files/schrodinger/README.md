@@ -10,13 +10,13 @@
 
 Check: harmonic well exact to 4e-12; the double-well tunnelling pair matches an independent eigensolver.
 
-*argmin w1: objective 0.948253 via AL[newton(30)], stationary, ||grad||_inf 4.6e-14, violation 4.0e-15  (36.0 ms) · backend `cpu-accelerate-f64`*
+*argmin w1: objective 0.948253 via AL[newton(30)], stationary, ||grad||_inf 4.6e-14, violation 4.0e-15  (35.1 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `double-well` | the two lowest levels of a quantum double well | **23.0 ms** | 5.95 s | **258.90x** | **12.7 ms** | 3.07 s (`242.30x`) | 2.9 ms | `PASS 9.6e-13 <= 1e-04` |
+| `double-well` | the two lowest levels of a quantum double well | **31.6 ms** | 5.95 s | **188.40x** | **12.4 ms** | 3.07 s (`247.70x`) | 2.9 ms | `PASS 9.6e-13 <= 1e-04` |
 
 ```math
 \min_{u_0}\ \int_{-6}^{6}\Big(\tfrac12\,u_0'(x)^2 + \tfrac12 x^2\,u_0(x)^2\Big)\,dx\quad\text{s.t.}\quad \int_{-6}^{6} u_0^2 = 1

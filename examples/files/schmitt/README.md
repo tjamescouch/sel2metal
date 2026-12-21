@@ -10,13 +10,13 @@
 
 Check: both waveforms match scipy's integration within 0.05 V, the plain gate's transitions carry >1.5 V of excess travel vs <0.05 V for the trigger, and the trigger switches exactly at its own VT+ = 2.01 V and VT− = 1.29 V.
 
-*argmin schmitt: objective 0.0061398 via lbfgs(220), converged, ||grad||_inf 5.5e-04  (2.07 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin schmitt: objective 0.00614004 via lbfgs(220), converged, ||grad||_inf 3.2e-04  (28.8 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `schmitt` | switching waveform of a comparator and a Schmitt trigger | **0.68 s** | 11.3 s | **16.55x** | **0.67 s** | 9.72 s (`14.58x`) | 79.3 ms | `PASS 4.4e-13 <= 5e-02` |
+| `schmitt` | switching waveform of a comparator and a Schmitt trigger | **3.80 s** | 11.3 s | **2.97x** | **0.63 s** | 9.72 s (`15.40x`) | 79.3 ms | `PASS 4.7e-13 <= 5e-02` |
 
 ```math
 \min_{v}\ \int_0^1\big(\tau\,\dot v+v-V_{dd}\,\sigma(G\,(v_+-v_{\mathrm{in}}))\big)^2\,dt,\qquad v_+=(1-\beta)V_{\mathrm{ref}}+\beta v,\quad\sigma(x)=\tfrac12(1+\tanh x)

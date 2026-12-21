@@ -10,13 +10,13 @@
 
 The whole problem is three lines:
 
-*argmin area: objective 1.16242 via lbfgs(100) >> newton(30), stationary, ||grad||_inf 1.3e-15  (0.90 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin area: objective 1.16242 via lbfgs(100) >> newton(30), stationary, ||grad||_inf 5.9e-17  (0.14 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `soapfilm` | minimal surface over a square, 48x48 | **0.15 s** | 4.36 s | **28.55x** | **0.14 s** | 1.29 s (`9.19x`) | 44.1 ms | `PASS 7.1e-15 <= 2e-03` |
+| `soapfilm` | minimal surface over a square, 48x48 | **0.16 s** | 4.36 s | **26.98x** | **0.14 s** | 1.29 s (`9.34x`) | 44.1 ms | `PASS 7.1e-15 <= 2e-03` |
 
 ```math
 \min_{v}\ \int_0^1\int_0^1 \sqrt{1 + u_x^2 + u_y^2}\;dx\,dy,\qquad u = g + x(1-x)\,y(1-y)\,v(x,y)

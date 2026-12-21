@@ -10,7 +10,7 @@
 
 Check: the solved model equals an independent numpy forward pass to 1e-12 and beats every n-gram yardstick.
 
-*argmin fit: objective 3.04577 via adam(lr=0.004, steps=130), converged, ||grad||_inf 0.018  (1.97 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin fit: objective 3.04577 via adam(lr=0.004, steps=130), converged, ||grad||_inf 0.018  (28.0 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{\theta}\ \mathbb E_{x}\ \tfrac1L\sum_t\mathrm{xent}\big(p_\theta(\cdot\mid x_{\le t}),\ x_{t+1}\big),\qquad\text{attention}=\mathrm{softmax}\Big(\tfrac{q\,k^{ \top}}{\sqrt{d_k}}+M\Big)v\ \ \text{with causal mask }M

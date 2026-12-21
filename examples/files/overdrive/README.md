@@ -10,13 +10,13 @@
 
 Check: the waveform matches scipy's integration of the same ODE to its periodic steady state (~2e-5), the clean gain lands on the RC closed form to 1%, THD climbs 9.4% → 17.9% with drive, and every even harmonic sits at the −100 dB floor.
 
-*argmin overdrive: objective 1.44467e-12 via AL[lbfgs(250) >> newton(30)], stationary, ||grad||_inf 5.0e-14, violation 1.2e-14  (5.37 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin overdrive: objective 1.44467e-12 via AL[lbfgs(250) >> newton(30)], stationary, ||grad||_inf 3.6e-15, violation 5.6e-16  (0.13 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `overdrive` | periodic steady state of a clipping op-amp circuit | **0.50 s** | 10.0 s | **20.12x** | **0.49 s** | 7.93 s (`16.27x`) | 68.1 ms | `PASS 1.6e-15 <= 2e-03` |
+| `overdrive` | periodic steady state of a clipping op-amp circuit | **0.50 s** | 10.0 s | **20.20x** | **0.48 s** | 7.93 s (`16.65x`) | 68.1 ms | `PASS 1.6e-15 <= 2e-03` |
 
 ```math
 \min_{u}\ \int_0^1\Big(\tfrac{v_{\mathrm{in}}-v_-}{R_{\mathrm{in}}}+\tfrac{v_{\mathrm{out}}-v_-}{R_f}+i_D(v_{\mathrm{out}}-v_-)+C_f\tfrac{d}{dt}(v_{\mathrm{out}}-v_-)\Big)^2dt\ \ \text{s.t.}\ u(0)=u(1),\qquad v_-=\tfrac{u}{A},\ v_{\mathrm{out}}=-V_{\mathrm{rail}}\tanh\tfrac{u}{V_{\mathrm{rail}}}

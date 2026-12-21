@@ -10,13 +10,13 @@
 
 Check: the scan matches a numpy loop to 4e-15, and the feed/kill rates are recovered to ten digits by differentiating through the rollout.
 
-*evaluated picture [128, 128]  (11.6 s, cpu-accelerate-f64) · backend `cpu-accelerate-f64`*
+*evaluated picture [128, 128]  (11.2 s, cpu-accelerate-f64) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `turing` | Gray-Scott reaction-diffusion, 128x128, 400 explicit steps | **0.36 s** | 2.54 s | **6.95x** | **0.33 s** | 1.53 s (`4.65x`) | 52.7 ms | `PASS 2.4e-15 <= 1e-11` |
+| `turing` | Gray-Scott reaction-diffusion, 128x128, 400 explicit steps | **0.35 s** | 2.54 s | **7.17x** | **0.32 s** | 1.53 s (`4.72x`) | 52.7 ms | `PASS 2.4e-15 <= 1e-11` |
 
 ```math
 u_t=D_u\Delta u-uv^2+f(1-u),\quad v_t=D_v\Delta v+uv^2-(f{+}k)v;\qquad\min_{f,k\ge0}\ \sum_{ij}\big(u^{f,k}-u\big)^2+\big(v^{f,k}-v\big)^2\ \ \text{at }t=T_0{+}W

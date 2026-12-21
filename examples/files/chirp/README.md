@@ -10,13 +10,13 @@
 
 Check: scipy's least squares to 1e-6, and a Fourier scan of what each fit leaves.
 
-*argmin two: objective 0.127132 via lbfgs(2500) >> newton(30), stationary, ||grad||_inf 5.4e-13  (1.23 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin two: objective 0.127132 via lbfgs(2500) >> newton(30), stationary, ||grad||_inf 3.4e-13  (2.3 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `chirp` | nonlinear least squares, 160 samples, 8 parameters | **11.8 ms** | 1.43 s | **121.00x** | **2.1 ms** | 0.49 s (`228.60x`) | 2.2 ms | `PASS 5.7e-12 <= 1e-06` |
+| `chirp` | nonlinear least squares, 160 samples, 8 parameters | **19.6 ms** | 1.43 s | **72.91x** | **1.9 ms** | 0.49 s (`253.30x`) | 2.2 ms | `PASS 5.7e-12 <= 1e-06` |
 
 ```math
 \min_{a,b,d,\omega}\ \sum_i \Big(y_i - e^{-d\,t_i}\big(a\cos\omega t_i + b\sin\omega t_i\big)\Big)^2

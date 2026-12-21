@@ -10,13 +10,13 @@
 
 Check: the two selections meet, scipy's linear program agrees, and every round trip is multiplied out in exact fractions.
 
-*max trade: objective 0.00399736 via AL[lbfgs(2500)], stationary, ||grad||_inf 1.4e-13, violation 5.8e-11  (0.12 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*max trade: objective 0.00399736 via AL[lbfgs(2500)], stationary, ||grad||_inf 3.9e-16  (1.1 ms) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `arbitrage` | currency arbitrage LP, 4 currencies (16 unknowns) | **12.0 ms** | 2.72 s | **226.70x** | **1.3 ms** | 0.30 s (`226.70x`) | 0.62 ms | `PASS 2.0e-13 <= 2e-07` |
+| `arbitrage` | currency arbitrage LP, 4 currencies (16 unknowns) | **19.0 ms** | 2.72 s | **143.00x** | **1.1 ms** | 0.30 s (`256.90x`) | 0.62 ms | `PASS 2.0e-13 <= 2e-07` |
 
 ```math
 \max_{0\le x\le 1}\ \sum_{ij}(G_{ij}-1)\,x_{ij}\ \ \text{s.t.}\ \ \sum_i G_{ij}x_{ij}\ge\sum_i x_{ji}\qquad=\qquad\min_{p\ge 1}\ \sum_{ij}\big(G_{ij}\,p_j-p_i\big)_+

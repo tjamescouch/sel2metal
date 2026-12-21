@@ -10,13 +10,13 @@
 
 Check: a DST spectral solve.
 
-*argmin field: objective -2.49032e-06 via newton(30), stationary, ||grad||_inf 1.7e-10  (1.36 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin field: objective -2.49032e-06 via newton(30), stationary, ||grad||_inf 6.3e-11  (1.58 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `trefoil` | electrostatic energy of a charged trefoil knot in a box | **6.26 s** | 11.0 s | **1.76x** | **6.21 s** | 5.03 s (`0.81x`) | 0.12 s | `PASS 1.1e-08 <= 2e-02` |
+| `trefoil` | electrostatic energy of a charged trefoil knot in a box | **2.57 s** | 11.0 s | **4.28x** | **1.62 s** | 5.03 s (`3.10x`) | 0.12 s | `PASS 1.1e-08 <= 2e-02` |
 
 ```math
 \min_{u}\ \int_{[0,1]^3}\Big(\tfrac12|\nabla u|^2-\rho\,u\Big),\quad u|_{\partial}=0,\qquad\rho=\tfrac1M\sum_k e^{-\|x-c_k\|^2/2s^2}\ \ \text{(}c_k\text{ on a trefoil knot)}

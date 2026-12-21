@@ -10,7 +10,7 @@
 
 Check: the chain matches the catenary to 1e-8, the bead rides the exact cycloid.
 
-*argmin time: objective 0.530884 via newton(30), stationary, ||grad||_inf 1.7e-15  (91.5 ms) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin time: objective 0.530884 via newton(30), stationary, ||grad||_inf 1.5e-16  (2.1 ms) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{y}\ \int_0^1\sqrt{\frac{1+y'^2}{2\,g\,y}}\,dx\qquad\text{(the brachistochrone: fastest descent)}

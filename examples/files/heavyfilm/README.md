@@ -10,7 +10,7 @@
 
 Check: a closed-form catenary to 1e-10, and an independent triangulated film whose limit is 1.992.
 
-*argmin film: objective 0.922297 via newton(30), stationary, ||grad||_inf 2.8e-16  (1.01 s) · backend `metal-df64 (Apple M3 Ultra)`*
+*argmin film: objective 0.922297 via newton(30), stationary, ||grad||_inf 2.1e-17  (0.17 s) · backend `cpu-accelerate-f64`*
 
 ```math
 \min_{v}\ \int_0^1\int_0^1 (1 + k\,u)\,\sqrt{1 + u_x^2 + u_y^2}\;dx\,dy,\qquad u = x(1-x)\,y(1-y)\,v(x,y)

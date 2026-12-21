@@ -10,13 +10,13 @@
 
 Check: eight Coulomb states land on −1/(2n²) (degenerate to 1e-7); every screened level matches a Richardson-extrapolated FD eigensolver; E(3s)&lt;E(3p)&lt;E(3d) and E(4s)&lt;E(3d) — the aufbau inversion — with every witness certified; twelve rungs solve via eigen (the global optimum, no start), and the three the eigen witness refuses to certify stay iterative — on 3d the refusal is earned, a 2e-4 gap pinned as a check.
 
-*argmin z3d: objective -0.0768565 via AL[newton(30)], stationary, ||grad||_inf 8.8e-13, violation 1.9e-14  (0.66 s) · backend `cpu-accelerate-f64`*
+*argmin z3d: objective -0.0768565 via AL[newton(30)], stationary, ||grad||_inf 8.8e-13, violation 1.9e-14  (0.67 s) · backend `cpu-accelerate-f64`*
 
 ## performance vs published `sel`
 
 | case | problem | `sel2metal` cold | `sel` cold | cold speedup | `sel2metal` warm | `sel` warm | `ref` warm | agreement |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `aufbau` | screened-atom 2p and 3p energies (radial eigenproblem) | **31.2 ms** | 6.90 s | **220.90x** | **21.4 ms** | 2.99 s (`139.90x`) | 28.0 ms | `PASS 8.6e-13 <= 2e-04` |
+| `aufbau` | screened-atom 2p and 3p energies (radial eigenproblem) | **39.6 ms** | 6.90 s | **174.10x** | **20.3 ms** | 2.99 s (`147.00x`) | 28.0 ms | `PASS 8.6e-13 <= 2e-04` |
 
 ```math
 E_{nl}=\min_u\int_0^{R_m}\Big(\tfrac12u'^2+\frac{l(l+1)}{2r^2}u^2-\frac{Z(r)}{r}u^2\Big)dr\quad\text{s.t.}\quad\int u^2=1,\ u\perp\text{same-}l\text{ states below}
