@@ -38,7 +38,7 @@ TEST_BIN    := $(BUILD)/test_sel2metal
 GEN_BIN     := $(BUILD)/gen_example_data
 GALLERY_BIN := $(BUILD)/make_gallery
 
-.PHONY: step all data test gallery bench check-closed clean clean-all fuzz
+.PHONY: step all data test gallery bench check-closed clean clean-all fuzz conformance
 
 all: $(BIN)
 
@@ -90,8 +90,30 @@ $(TEST_BIN): $(CORE_OBJS) $(BUILD)/test_main.o
 check-closed:
 	sh scripts/check_closed.sh
 
+# make conformance: sel's conformance suite ($$SEL_REPO/conformance/suite.json),
+# every case on the CPU reference. tests/conformance_gaps.txt lists what
+# sel2metal does not do. make conformance ONLY=root/ runs the cases that match.
+CONF_BIN := $(BUILD)/conformance
+
+$(BUILD)/conformance.o: tests/conformance.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(CONF_BIN): $(CORE_OBJS) $(BUILD)/conformance.o
+	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+
+conformance: $(CONF_BIN)
+	./$(CONF_BIN) $(ONLY)
+
+# The conformance suite asks for the CPU reference, which a FORCE_GPU build
+# does not have, so it runs in the ordinary build only.
+ifeq ($(FORCE_GPU),1)
 test: $(BIN) $(TEST_BIN) data check-closed
 	./$(TEST_BIN)
+else
+test: $(BIN) $(TEST_BIN) $(CONF_BIN) data check-closed
+	./$(TEST_BIN)
+	./$(CONF_BIN)
+endif
 
 gallery: $(GALLERY_BIN) data check-closed
 	BUILD=$(BUILD) FORCE_GPU=$(FORCE_GPU) sh scripts/make_gallery.sh

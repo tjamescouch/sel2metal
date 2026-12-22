@@ -1,0 +1,5 @@
+# Cases of sel's conformance suite that sel2metal does not pass.
+# id | refuses or differs | why. See tests/conformance.cpp.
+root/outer-selection-through-a-root | refuses | a selection solved via root inside another selection: every constrained inner selection is refused
+values/logdet | refuses | no logdet builtin
+values/sort | refuses | no sort builtin

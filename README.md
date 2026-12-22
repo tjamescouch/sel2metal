@@ -58,6 +58,18 @@ Links only macOS system frameworks (`Foundation`, `Metal`, `Accelerate`,
   step by step, so a second derivative through it works; `convection/rolls.sel`
   needs this.
 
+## Held to sel's conformance suite
+
+sel publishes [`conformance/suite.json`](https://github.com/tjamescouch/sel/tree/main/conformance):
+104 small programs, each with what must be true of it (a value within a
+tolerance, a verdict, a refusal, a syntax error). `make test` runs every one
+through this compiler on the CPU reference, after the unit tests; `make
+conformance ONLY=root/` runs the ones that match. 101 pass. The three that do
+not are in [`tests/conformance_gaps.txt`](tests/conformance_gaps.txt), each
+refused by name: `sort`, `logdet`, and a selection through a `via root`. A
+case that fails and is not on that list fails the build, and so does a listed
+case that starts passing.
+
 ## Build & Verify
 
 Requires macOS on Apple Silicon with Xcode Command Line Tools (`clang++` with
