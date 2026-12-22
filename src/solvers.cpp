@@ -526,6 +526,14 @@ int run_lbfgs_stage(GraphRunner& runner,
                     bool has_ineq = false) {
   const size_t D = layout.total_dim;
   const size_t m_hist = 24;
+  // A curvature pair (s, y) is kept while s.y is positive at all, as scipy's
+  // L-BFGS-B keeps it. The cosine of the angle between s and y is about
+  // 2 / sqrt(condition number) at worst, so asking for 1e-4 threw away the
+  // pairs an ill-conditioned problem is solved by: kan.sel took 23,455
+  // iterations where sel takes 3,525, and ran out of its 8,000. Inside an
+  // augmented Lagrangian the old bar stays: without it one of the fuzzer's
+  // constrained problems (bilin, seed 18) stops infeasible.
+  const double pair_angle = al ? 1e-4 : 1e-12;
   struct Pair {
     std::vector<double> s;
     std::vector<double> y;
@@ -588,7 +596,7 @@ int run_lbfgs_stage(GraphRunner& runner,
           yy_f += pr.y[i] * pr.y[i];
         }
       }
-      if (sy_f > 1e-4 * std::sqrt(ss_f * yy_f)) {
+      if (sy_f > pair_angle * std::sqrt(ss_f * yy_f)) {
         rho_h[j] = 1.0 / sy_f;
       }
     }
@@ -821,7 +829,7 @@ int run_lbfgs_stage(GraphRunner& runner,
     x = std::move(x_cand);
     vg = std::move(vg_cand);
 
-    if (sy > 1e-6 * sn * yn) {
+    if (sy > (al ? 1e-6 : pair_angle) * sn * yn) {
       if (hist.size() >= m_hist) hist.pop_front();
       hist.push_back(Pair{std::move(s_vec), std::move(y_vec), 1.0 / sy});
     }
