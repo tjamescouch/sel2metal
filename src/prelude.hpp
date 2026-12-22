@@ -29,6 +29,8 @@ roll(a, k)[i: 0..len(a)-1] = a[mod(i - k, len(a))]
 tan(x) = sin(x) / cos(x)
 cosh(x) = (exp(x) + exp(-x)) / 2
 sinh(x) = (exp(x) - exp(-x)) / 2
+acos(x) = atan2(sqrt((1 - x) (1 + x)), x)
+asin(x) = atan2(x, sqrt((1 - x) (1 + x)))
 
 clamp(x, lo, hi) = min(max(x, lo), hi)
 )SEL";

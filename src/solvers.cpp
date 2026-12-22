@@ -2243,6 +2243,201 @@ TargetResult solve_eigen_target(const CompiledTarget& target, const RunOptions& 
   return res;
 }
 
+// ------------------------------------------------------------------ Root Solver
+
+// via root: solve the equality constraints, F(x) = 0, with nothing to
+// minimise. Damped Gauss-Newton on the residual itself: a least-squares step
+// on the Jacobian by SVD (never on J^T J), halved until the residual's norm
+// falls. The same method, tolerances and words as sel's solvers/root.py.
+TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& opts) {
+  const auto& g = target.val_grad_graph;
+  FlatParamLayout layout(g.params);
+  const size_t N = layout.total_dim;
+  const size_t m = static_cast<size_t>(target.num_eq);
+  if (target.num_ineq > 0 || layout.any_bounds) {
+    throw RefuseError("'" + target.name +
+                      "': via root solves equations; it has inequality constraints");
+  }
+  if (m == 0) throw RefuseError("'" + target.name + "': via root has no equations to solve");
+  if (N > 4096) {
+    throw RefuseError("'" + target.name + "': via root supports up to 4096 unknowns (got " +
+                      std::to_string(N) + ")");
+  }
+
+  GraphRunner runner(g, opts, true);
+  ALContext off;  // objective and multipliers off: the gradient is J^T lam
+  off.active = true;
+  off.scale = 0.0;
+  off.rho = 0.0;
+  off.lam.assign(m, 0.0);
+  ALContext on = off;  // objective on, to read its value
+  on.scale = 1.0;
+
+  std::vector<double> x = layout.init_for_seed(g.params, false, 0);
+  {
+    std::mt19937_64 rng(0);
+    std::normal_distribution<double> nd(0.0, 1.0);
+    double f0 = eval_full_dataset_val_grad(runner, layout, x, &on, true, false).raw_obj;
+    for (int k = 0; k < 2; ++k) {
+      std::vector<double> q = x;
+      for (double& v : q) v += nd(rng);
+      double fq = eval_full_dataset_val_grad(runner, layout, q, &on, true, false).raw_obj;
+      if (fq != f0) {
+        throw RefuseError("'" + target.name +
+                          "': via root needs a constant objective, e.g. @[x] 0 st f(x) = 0");
+      }
+    }
+  }
+
+  auto residual = [&](const std::vector<double>& at) {
+    return eval_full_dataset_val_grad(runner, layout, at, &off, true, false).eq_res;
+  };
+  auto norm2 = [](const std::vector<double>& v) {
+    double s = 0.0;
+    for (double e : v) s += e * e;
+    return std::sqrt(s);
+  };
+  auto all_finite = [](const std::vector<double>& v) {
+    for (double e : v) {
+      if (!std::isfinite(e)) return false;
+    }
+    return true;
+  };
+
+  const int max_iter = (!target.strategy.stages.empty() && target.strategy.stages[0].steps > 0)
+                           ? target.strategy.stages[0].steps
+                           : 100;
+  // one solve from each seed's start; the smallest residual is the answer
+  const int seed_lo = target.strategy.has_seeds ? target.strategy.seed_lo : 0;
+  const int seed_hi = target.strategy.has_seeds ? target.strategy.seed_hi : 0;
+  std::vector<double> best_x, best_r;
+  int best_it = 0, best_rank = -1, best_seed = seed_lo;
+  double best_viol = std::numeric_limits<double>::infinity();
+  for (int seed = seed_lo; seed <= seed_hi; ++seed) {
+  if (target.strategy.has_seeds) x = layout.init_for_seed(g.params, true, seed);
+  std::vector<double> r = residual(x);
+  if (r.size() != m) throw std::runtime_error("via root: residual size mismatch");
+  int it = 0;
+  int rank = -1;
+  for (it = 1; it <= max_iter; ++it) {
+    std::vector<double> J = eval_eq_jacobian(runner, layout, x, m, 0);  // row-major [m x N]
+    if (!all_finite(J)) break;
+    // minimum-norm least-squares step p = argmin ||J p + r||
+    __LAPACK_int mm = static_cast<__LAPACK_int>(m), nn = static_cast<__LAPACK_int>(N), nrhs = 1;
+    __LAPACK_int ldb = std::max(mm, nn);
+    std::vector<double> A(m * N);
+    for (size_t i = 0; i < m; ++i) {
+      for (size_t j = 0; j < N; ++j) A[j * m + i] = J[i * N + j];
+    }
+    std::vector<double> b(static_cast<size_t>(ldb), 0.0);
+    for (size_t i = 0; i < m; ++i) b[i] = -r[i];
+    std::vector<double> sv(std::min(m, N));
+    double rcond = -1.0, wq = 0.0;
+    __LAPACK_int lrank = 0, lwork = -1, info = 0, iwq = 0;
+    dgelsd_(&mm, &nn, &nrhs, A.data(), &mm, b.data(), &ldb, sv.data(), &rcond, &lrank, &wq, &lwork,
+            &iwq, &info);
+    lwork = std::max<__LAPACK_int>(1, static_cast<__LAPACK_int>(wq));
+    std::vector<double> work(static_cast<size_t>(lwork));
+    std::vector<__LAPACK_int> iwork(static_cast<size_t>(std::max<__LAPACK_int>(1, iwq)));
+    dgelsd_(&mm, &nn, &nrhs, A.data(), &mm, b.data(), &ldb, sv.data(), &rcond, &lrank, work.data(),
+            &lwork, iwork.data(), &info);
+    if (info != 0) break;
+    rank = static_cast<int>(lrank);
+    std::vector<double> p(b.begin(), b.begin() + static_cast<ptrdiff_t>(N));
+
+    const double n0 = norm2(r);
+    double t = 1.0;
+    std::vector<double> cand(N), rn;
+    bool stepped = false;
+    while (t > 1e-10) {
+      for (size_t j = 0; j < N; ++j) cand[j] = x[j] + t * p[j];
+      rn = residual(cand);
+      if (all_finite(rn) && norm2(rn) <= (1.0 - 1e-4 * t) * n0) {
+        stepped = true;
+        break;
+      }
+      t *= 0.5;
+    }
+    if (!stepped) break;
+    x = cand;
+    r = rn;
+    double rmax = 0.0;
+    for (double e : r) rmax = std::max(rmax, std::abs(e));
+    if (rmax <= 1e-13 || t * norm2(p) <= 1e-12 * (1.0 + norm2(x))) break;
+  }
+  it = std::min(it, max_iter);
+  double seed_viol = 0.0;
+  for (double e : r) seed_viol = std::max(seed_viol, std::abs(e));
+  if (best_x.empty() || seed_viol < best_viol) {
+    best_viol = seed_viol;
+    best_x = x;
+    best_r = r;
+    best_it = it;
+    best_rank = rank;
+    best_seed = seed;
+  }
+  }
+  x = best_x;
+  const std::vector<double>& r = best_r;
+  const int it = best_it, rank = best_rank;
+
+  // with more equations than unknowns the best point has a residual: say whether this is it
+  std::vector<double> J = eval_eq_jacobian(runner, layout, x, m, 0);
+  std::vector<double> jtr(N, 0.0);
+  for (size_t i = 0; i < m; ++i) {
+    for (size_t j = 0; j < N; ++j) jtr[j] += J[i * N + j] * r[i];
+  }
+  const double slope = norm2(jtr) / std::max(norm2(J) * norm2(r), 1e-300);
+  const bool stationary = std::isfinite(slope) && slope <= 1e-6;
+  double viol = 0.0;
+  for (double e : r) viol = std::max(viol, std::abs(e));
+  const bool converged = viol <= 1e-6;  // sel's PRECISION.viol_tol in float64
+
+  TargetResult res;
+  res.name = target.name;
+  res.kind = TaskKind::Selection;
+  res.sel_kind = target.sel_kind;
+  res.active_backend = runner.active_label();
+  res.solver_chain = "root";
+  res.objective = eval_full_dataset_val_grad(runner, layout, x, &on, true, false).raw_obj;
+  res.grad_inf_norm = 0.0;
+  res.constraint_violation = viol;
+  res.iterations = it;
+  res.eval_calls = runner.calls;
+  res.winning_seed = best_seed;
+  const std::string size = std::to_string(m) + " equations, " + std::to_string(N) + " unknowns";
+  if (converged) {
+    res.status = "root";
+    res.note = "a root: " + size;
+    if (rank >= 0 && static_cast<size_t>(rank) < N) {
+      res.note += ", Jacobian rank " + std::to_string(rank) + ", so the root is not isolated";
+    }
+  } else {
+    res.status = "not a root";
+    std::ostringstream os;
+    if (stationary) {
+      os << "not a root: the closest point, largest residual " << std::scientific
+         << std::setprecision(1) << viol << "; " << size;
+    } else {
+      os << "not a root: stopped early; " << size;
+    }
+    res.note = os.str();
+  }
+
+  auto unflat = layout.unflatten(x);
+  for (size_t p = 0; p < g.params.size(); ++p) {
+    res.params.push_back(ParamResult{g.params[p].name, g.params[p].shape, unflat[p]});
+  }
+  if (target.sel_kind == "min" || target.sel_kind == "max") {
+    res.value_shape = {};
+    res.value = {res.objective};
+  } else if (res.params.size() == 1) {
+    res.value_shape = res.params[0].shape;
+    res.value = res.params[0].values;
+  }
+  return res;
+}
+
 // ------------------------------------------------------------------ Saddle Solver
 
 TargetResult solve_saddle_target(const CompiledTarget& target, const RunOptions& opts) {
@@ -2647,6 +2842,13 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
     return solve_saddle_target(target, opts);
   }
 
+  if (!target.strategy.stages.empty() && target.strategy.stages[0].method == "root") {
+    if (target.strategy.stages.size() > 1) {
+      throw RefuseError("'" + target.name + "': via root does not chain with other solvers");
+    }
+    return solve_root_target(target, opts);
+  }
+
   // TaskKind::Selection (unconstrained, box-bounded, or Augmented-Lagrangian constrained)
   FlatParamLayout layout(target.val_grad_graph.params);
   auto stages = resolve_stages(target, layout.total_dim);
@@ -2869,7 +3071,9 @@ std::string format_target_result(const TargetResult& res) {
   }
   os << std::defaultfloat << ", solver: \"" << res.solver_chain << "\""
      << ", status: " << res.status << ", iters: " << res.iterations
-     << ", evals: " << res.eval_calls << ", backend: \"" << res.active_backend << "\"}\n";
+     << ", evals: " << res.eval_calls << ", backend: \"" << res.active_backend << "\"";
+  if (!res.note.empty()) os << ", note: \"" << res.note << "\"";
+  os << "}\n";
   return os.str();
 }
 

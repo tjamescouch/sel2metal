@@ -49,7 +49,7 @@ struct TargetResult {
   std::string sel_kind = "argmin";
   std::string active_backend;
   std::string solver_chain;
-  std::string status; // "evaluated", "stationary", "refuted", "converged", "eigen", "saddle"
+  std::string status; // "evaluated", "stationary", "refuted", "converged", "eigen", "saddle", "root", "not a root"
 
   // For TaskKind::Evaluate, min/max scalar value queries, or single-tensor selections:
   Shape value_shape;
@@ -64,6 +64,7 @@ struct TargetResult {
   int winning_seed = 0;
   int opt_step = 0;
   std::vector<double> spectrum;
+  std::string note;  // via root: what was solved, and whether it is a root
   std::vector<ParamResult> params;
 };
 

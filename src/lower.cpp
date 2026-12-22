@@ -5596,6 +5596,7 @@ class Lowerer {
       if (auto* nm = std::get_if<EName>(&e->v)) {
         static const std::set<std::string> bare_solvers = {
             "lbfgs", "newton", "lsq", "adam", "sgd", "eigen", "grid", "nelder", "gda", "eg",
+            "root",
         };
         if (bare_solvers.count(nm->id)) {
           spec.stages.push_back(SolverStageSpec{nm->id == "lsq" ? "newton" : nm->id, 1e-2, 0});
@@ -5606,7 +5607,8 @@ class Lowerer {
       if (auto* call = std::get_if<ECall>(&e->v)) {
         auto* fn = std::get_if<EName>(&call->fn->v);
         if (!fn) throw RefuseError("invalid solver specification");
-        if (fn->id == "lbfgs" || fn->id == "newton" || fn->id == "lsq" || fn->id == "nelder") {
+        if (fn->id == "lbfgs" || fn->id == "newton" || fn->id == "lsq" || fn->id == "nelder" ||
+            fn->id == "root") {
           int steps = call->args.empty() ? 0 : static_cast<int>(eval_int_const(call->args[0], env));
           spec.stages.push_back(SolverStageSpec{fn->id == "lsq" ? "newton" : fn->id, 1e-2, steps});
           return;
@@ -6200,7 +6202,35 @@ class Lowerer {
                   if (out_dim > 0) coeff_shape.push_back(out_dim);
                   coeff_shape.insert(coeff_shape.end(), grid_ns.begin(), grid_ns.end());
 
-                  auto doms = infer_cheb_domains(sv.binder, sv.where_defs, sv.env, d);
+                  // Domains written in the unknown's own type (u: 0..1 -> R) are
+                  // the domain; with none written it is read off the integrals.
+                  std::vector<std::pair<double, double>> doms;
+                  {
+                    std::vector<TypePtr> arg_items;
+                    if (auto* tt = std::get_if<TTuple>(&tf->arg->v)) arg_items = tt->items;
+                    else arg_items.push_back(tf->arg);
+                    size_t given = 0;
+                    for (const auto& it : arg_items) {
+                      if (std::holds_alternative<TDomain>(it->v)) ++given;
+                    }
+                    if (given != 0 && given != arg_items.size()) {
+                      throw RefuseError("'" + bn.name +
+                                        "': give every variable a range or none, e.g. (0..1, 0..1) -> R");
+                    }
+                    for (const auto& it : arg_items) {
+                      auto* td = std::get_if<TDomain>(&it->v);
+                      if (!td) break;
+                      const auto& rng = std::get<EBinOp>(td->range->v);
+                      double lo = eval_float_const(rng.left, sv.env);
+                      double hi = eval_float_const(rng.right, sv.env);
+                      if (!(lo < hi)) {
+                        throw RefuseError("'" + bn.name + "': the domain " + to_ascii(td->range) +
+                                          " is empty");
+                      }
+                      doms.emplace_back(lo, hi);
+                    }
+                  }
+                  if (doms.empty()) doms = infer_cheb_domains(sv.binder, sv.where_defs, sv.env, d);
 
                   auto slot = std::make_shared<SlotDef>();
                   slot->name = bn.name;

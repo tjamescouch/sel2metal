@@ -258,6 +258,8 @@ class PrinterImpl {
             return s + ")";
           } else if constexpr (std::is_same_v<T, TFun>) {
             return print_type(x.arg) + " " + op("->") + " " + print_type(x.res);
+          } else if constexpr (std::is_same_v<T, TDomain>) {
+            return ex(x.range);
           }
         },
         t->v);
