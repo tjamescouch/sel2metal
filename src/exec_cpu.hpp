@@ -17,6 +17,11 @@ struct ExecutionInputs {
 // with `g.outputs`.
 std::vector<std::vector<double>> execute_ir_cpu(const IRGraph& g, const ExecutionInputs& in);
 
+// Large element-wise operations are split over threads (on by default). Off,
+// every operation runs on the calling thread; the results are the same bits
+// either way, which tests/test_main.cpp checks.
+void set_cpu_parallel(bool on);
+
 // Evaluates parameter- and input-independent subgraphs once at compile time and replaces
 // their frontier outputs with OpKind::Const nodes.
 void fold_constants(IRGraph& g);

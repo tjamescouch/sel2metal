@@ -1875,6 +1875,48 @@ flow via lbfgs
   CHECK(res[0].iterations < 2500);
 }
 
+// The CPU executor splits large element-wise work over threads (2^18 values
+// or more: exp, + - * /, row sums, sums over a leading axis, batched
+// products). The answer must be the same bits as on one thread, and right.
+void test_cpu_threads_give_the_same_bits() {
+  const char* src = R"(
+T[i: 0..599, j: 0..599] = exp(0.3 (i + j) / 1200)
+c[j: 0..599] = +[i: 0..599] exp(0 - (i + j) / 600)
+r[i: 0..599] = +[j: 0..599] T[i, j] / (1 + j)
+f = @[x: [1]] +[i: 0..599] +[j: 0..599] (exp(x[0] (i + j) / 1200) - T[i, j])^2
+f via newton start x: [0.1]
+)";
+  LowerOptions lo;
+  lo.target_names = {"f", "c", "r"};
+  auto run = [&](bool threads) {
+    set_cpu_parallel(threads);
+    auto res = execute_sel_program(src, {}, lo, cpu_run_opts());
+    set_cpu_parallel(true);
+    return res;
+  };
+  auto many = run(true), one = run(false);
+  CHECK(many.size() == 3 && one.size() == 3);
+  std::cout << "    360,000-element solve: x = " << std::setprecision(15)
+            << many[0].params[0].values[0] << ", " << many[0].status << "\n";
+  CHECK_NEAR(many[0].params[0].values[0], 0.3, 1e-9);
+  CHECK(many[0].status == "stationary");
+  // the same bits, not merely close
+  CHECK(many[0].params[0].values[0] == one[0].params[0].values[0]);
+  CHECK(many[0].objective == one[0].objective);
+  CHECK(many[1].value == one[1].value);
+  CHECK(many[2].value == one[2].value);
+  // and the sums are the sums: a column of c is exp(-j/600) times a geometric series
+  double series = 0.0;
+  for (int i = 0; i < 600; ++i) series += std::exp(-i / 600.0);
+  CHECK(many[1].value.size() == 600);
+  for (int j : {0, 1, 299, 599}) {
+    CHECK_NEAR(many[1].value[static_cast<size_t>(j)], std::exp(-j / 600.0) * series, 1e-10);
+  }
+  double row0 = 0.0;
+  for (int j = 0; j < 600; ++j) row0 += std::exp(0.3 * j / 1200.0) / (1 + j);
+  CHECK_NEAR(many[2].value[0], row0, 1e-10);
+}
+
 void test_metal_first_order_device_resident_parity() {
   const std::string mb_prog = R"(
 X = [[0.2, -0.5, 0.8],
@@ -2070,6 +2112,8 @@ int main() {
              test_ill_conditioned_quadratic_reaches_its_minimum);
     run_test("via lbfgs finishes an ill-conditioned quadratic (conjugate gradients)",
              test_lbfgs_finishes_an_ill_conditioned_quadratic);
+    run_test("CPU executor: threads give the same bits as one thread",
+             test_cpu_threads_give_the_same_bits);
     run_test("Metal device-resident Adam & SGD: F32/DF64 parity, bounds, aliasing, chunked resume",
              test_metal_first_order_device_resident_parity);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
