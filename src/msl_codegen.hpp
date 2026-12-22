@@ -75,6 +75,7 @@ struct MetalGraphPlan {
 
 struct CompiledMSL {
   Precision precision = Precision::F32;
+  bool reuse_buffers = true;
   std::string msl_source;
   MetalGraphPlan root_plan;
 };
@@ -86,6 +87,10 @@ struct CodegenOptions {
   // Compute a chain of elementwise operations in one kernel (see fused_into_reader).
   // Off gives one kernel and one buffer per node, as before; the two must agree.
   bool fuse_elementwise = true;
+  // Pack non-overlapping transient intermediate buffers into shared physical MTLBuffer slots.
+  bool reuse_buffers = true;
+  // Emit hardware simdgroup_matrix<float, 8, 8> register-tiled GEMM / BatchedMatMul in F32.
+  bool use_simdgroup_matmul = true;
 };
 
 CompiledMSL compile_msl(const IRGraph& g, const CodegenOptions& opts = {});

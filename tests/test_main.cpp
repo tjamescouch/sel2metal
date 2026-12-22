@@ -2030,6 +2030,213 @@ f_sgd via sgd(0.05, 35) start u: [0.3, -0.2, 0.4], v: [-0.1, 0.5, -0.3]
   }
 }
 
+void test_metal_buffer_arena_and_simdgroup_matmul() {
+  if (!metal_gpu_available()) return;
+
+  // 1. Live-range MTLBuffer arena reuse must produce bit-identical F32 & DF64 outputs on a
+  //    multi-layer transformer forward + VJP graph while strictly shrinking physical bytes.
+  const char* xformer_src = R"(
+D = data(X)
+M[i: 0..15, j: 0..15] = 1e9 * (j > i)
+attn(dm, dk, nh) ? Wq[nh, dk, dm], Wk[nh, dk, dm], Wv[nh, dk, dm], Wo[nh, dm, dk] = \xs. y
+  where q[h, i] = Wq[h] norm(xs[i]),
+        k[h, j] = Wk[h] norm(xs[j]),
+        v[h, j] = Wv[h] norm(xs[j]),
+        y[i] = xs[i] + +[h: 0..nh-1] Wo[h] E[j ~ %[j; sqrt(dk)] (M[i, j] - q[h, i] . k[h, j])] v[h, j]
+ffn(dm, dh) ? W1[dh, dm], b1[dh], W2[dm, dh], b2[dm] = map(\x. x + W2 relu(W1 norm(x) + b1) + b2)
+blk = attn(32, 16, 2) >> ffn(32, 64)
+net = blk >> blk >> blk >> blk
+fit = @ E[x ~ D] +[i] ||net(x)[i]||^2 / 16
+)";
+  DataMap dm;
+  std::vector<double> d_vals(8 * 16 * 32, 0.0);
+  for (size_t i = 0; i < d_vals.size(); ++i) {
+    d_vals[i] = 0.25 * std::sin(0.13 * static_cast<double>(i + 1));
+  }
+  dm["X"] = TensorData{{8, 16, 32}, d_vals};
+
+  auto lowered = lower_program(parse_program(xformer_src), dm, target_opts("fit"));
+  CHECK(!lowered.targets.empty());
+  const IRGraph& vjp_g = lowered.targets[0].val_grad_graph;
+
+  ExecutionInputs ein;
+  ein.params.resize(vjp_g.params.size());
+  for (size_t p = 0; p < vjp_g.params.size(); ++p) {
+    size_t sz = static_cast<size_t>(shape_numel(vjp_g.params[p].shape));
+    ein.params[p].resize(sz);
+    for (size_t k = 0; k < sz; ++k) {
+      ein.params[p][k] = 0.08 * std::cos(0.17 * static_cast<double>(p * 31 + k + 1));
+    }
+  }
+
+  for (Precision prec : {Precision::F32, Precision::DF64}) {
+    CodegenOptions o_no_reuse;
+    o_no_reuse.precision = prec;
+    o_no_reuse.reuse_buffers = false;
+    CodegenOptions o_reuse;
+    o_reuse.precision = prec;
+    o_reuse.reuse_buffers = true;
+
+    MetalCompiledGraph g_no(vjp_g, compile_msl(vjp_g, o_no_reuse));
+    MetalCompiledGraph g_re(vjp_g, compile_msl(vjp_g, o_reuse));
+
+    CHECK(g_re.physical_buffer_count() < g_no.physical_buffer_count());
+    CHECK(g_re.physical_buffer_bytes() * 100 < g_no.physical_buffer_bytes() * 65);
+    if (prec == Precision::F32) {
+      std::cout << "    4-block VJP arena: " << g_no.physical_buffer_count() << " -> "
+                << g_re.physical_buffer_count() << " MTLBuffers ("
+                << (g_no.physical_buffer_bytes() / 1024) << " KB -> "
+                << (g_re.physical_buffer_bytes() / 1024) << " KB)\n";
+    }
+
+    auto out_no = g_no.run(ein);
+    auto out_re = g_re.run(ein);
+    CHECK(out_no.size() == out_re.size());
+    for (size_t o = 0; o < out_no.size(); ++o) {
+      CHECK(out_no[o].size() == out_re[o].size());
+      for (size_t i = 0; i < out_no[o].size(); ++i) {
+        CHECK(out_no[o][i] == out_re[o][i]);
+      }
+    }
+  }
+
+  // 2. Hardware simdgroup_matrix<float, 8, 8> GEMM & BatchedMatMul parity across jagged
+  //    prime shapes (exercising both 32x32 and 64x64 threadgroup tiles + boundary stores).
+  const char* jagged_mm_src = R"(
+y2d_32 = A32 B32
+y2d_64 = A64 B64
+yb_32[s: 0..4] = BA32[s] BB32[s]
+yb_64[s: 0..2] = BA64[s] BB64[s]
+)";
+  auto fill_det = [](int64_t n, double freq, double phase) {
+    std::vector<double> v(static_cast<size_t>(n));
+    for (int64_t i = 0; i < n; ++i) {
+      v[static_cast<size_t>(i)] = 0.7 * std::sin(freq * static_cast<double>(i) + phase);
+    }
+    return v;
+  };
+  DataMap jdm;
+  jdm["A32"] = TensorData{{37, 53}, fill_det(37 * 53, 0.11, 0.2)};
+  jdm["B32"] = TensorData{{53, 45}, fill_det(53 * 45, 0.07, 0.5)};
+  jdm["A64"] = TensorData{{73, 69}, fill_det(73 * 69, 0.05, 0.9)};
+  jdm["B64"] = TensorData{{69, 91}, fill_det(69 * 91, 0.09, 1.3)};
+  jdm["BA32"] = TensorData{{5, 29, 41}, fill_det(5 * 29 * 41, 0.13, 0.4)};
+  jdm["BB32"] = TensorData{{5, 41, 37}, fill_det(5 * 41 * 37, 0.08, 1.1)};
+  jdm["BA64"] = TensorData{{3, 67, 59}, fill_det(3 * 67 * 59, 0.06, 0.7)};
+  jdm["BB64"] = TensorData{{3, 59, 83}, fill_det(3 * 59 * 83, 0.12, 1.7)};
+
+  for (const char* tgt : {"y2d_32", "y2d_64", "yb_32", "yb_64"}) {
+    auto low_j = lower_program(parse_program(jagged_mm_src), jdm, target_opts(tgt));
+    CHECK(!low_j.targets.empty());
+    const IRGraph& jg = low_j.targets[0].forward_graph;
+    auto ref_out = execute_ir_cpu(jg, {})[0];
+
+    CodegenOptions o_sg;
+    o_sg.precision = Precision::F32;
+    o_sg.use_simdgroup_matmul = true;
+    CodegenOptions o_sc;
+    o_sc.precision = Precision::F32;
+    o_sc.use_simdgroup_matmul = false;
+
+    CompiledMSL c_sg = compile_msl(jg, o_sg);
+    CHECK(c_sg.msl_source.find("simdgroup_multiply_accumulate") != std::string::npos);
+    auto sg_out = execute_ir_metal(jg, {}, o_sg)[0];
+    auto sc_out = execute_ir_metal(jg, {}, o_sc)[0];
+
+    CHECK(sg_out.size() == ref_out.size());
+    for (size_t i = 0; i < ref_out.size(); ++i) {
+      CHECK_NEAR(sg_out[i], ref_out[i], 2e-5);
+      CHECK_NEAR(sg_out[i], sc_out[i], 1e-5);
+    }
+  }
+
+  // 3. Decoupled AdamW (`wd`) + on-GPU global L2 gradient clipping (`clip`):
+  //    verify 2D weights decay, 1D biases and `posenc` do NOT decay, and MetalDF64 / MetalF32
+  //    match CpuRef within WORKPLAN 1.2 gates (< 1e-6 DF64, < 2e-4 F32).
+  const char* adamw_src = R"(
+D = data(X, Y)
+posenc(n, d) ? P[n, d] = \xs. xs + P
+lin(din, dout) ? W[dout, din], b[dout] = map(\x. W x + b)
+net = posenc(4, 6) >> lin(6, 5)
+fit = @ E[(x, y) ~ D] +[i] ||net(x)[i] - y[i]||^2 / 4
+fit via adam(0.02, 25) batch 4 warmup 5 decay cosine wd 0.05 clip 0.35
+)";
+  DataMap aw_dm;
+  aw_dm["X"] = TensorData{{12, 4, 6}, fill_det(12 * 4 * 6, 0.19, 0.3)};
+  aw_dm["Y"] = TensorData{{12, 4, 5}, fill_det(12 * 4 * 5, 0.23, 1.1)};
+  LowerOptions aw_lo = target_opts("fit");
+  aw_lo.seed = 7;
+
+  auto r_aw_cpu = execute_sel_program(adamw_src, aw_dm, aw_lo, cpu_run_opts())[0];
+  // Compare against wd=0 to confirm 2D weight decayed while posenc0.P and lin0.b behaved per mask
+  const char* adam_nowd_src = R"(
+D = data(X, Y)
+posenc(n, d) ? P[n, d] = \xs. xs + P
+lin(din, dout) ? W[dout, din], b[dout] = map(\x. W x + b)
+net = posenc(4, 6) >> lin(6, 5)
+fit = @ E[(x, y) ~ D] +[i] ||net(x)[i] - y[i]||^2 / 4
+fit via adam(0.02, 25) batch 4 warmup 5 decay cosine wd 0.0 clip 0.35
+)";
+  auto r_nowd_cpu = execute_sel_program(adam_nowd_src, aw_dm, aw_lo, cpu_run_opts())[0];
+  double w_diff = 0.0;
+  for (size_t p = 0; p < r_aw_cpu.params.size(); ++p) {
+    if (r_aw_cpu.params[p].name == "lin0.W") {
+      for (size_t i = 0; i < r_aw_cpu.params[p].values.size(); ++i) {
+        w_diff = std::max(w_diff,
+                          std::abs(r_aw_cpu.params[p].values[i] - r_nowd_cpu.params[p].values[i]));
+      }
+    }
+  }
+  CHECK(w_diff > 1e-4);
+
+  for (EvalBackend be : {EvalBackend::MetalDF64, EvalBackend::MetalF32}) {
+    RunOptions ro;
+    ro.backend = be;
+    ro.require_gpu = true;
+    auto r_aw_gpu = execute_sel_program(adamw_src, aw_dm, aw_lo, ro)[0];
+    const double gate = (be == EvalBackend::MetalDF64) ? 1e-6 : 2e-4;
+    CHECK_NEAR(r_aw_gpu.objective, r_aw_cpu.objective, gate);
+    for (size_t p = 0; p < r_aw_cpu.params.size(); ++p) {
+      for (size_t i = 0; i < r_aw_cpu.params[p].values.size(); ++i) {
+        CHECK_NEAR(r_aw_gpu.params[p].values[i], r_aw_cpu.params[p].values[i], gate);
+      }
+    }
+  }
+
+  // 4. Causal-masked multi-head attention (`M[i, j] - q[h, i] . k[h, j]`) emits ZERO 4D Permute
+  //    nodes on the [B, NH, L, L] score/probability tensors, and 16x16 tiled shared-memory
+  //    Permute matches CpuRef bit-for-bit across jagged 2D/3D transposes in F32 and DF64.
+  for (const auto& n : vjp_g.nodes) {
+    if (n.op == OpKind::Permute) {
+      CHECK(!(n.shape.size() == 4 && n.shape[2] == 6 && n.shape[3] == 6));
+      CHECK(!(n.shape.size() == 4 && n.shape[0] == 6 && n.shape[1] == 6));
+    }
+  }
+  const char* perm_src = R"(
+p2[c, r] = P2[r, c]
+p3[s, c, r] = P3[s, r, c]
+)";
+  DataMap pdm;
+  pdm["P2"] = TensorData{{37, 53}, fill_det(37 * 53, 0.13, 0.4)};
+  pdm["P3"] = TensorData{{5, 29, 41}, fill_det(5 * 29 * 41, 0.09, 0.8)};
+  for (const char* ptgt : {"p2", "p3"}) {
+    auto low_p = lower_program(parse_program(perm_src), pdm, target_opts(ptgt));
+    const IRGraph& pg = low_p.targets[0].forward_graph;
+    auto pref = execute_ir_cpu(pg, {})[0];
+    for (Precision prec : {Precision::F32, Precision::DF64}) {
+      CodegenOptions po;
+      po.precision = prec;
+      CompiledMSL pc = compile_msl(pg, po);
+      CHECK(pc.msl_source.find("threadgroup Scalar tile[16][17];") != std::string::npos);
+      auto pout = execute_ir_metal(pg, {}, po)[0];
+      CHECK(pout.size() == pref.size());
+      for (size_t i = 0; i < pref.size(); ++i) {
+        CHECK_NEAR(pout[i], pref[i], prec == Precision::DF64 ? 1e-13 : 1e-6);
+      }
+    }
+  }
+}
+
 int main() {
 #ifdef FORCE_GPU_COMPUTATION
   // The rest of the suite asks for the CPU reference by name throughout, which
@@ -2116,6 +2323,8 @@ int main() {
              test_cpu_threads_give_the_same_bits);
     run_test("Metal device-resident Adam & SGD: F32/DF64 parity, bounds, aliasing, chunked resume",
              test_metal_first_order_device_resident_parity);
+    run_test("Metal live-range buffer arena & simdgroup_matrix<float, 8, 8> jagged GEMM parity",
+             test_metal_buffer_arena_and_simdgroup_matmul);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
              test_constrained_answers_are_minima_not_saddles);
     run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",

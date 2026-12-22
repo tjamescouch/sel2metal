@@ -236,6 +236,8 @@ struct StrategySpec {
   int opt_step_offset = 0;     // global steps completed before this run (`opt::step` / `<target>.opt_step`)
   int opt_horizon_steps = 0;   // global schedule horizon (`opt::horizon_steps` / `<target>.opt_horizon_steps`)
   double opt_min_lr_ratio = 0.0; // cosine floor ratio (`opt::min_lr_ratio` / `<target>.opt_min_lr_ratio`)
+  double weight_decay = 0.0;   // `wd W` or `opt::weight_decay` (decoupled weight decay on 2D+ non-posenc weights)
+  double grad_clip = 0.0;      // `clip C` or `opt::grad_clip` (global L2 gradient norm clip)
   int quad_points = 0;         // `quad N`
   int samples = 64;            // `samples N`
   int iterations = 0;          // `iterations K` (for iterated selection recurrences)
