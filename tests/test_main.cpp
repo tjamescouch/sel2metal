@@ -1075,14 +1075,20 @@ void test_published_pages_say_how_they_ran() {
 
   // each page prints the program that ran, and says where it is not sel's
   const std::string manifest = read_file_str("examples/manifest.json");
-  int changed_pages = 0;
+  int changed_pages = 0, extended_pages = 0;
   for (const auto& dir : fs::directory_iterator("examples/files")) {
     const std::string nm = dir.path().filename().string();
     if (!dir.is_directory() || nm == "benchmark") continue;
     const std::string page = read_file_str(dir.path() / "README.md");
     const bool says_changed = page.find("**Changed from sel's `") != std::string::npos;
     const bool says_same = page.find("`, unchanged.") != std::string::npos;
-    bool ok = count(page, "## The program that ran") == 1 && says_changed != says_same &&
+    // sel's program whole, with lines after it: said as that, in both places
+    const bool says_added = page.find("`, with lines added. Nothing of sel's is") != std::string::npos;
+    extended_pages += says_added;
+    bool ok = count(page, "## The program that ran") == 1 &&
+              (says_changed + says_same + says_added) == 1 &&
+              (page.find("| program | sel's, with ") != std::string::npos) == says_added &&
+              (!says_added || page.find("```diff\n- ") == std::string::npos) &&
               page.find("the program as it ran") != std::string::npos &&
               page.find("live-imported") == std::string::npos &&
               // the KPI row and the section agree
@@ -1093,8 +1099,13 @@ void test_published_pages_say_how_they_ran() {
     CHECK(ok);
     changed_pages += says_changed;
   }
-  CHECK(changed_pages == count(manifest, "\"program_changed\": true"));
-  CHECK(changed_pages + count(manifest, "\"program_changed\": false") == 70);
+  CHECK(changed_pages + extended_pages == count(manifest, "\"program_changed\": true"));
+  std::cout << "    programs: " << changed_pages << " changed from sel's, " << extended_pages
+            << " with lines added, " << 70 - changed_pages - extended_pages << " as sel ships them\n";
+  // the cuts made for build speed are gone: what is still changed is listed in
+  // tools/make_gallery.mm with the reason, and the list may only shrink
+  CHECK(changed_pages <= 7);
+  CHECK(changed_pages + extended_pages + count(manifest, "\"program_changed\": false") == 70);
   CHECK(index.find("Check: ") == std::string::npos);
   CHECK(index.find("live-imported program") == std::string::npos);
   // one known change, so a diff that goes quiet is noticed

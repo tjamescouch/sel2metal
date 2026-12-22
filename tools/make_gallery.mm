@@ -2012,6 +2012,19 @@ struct GalleryOutcome {
   std::string drawing_lines;
   std::string data_note;
   bool program_changed() const { return !removed.empty() || !added.empty() || !data_changes.empty(); }
+  // sel's program whole, with lines after it that read the answer out for the
+  // figure: nothing of sel's was taken away or altered.
+  bool program_only_extended() const {
+    return removed.empty() && data_changes.empty() && !added.empty();
+  }
+  bool program_altered() const { return program_changed() && !program_only_extended(); }
+  std::string program_word() const {
+    if (program_only_extended()) {
+      return "sel's, with " + std::to_string(added.size()) +
+             (added.size() == 1 ? " line" : " lines") + " added to read the answer out";
+    }
+    return program_changed() ? "**changed from sel's** before it ran" : "sel's, unchanged";
+  }
 };
 
 const std::vector<GallerySpec>& all_gallery_specs() {
@@ -2269,8 +2282,14 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     dm = sel2metal::load_data_file((data_root / spec.npz_rel).string());
   }
 
-  // Gallery-only discretization / step budgets for interactive gallery build speed (`make bench`
-  // runs unmodified full-scale benchmark programs):
+  // Programs the gallery does not yet run as sel ships them. Each was tried
+  // uncut on 22 Dec 2026; these are the ones left, with what happened:
+  //   orbitals   204.6 s as shipped (cheb(16,16,16)), against 1.2 s cut
+  //   bec        82 s as shipped and still not stationary
+  //   helium     over 240 s as shipped
+  //   elastica   sel's start is the straight rod, where the solve stays (refuted)
+  //   dicom, heavyfilm, stories   their data or a constant is changed, not tried
+  // Every other example runs sel's program, with at most lines added.
   auto repl_all = [&](const std::string& from, const std::string& to) {
     size_t pos = 0;
     while ((pos = src.find(from, pos)) != std::string::npos) {
@@ -2284,15 +2303,10 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   } else if (nm == "bec") {
     repl_all("lbfgs >> lbfgs >> lbfgs disc u: cheb(34, 34), v: cheb(34, 34) quad 50",
              "lbfgs(360) disc u: cheb(22, 22), v: cheb(22, 22) quad 32");
-  } else if (nm == "maxwell") {
-    repl_all("cheb(12, 16, 16)", "cheb(10, 12, 12)");
-    repl_all("quad 22", "quad 18");
-  } else if (nm == "trefoil") {
-    repl_all("cheb(12, 12, 12) quad 32", "cheb(10, 10, 10) quad 20");
-  } else if (nm == "ct" || nm == "dicom") {
+  } else if (nm == "dicom") {
     repl_all("ridge via newton", "ridge via lbfgs(55)");
     repl_all("tvct  via lbfgs", "tvct  via lbfgs(55)");
-    if (nm == "dicom" && dm.count("I") && dm.count("th") && dm["I"].shape.size() == 2 &&
+    if ( dm.count("I") && dm.count("th") && dm["I"].shape.size() == 2 &&
         dm["I"].shape[0] == 90) {
       int64_t S = dm["I"].shape[1];
       std::vector<double> I_sub(static_cast<size_t>(30 * S)), th_sub(30);
@@ -2311,11 +2325,6 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       dm["ltv"] = TensorData{{}, {0.008}};
       dm["eps"] = TensorData{{}, {1e-5}};
     }
-  } else if (nm == "allencahn") {
-    repl_all("lbfgs(500) >> newton disc v: cheb(18, 18) quad 28",
-             "lbfgs(200) >> newton disc v: cheb(12, 12) quad 18");
-    repl_all("lbfgs(400) seeds 3 disc u: cheb(16, 16) quad 24",
-             "lbfgs(160) seeds 3 disc u: cheb(12, 12) quad 16");
   } else if (nm == "helium") {
     repl_all("lbfgs >> newton disc v: cheb(6, 6, 6) quad 20 start v: one",
              "eigen disc v: cheb(6, 6, 6) quad 12");
@@ -2323,18 +2332,6 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
              "eigen disc w: cheb(6, 6, 6) quad 12");
     repl_all("lbfgs >> newton disc va: cheb(6, 6, 6) quad 20 start va: one",
              "eigen disc va: cheb(6, 6, 6) quad 12");
-  } else if (nm == "h2plus") {
-    repl_all("cheb(20, 10) quad 56", "cheb(12, 8) quad 28");
-  } else if (nm == "aufbau") {
-    repl_all("cheb(88) quad 150", "cheb(44) quad 80");
-  } else if (nm == "stokes") {
-    repl_all("cheb(14, 12)", "cheb(10, 10) quad 22");
-  } else if (nm == "geodesic") {
-    repl_all("T   = 128", "T   = 36");
-    repl_all("via lbfgs", "via lbfgs(220)");
-  } else if (nm == "routes") {
-    repl_all("lbfgs(400) >> newton disc h: cheb(28) quad 240",
-             "lbfgs(160) >> newton disc h: cheb(24) quad 120");
   } else if (nm == "elastica") {
     repl_all("elastica via newton disc th: cheb(20) quad 48",
              "b0(s) = 2.1 * sqrt(max(0.01, 1.0 - 9.8696044 / lam)) * cos(pi * s)\nelastica via newton disc th: cheb(20) quad 48 start th: b0");
@@ -2394,23 +2391,6 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     // runs as sel wrote it: the full step count takes seconds
   } else if (nm == "modern" || nm == "transformer") {
     // runs as sel wrote it: the full step count takes seconds
-  } else if (nm == "merton") {
-    repl_all("hjb via adam(0.003, 20000) disc h: cheb(6, 6) disc pc: cheb(4, 4) disc qc: cheb(6, 6) quad 20",
-             "h0(t, x) = exp(-rho)\nhjb via adam(0.008, 2500) >> lbfgs(200) >> newton disc h: cheb(6, 6) disc pc: cheb(4, 4) disc qc: cheb(6, 6) quad 20 start h: h0");
-  } else if (nm == "wiener") {
-    repl_all("adam(0.05, 1500) >> lbfgs >> adam(0.001, 200)", "lbfgs(180)");
-    repl_all("samples 2048", "samples 1024");
-  } else if (nm == "kan") {
-    repl_all("lbfgs(8000)", "lbfgs(700)");
-  } else if (nm == "schmitt") {
-    repl_all("lbfgs(1500) >> newton disc h: cheb(256) quad 640",
-             "lbfgs(220) disc h: cheb(88) quad 180");
-  } else if (nm == "overdrive") {
-    repl_all("lbfgs(600) >> newton disc u: cheb(128) quad 320",
-             "lbfgs(250) >> newton disc u: cheb(96) quad 220");
-  } else if (nm == "circuit") {
-    repl_all("lbfgs(1200) >> newton disc h: cheb(128) quad 300",
-             "lbfgs(300) >> newton disc h: cheb(96) quad 220");
   }
 
   LowerOptions lopts;
@@ -2649,9 +2629,9 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     auto pos = src.find("schmitt via ");
     if (pos != std::string::npos) {
       auto eol = src.find('\n', pos);
+      // sel's line, started from the plain gate's answer, as sel's run.py stages it
       std::string rest = (eol == std::string::npos) ? "" : src.substr(eol);
-      src = src.substr(0, pos) +
-            "schmitt via lbfgs(220) disc h: cheb(88) quad 180 start h: plain" + rest;
+      src = src.substr(0, eol == std::string::npos ? src.size() : eol) + " start h: plain" + rest;
     }
     lopts.target_name.clear();
     lopts.target_names = {"plain", "schmitt"};
@@ -5937,9 +5917,13 @@ std::string program_that_ran_md(const GalleryOutcome& it) {
   if (!it.program_changed()) {
     md << "sel's `" << it.spec.sel_rel << "`, unchanged.\n\n";
   } else {
-    md << "**Changed from sel's `" << it.spec.sel_rel << "`.** The gallery makes it smaller "
-       << "or shorter so that all 70 figures build in a few minutes. The figure, the status "
-       << "and the time on this page are for the changed program.\n\n";
+    if (it.program_only_extended()) {
+      md << "sel's `" << it.spec.sel_rel << "`, with lines added. Nothing of sel's is "
+         << "removed or altered: the added lines read the answer out for the figure.\n\n";
+    } else {
+      md << "**Changed from sel's `" << it.spec.sel_rel << "`.** The lines below differ; the "
+         << "figure, the status and the time on this page are for the changed program.\n\n";
+    }
     if (!it.removed.empty() || !it.added.empty()) {
       md << "```diff\n";
       for (const auto& l : it.removed) md << "- " << l << "\n";
@@ -6053,7 +6037,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
         << " | <img src=\"" << nm << ".png\" width=\"440\" alt=\"" << nm
         << ", drawn by sel2metal\"> |\n\n";
 
-    pmd << sels_description_md(nm, meta.story, it.spec.subtitle, it.program_changed());
+    pmd << sels_description_md(nm, meta.story, it.spec.subtitle, it.program_altered());
 
     pmd << "*" << it.witness_line << " · backend `" << it.active_backend << "`*\n\n";
 
@@ -6065,7 +6049,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
         << "| | |\n|---|---|\n"
         << "| program | "
         << (it.program_changed()
-                ? "**changed from sel's**: see [the program that ran](#the-program-that-ran)"
+                ? it.program_word() + ": see [the program that ran](#the-program-that-ran)"
                 : "sel's, unchanged")
         << " |\n"
         << "| input data | "
@@ -6145,9 +6129,9 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
                "the input data.\n"
             << "  - sel's numbers were not measured in this run. They are the ones sel "
                "publishes, read from its `results.json`.\n";
-        if (it.program_changed()) {
+        if (it.program_altered()) {
           pmd << "  - The timed case runs sel's program as written. The figure above is of the "
-                 "changed, smaller program, so the two solves on this page are not the same.\n";
+                 "changed program, so the two solves on this page are not the same.\n";
         }
         if (own) {
           pmd << "  - **This case does not run sel's inputs.** sel2metal makes its own data of "
@@ -6232,11 +6216,11 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
          << "- **Figures:** " << items.size() << " examples, solved and drawn on "
          << this_machine_line() << ".\n"
          << "- **" << std::count_if(items.begin(), items.end(), [](const GalleryOutcome& g) {
-              return g.program_changed();
+              return g.program_altered();
             })
          << " of the " << items.size() << " figures are of a program changed from sel's** "
-         << "(a smaller grid, fewer steps, less data), so that the gallery builds in a few "
-         << "minutes. Each such page prints the change line by line. The timed cases in the "
+         << "(a smaller grid, less data, a different start). Each such page prints the change "
+         << "line by line, and the rest run sel's program as shipped. The timed cases in the "
          << "table below run sel's programs as written.\n"
          << "- **" << std::count_if(items.begin(), items.end(), [](const GalleryOutcome& g) {
               return !g.spec.npz_rel.empty() && g.data_note.empty();
@@ -6282,7 +6266,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
           vs = "not timed by sel";
         }
         md << "| [" << nm << "](files/" << nm << "/README.md) | "
-           << (it.program_changed() ? "**changed**" : "sel's") << " | `" << it.active_backend
+           << (it.program_altered() ? "**changed**" : "sel's") << " | `" << it.active_backend
            << "` | `" << (it.solver_chain.empty() ? "none" : it.solver_chain) << "` | `"
            << it.status << "` | "
            << ((it.status == "evaluated") ? std::string("") : std::string(g)) << " | "
@@ -6328,7 +6312,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
       const SelReadmeMeta meta = readme_meta.count(nm) ? readme_meta[nm] : SelReadmeMeta{};
 
       md << "### [" << nm << "](files/" << nm << "/README.md)\n\n";
-      md << sels_description_md(nm, meta.story, it.spec.subtitle, it.program_changed());
+      md << sels_description_md(nm, meta.story, it.spec.subtitle, it.program_altered());
 
       md << "*" << it.witness_line << "*";
       if (bench_by_example.count(nm)) {
@@ -6357,7 +6341,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
       }
 
       md << "Program: "
-         << (it.program_changed() ? "**changed from sel's** before it ran" : "sel's, unchanged")
+         << it.program_word()
          << ". [What ran](files/" << nm << "/README.md#the-program-that-ran).\n\n";
     }
     write_text_file(out_dir / "README.md", md.str());
