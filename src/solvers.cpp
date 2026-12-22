@@ -3081,6 +3081,155 @@ Probe probe_around(GraphRunner& runner, const CompiledTarget& target,
   return Probe::nothing;
 }
 
+// sel's certificate for a point that sits within its objective's own float64
+// noise of a minimum (sel/solvers/methods.py, resolution_certified, ported
+// line for line). Such a point can hold a gradient a little above the bar for
+// ever: no step can lower the objective by more than its noise. It is not a
+// looser bar. It demands (a) the gradient within sel's loose tolerance, (b)
+// that no step along -g lowers the objective by what the gradient predicts,
+// above the measured noise, and (c) that neither a short L-BFGS restart nor
+// the Newton direction finds a decrease above that noise.
+bool resolution_certified(GraphRunner& runner, const FlatParamLayout& layout,
+                          const std::vector<double>& xs, const std::vector<double>& gs,
+                          double fx, double gn, double lbfgs_tol) {
+  if (!(std::isfinite(gn) && std::isfinite(fx) && gn > 0.0)) return false;
+  // sel's loose tolerance: 1e-4 (1 + |f|), floored at 1e-9 and capped at 1e-3
+  if (!(gn <= std::max(1e-9, std::min(1e-4 * (1.0 + std::abs(fx)), 1e-3)))) return false;
+  const size_t n = xs.size();
+  auto norm = [](const std::vector<double>& v) {
+    double ss = 0.0;
+    for (double e : v) ss += e * e;
+    return std::sqrt(ss);
+  };
+  auto dot = [](const std::vector<double>& u, const std::vector<double>& v) {
+    double ss = 0.0;
+    for (size_t i = 0; i < u.size(); ++i) ss += u[i] * v[i];
+    return ss;
+  };
+  auto along = [&](double t, const std::vector<double>& d) {
+    std::vector<double> z(n);
+    for (size_t i = 0; i < n; ++i) z[i] = xs[i] + t * d[i];
+    return z;
+  };
+  auto probe = [&](const std::vector<double>& z) { return eval_val_grad(runner, layout, z); };
+  auto val = [&](const std::vector<double>& z) {
+    const double v = probe(z).loss;
+    return std::isfinite(v) ? v : fx;
+  };
+  const double xn = norm(xs);
+
+  // the objective's own noise, measured where the true change is nil, with
+  // the smooth part (predicted from the gradients) taken out
+  std::vector<double> gdir(n), alt(n);
+  for (size_t i = 0; i < n; ++i) {
+    gdir[i] = gs[i] / gn;
+    alt[i] = (i % 2 == 0 ? 1.0 : -1.0) / std::sqrt(static_cast<double>(n));
+  }
+  double noise = 64.0 * std::numeric_limits<double>::epsilon() * (1.0 + std::abs(fx));
+  for (const auto* d : {&gdir, &alt}) {
+    for (double sc : {1.0, 2.0, 4.0}) {
+      const double delta = sc * 1e-9 * (1.0 + xn);
+      const ValGrad vp = probe(along(delta, *d)), vm = probe(along(-delta, *d));
+      const double mp = (std::isfinite(vp.loss) ? vp.loss : fx) - fx;
+      const double mm = (std::isfinite(vm.loss) ? vm.loss : fx) - fx;
+      double gpd = 0.0, gmd = 0.0, g0d = 0.0;
+      for (size_t i = 0; i < n; ++i) {
+        gpd += vp.grad[i] * (*d)[i];
+        gmd += vm.grad[i] * (*d)[i];
+        g0d += gs[i] * (*d)[i];
+      }
+      const double even = 0.5 * (mp + mm) - delta * (gpd - gmd) / 4.0;
+      const double odd = 0.5 * (mp - mm) - delta * (gmd + 4.0 * g0d + gpd) / 6.0;
+      noise = std::max({noise, std::abs(even), std::abs(odd)});
+    }
+  }
+
+  for (double c : {1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8}) {
+    const double t = c * (1.0 + xn) / gn;
+    const double predicted = t * gn * gn;
+    if (predicted < 4.0 * noise) continue;                     // a noise dip is not a descent
+    if (val(along(-t, gs)) < fx - std::max(2.0 * noise, 0.5 * predicted)) return false;
+  }
+
+  const double resolvable = std::max(4.0 * noise, 1e-10 * (1.0 + std::abs(fx)));
+  {
+    std::vector<double> z = xs;                                // a short restart
+    ValGrad vg;
+    run_lbfgs_stage(runner, layout, z, vg, 25, lbfgs_tol);
+    if (std::isfinite(vg.loss) && vg.loss < fx - resolvable) return false;
+  }
+
+  // the Newton direction follows a curved valley's floor where -g sees only
+  // its walls: a finite-difference Hessian up to 64 unknowns, conjugate
+  // gradients on Hessian-vector products above
+  const double h = 1e-6 * (1.0 + xn);
+  const std::vector<double> g0 = probe(xs).grad;
+  std::vector<double> p(n, 0.0);
+  if (n <= 64) {
+    std::vector<double> H(n * n, 0.0);
+    for (size_t i = 0; i < n; ++i) {
+      std::vector<double> zi = xs;
+      zi[i] += h;
+      const std::vector<double> gi = probe(zi).grad;
+      for (size_t r = 0; r < n; ++r) H[r * n + i] = (gi[r] - g0[r]) / h;
+    }
+    for (size_t r = 0; r < n; ++r) {
+      for (size_t c2 = r + 1; c2 < n; ++c2) {
+        const double m = 0.5 * (H[r * n + c2] + H[c2 * n + r]);
+        H[r * n + c2] = H[c2 * n + r] = m;
+      }
+    }
+    // least squares, as numpy's lstsq with its default cut: the pseudo-inverse
+    std::vector<double> w, V;
+    sym_eigh(n, H, w, V);
+    double wmax = 0.0;
+    for (double e : w) wmax = std::max(wmax, std::abs(e));
+    const double cut = std::numeric_limits<double>::epsilon() * static_cast<double>(n) * wmax;
+    for (size_t k = 0; k < n; ++k) {
+      if (!(std::abs(w[k]) > cut)) continue;
+      double proj = 0.0;
+      for (size_t i = 0; i < n; ++i) proj += V[k * n + i] * (-g0[i]);
+      for (size_t i = 0; i < n; ++i) p[i] += V[k * n + i] * proj / w[k];
+    }
+  } else {
+    auto hv = [&](const std::vector<double>& v) {
+      const double vn = norm(v);
+      std::vector<double> out(n, 0.0);
+      if (!(vn > 0.0)) return out;
+      const std::vector<double> gz = probe(along(h / vn, v)).grad;
+      for (size_t i = 0; i < n; ++i) out[i] = (gz[i] - g0[i]) * (vn / h);
+      return out;
+    };
+    std::vector<double> r(n), dcg(n);
+    for (size_t i = 0; i < n; ++i) r[i] = dcg[i] = -g0[i];
+    double rr = dot(r, r);
+    for (size_t it = 0; it < std::min<size_t>(40, n); ++it) {
+      if (!std::isfinite(rr) || rr <= 1e-20 * (gn * gn)) break;
+      const std::vector<double> Hd = hv(dcg);
+      const double dHd = dot(dcg, Hd);
+      if (!std::isfinite(dHd) || std::abs(dHd) <= 1e-300) break;
+      const double a = rr / dHd;
+      for (size_t i = 0; i < n; ++i) {
+        p[i] += a * dcg[i];
+        r[i] -= a * Hd[i];
+      }
+      const double rr2 = dot(r, r);
+      for (size_t i = 0; i < n; ++i) dcg[i] = r[i] + (rr2 / rr) * dcg[i];
+      rr = rr2;
+    }
+  }
+  bool finite = true;
+  for (double e : p) finite = finite && std::isfinite(e);
+  if (finite && norm(p) > 0.0) {
+    for (double sign : {1.0, -1.0}) {                          // an indefinite H can flip the step
+      for (double t : {1.0, 0.5, 0.1, 1e-2, 1e-3}) {
+        if (val(along(sign * t, p)) < fx - resolvable) return false;
+      }
+    }
+  }
+  return true;
+}
+
 TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   if (target.kind == TaskKind::Evaluate) {
     GraphRunner runner(target.forward_graph, opts);
@@ -3261,6 +3410,22 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   const double pg_2 = layout.projected_grad_2norm(best_x, best_vg.grad);
   res.status = (runner.sel_gradient_test(pg_2, best_vg.raw_obj) && c_viol <= 1e-6)
                    ? "stationary" : "converged";
+  // sel's second way to pass, where sel offers it: a deterministic L-BFGS
+  // solve with no bounds or constraints, in float64, stopped within its
+  // objective's own noise of a minimum.
+  if (res.status == "converged" && !is_constrained && !layout.any_bounds &&
+      target.strategy.batch_size == 0 && !target.strategy.has_seeds && !stages.empty() &&
+      (stages.back().method == "lbfgs" || stages.back().method == "auto") &&
+      runner.resolved != EvalBackend::MetalF32) {
+    try {
+      if (resolution_certified(runner, layout, best_x, best_vg.grad, best_vg.loss, pg_2, tol)) {
+        res.status = "stationary";
+        res.resolution_certified = true;
+      }
+    } catch (const std::exception&) {
+      // a point that cannot be probed earns no certificate
+    }
+  }
   // Two things no test above may pass over: an objective or gradient that is
   // not a number (the comparisons above are false for nan, and a zero
   // gradient beside a nan objective read as stationary), and bounds that
