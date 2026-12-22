@@ -1,5 +1,6 @@
 #include "exec_cpu.hpp"
 #include <Accelerate/Accelerate.h>
+#include <dispatch/dispatch.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -7,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -16,6 +18,33 @@
 namespace sel2metal {
 
 namespace {
+
+// Large element-wise work is split over threads. Each element is computed
+// by the same instruction as before, so results are bit for bit what one
+// thread gives; only arrays of 2^18 values or more are split, where the
+// work outweighs starting the threads (transport.sel's 2,200 x 1,800 matrix
+// took 10 ms an exp on one thread).
+constexpr size_t kParallelMin = size_t{1} << 18;
+constexpr size_t kParallelChunks = 8;
+
+bool g_cpu_parallel = true;
+
+template <class F>
+void for_chunks(size_t n, size_t work, F&& f) {
+  if (!g_cpu_parallel || work < kParallelMin || n < kParallelChunks) {
+    f(size_t{0}, n);
+    return;
+  }
+  struct Ctx {
+    std::remove_reference_t<F>* f;
+    size_t n;
+  } ctx{&f, n};
+  dispatch_apply_f(kParallelChunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &ctx,
+                   [](void* p, size_t c) {
+                     auto* x = static_cast<Ctx*>(p);
+                     (*x->f)(x->n * c / kParallelChunks, x->n * (c + 1) / kParallelChunks);
+                   });
+}
 
 std::vector<int64_t> compute_strides(const Shape& s) {
   std::vector<int64_t> st(s.size(), 1);
@@ -198,6 +227,43 @@ OpProfile* op_profile() {
   return p;
 }
 
+// A large result is 32 MB for transport.sel's matrix, and a new vector of
+// that size is zeroed and paged in before the operation writes over it:
+// about as long as the operation itself. So the buffers of one evaluation
+// are kept for the next, for the operations that write every element and
+// read none of what was there. At most 512 MB is kept, per thread.
+struct BufferPool {
+  static constexpr size_t kMinValues = size_t{1} << 16;
+  static constexpr size_t kMaxKeptValues = size_t{64} << 20;     // 512 MB of doubles
+  std::unordered_map<size_t, std::vector<std::vector<double>>> by_size;
+  size_t kept = 0;
+
+  void take(std::vector<double>& out, size_t n) {
+    if (n < kMinValues) return;
+    auto it = by_size.find(n);
+    if (it == by_size.end() || it->second.empty()) return;
+    out = std::move(it->second.back());
+    it->second.pop_back();
+    kept -= n;
+  }
+  void give(std::vector<double>&& buf) {
+    const size_t n = buf.size();
+    if (n < kMinValues || kept + n > kMaxKeptValues) return;
+    by_size[n].push_back(std::move(buf));
+    kept += n;
+  }
+};
+
+BufferPool& buffer_pool() {
+  thread_local BufferPool pool;
+  return pool;
+}
+
+bool writes_every_element(OpKind op) {
+  return op == OpKind::Exp || op == OpKind::Add || op == OpKind::Sub || op == OpKind::Mul ||
+         op == OpKind::Div;
+}
+
 void eval_single_node(const IRGraph& g, const IRNode& n,
                       const std::vector<const std::vector<double>*>& ptrs,
                       const std::unordered_map<ValueId, const std::vector<double>*>& bindings,
@@ -237,7 +303,9 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
     case OpKind::Exp: {
       const auto& x = *ptrs[static_cast<size_t>(n.inputs[0])];
       out.resize(nelem);
-      for (size_t i = 0; i < nelem; ++i) out[i] = std::exp(x[i]);
+      for_chunks(nelem, nelem, [&](size_t lo, size_t hi) {
+        for (size_t i = lo; i < hi; ++i) out[i] = std::exp(x[i]);
+      });
       break;
     }
     case OpKind::Log: {
@@ -341,36 +409,44 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
       const auto& a = *ptrs[static_cast<size_t>(n.inputs[0])];
       const auto& b = *ptrs[static_cast<size_t>(n.inputs[1])];
       out.resize(nelem);
-      if (nelem > 0) {
-        vDSP_vaddD(a.data(), 1, b.data(), 1, out.data(), 1, static_cast<vDSP_Length>(nelem));
-      }
+      for_chunks(nelem, nelem, [&](size_t lo, size_t hi) {
+        if (hi > lo) {
+          vDSP_vaddD(a.data() + lo, 1, b.data() + lo, 1, out.data() + lo, 1, static_cast<vDSP_Length>(hi - lo));
+        }
+      });
       break;
     }
     case OpKind::Sub: {
       const auto& a = *ptrs[static_cast<size_t>(n.inputs[0])];
       const auto& b = *ptrs[static_cast<size_t>(n.inputs[1])];
       out.resize(nelem);
-      if (nelem > 0) {
-        vDSP_vsubD(b.data(), 1, a.data(), 1, out.data(), 1, static_cast<vDSP_Length>(nelem));
-      }
+      for_chunks(nelem, nelem, [&](size_t lo, size_t hi) {
+        if (hi > lo) {
+          vDSP_vsubD(b.data() + lo, 1, a.data() + lo, 1, out.data() + lo, 1, static_cast<vDSP_Length>(hi - lo));
+        }
+      });
       break;
     }
     case OpKind::Mul: {
       const auto& a = *ptrs[static_cast<size_t>(n.inputs[0])];
       const auto& b = *ptrs[static_cast<size_t>(n.inputs[1])];
       out.resize(nelem);
-      if (nelem > 0) {
-        vDSP_vmulD(a.data(), 1, b.data(), 1, out.data(), 1, static_cast<vDSP_Length>(nelem));
-      }
+      for_chunks(nelem, nelem, [&](size_t lo, size_t hi) {
+        if (hi > lo) {
+          vDSP_vmulD(a.data() + lo, 1, b.data() + lo, 1, out.data() + lo, 1, static_cast<vDSP_Length>(hi - lo));
+        }
+      });
       break;
     }
     case OpKind::Div: {
       const auto& a = *ptrs[static_cast<size_t>(n.inputs[0])];
       const auto& b = *ptrs[static_cast<size_t>(n.inputs[1])];
       out.resize(nelem);
-      if (nelem > 0) {
-        vDSP_vdivD(b.data(), 1, a.data(), 1, out.data(), 1, static_cast<vDSP_Length>(nelem));
-      }
+      for_chunks(nelem, nelem, [&](size_t lo, size_t hi) {
+        if (hi > lo) {
+          vDSP_vdivD(b.data() + lo, 1, a.data() + lo, 1, out.data() + lo, 1, static_cast<vDSP_Length>(hi - lo));
+        }
+      });
       break;
     }
     case OpKind::Mod: {
@@ -590,13 +666,18 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
         size_t stride_a = static_cast<size_t>(M) * static_cast<size_t>(K);
         size_t stride_b = static_cast<size_t>(K) * static_cast<size_t>(N);
         size_t stride_c = static_cast<size_t>(M) * static_cast<size_t>(N);
-        for (int s = 0; s < S; ++s) {
-          cblas_dgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans,
-                      tb ? CblasTrans : CblasNoTrans, M, N, K, 1.0,
-                      A.data() + static_cast<size_t>(s) * stride_a, ta ? M : K,
-                      B.data() + static_cast<size_t>(s) * stride_b, tb ? K : N, 0.0,
-                      out.data() + static_cast<size_t>(s) * stride_c, N);
-        }
+        // many small products (a row-wise dot is S of 1 x K by K x 1): one
+        // dgemm each, the batches shared between threads
+        for_chunks(static_cast<size_t>(S), static_cast<size_t>(S) * stride_a,
+                   [&](size_t lo, size_t hi) {
+          for (size_t s = lo; s < hi; ++s) {
+            cblas_dgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans,
+                        tb ? CblasTrans : CblasNoTrans, M, N, K, 1.0,
+                        A.data() + s * stride_a, ta ? M : K,
+                        B.data() + s * stride_b, tb ? K : N, 0.0,
+                        out.data() + s * stride_c, N);
+          }
+        });
       }
       break;
     }
@@ -612,11 +693,33 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
       split_axis_dims(sx, n.axis, outer, dim, inner);
       out.resize(nelem);
       if (n.op == OpKind::ReduceSum && inner == 1 && dim > 0) {
-        for (int64_t o = 0; o < outer; ++o) {
-          double acc = 0.0;
-          vDSP_sveD(x.data() + static_cast<size_t>(o * dim), 1, &acc, static_cast<vDSP_Length>(dim));
-          out[static_cast<size_t>(o)] = acc;
-        }
+        for_chunks(static_cast<size_t>(outer), static_cast<size_t>(outer * dim),
+                   [&](size_t lo, size_t hi) {
+          for (size_t o = lo; o < hi; ++o) {
+            double acc = 0.0;
+            vDSP_sveD(x.data() + o * static_cast<size_t>(dim), 1, &acc,
+                      static_cast<vDSP_Length>(dim));
+            out[o] = acc;
+          }
+        });
+        break;
+      }
+      if (n.op == OpKind::ReduceSum && dim > 0 && inner >= 8) {
+        // a sum over a leading axis, a slab at a time: each output element
+        // still adds its terms in the same order (d = 0, 1, ...), read in
+        // the order memory holds them and not one stride apart
+        const size_t in = static_cast<size_t>(inner);
+        for_chunks(in, static_cast<size_t>(outer * dim * inner), [&](size_t lo, size_t hi) {
+          if (hi == lo) return;
+          for (int64_t o = 0; o < outer; ++o) {
+            double* dst = out.data() + static_cast<size_t>(o) * in + lo;
+            std::fill(dst, dst + (hi - lo), 0.0);
+            for (int64_t d = 0; d < dim; ++d) {
+              const double* src = x.data() + static_cast<size_t>(o * dim + d) * in + lo;
+              vDSP_vaddD(dst, 1, src, 1, dst, 1, static_cast<vDSP_Length>(hi - lo));
+            }
+          }
+        });
         break;
       }
       for (int64_t o = 0; o < outer; ++o) {
@@ -884,8 +987,12 @@ std::vector<std::vector<double>> eval_graph_internal(
 
   OpProfile* prof = op_profile();
   const std::vector<char> unwritten = unwritten_transposes(g);
+  BufferPool& pool = buffer_pool();
   for (size_t idx = 0; idx < g.nodes.size(); ++idx) {
     if (unwritten[idx]) continue;       // ptrs[idx] stays null: its products read through it
+    if (writes_every_element(g.nodes[idx].op)) {
+      pool.take(scratch[idx], static_cast<size_t>(shape_numel(g.nodes[idx].shape)));
+    }
     if (!prof) {
       eval_single_node(g, g.nodes[idx], ptrs, bindings, scratch[idx], ptrs[idx]);
       continue;
@@ -905,6 +1012,7 @@ std::vector<std::vector<double>> eval_graph_internal(
   for (ValueId oid : g.outputs) {
     results.push_back(*ptrs[static_cast<size_t>(oid)]);
   }
+  for (auto& buf : scratch) pool.give(std::move(buf));
   return results;
 }
 
@@ -1055,6 +1163,8 @@ void fold_constants(IRGraph& g) {
     fn.const_data = std::move(frontier_vals[i]);
   }
 }
+
+void set_cpu_parallel(bool on) { g_cpu_parallel = on; }
 
 std::vector<std::vector<double>> execute_ir_cpu(const IRGraph& g, const ExecutionInputs& in) {
   std::unordered_map<ValueId, const std::vector<double>*> bindings;
