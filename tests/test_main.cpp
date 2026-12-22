@@ -2146,6 +2146,39 @@ void test_lbfgs_finishes_sels_kan_in_its_budget() {
   CHECK(r.objective < 2e-6);            // sel: 1.72e-6
 }
 
+// A subscript is a whole number, as in sel (sel #46). A real one was rounded
+// to the nearest whole number here without a word, and cut to its whole part
+// in sel's interpreter: three answers for one program. Now it is refused, and
+// floor(...) is how a program says which it means.
+void test_a_real_subscript_is_refused_as_in_sel() {
+  auto run = [](const std::string& body, const char* name) {
+    LowerOptions lo;
+    lo.target_name = name;
+    return execute_sel_program("v[i: 0..40] = 10 i\n" + body, {}, lo, cpu_run_opts()).at(0);
+  };
+  auto refused = [&](const std::string& body, const char* name) {
+    try {
+      (void)run(body, name);
+    } catch (const RefuseError& e) {
+      return std::string(e.what()).find("a subscript must be a whole number") != std::string::npos;
+    }
+    return false;
+  };
+  CHECK(refused("u[k: 0..4] = k / 2\na[k: 0..4] = v[u[k]]\n", "a"));
+  CHECK(refused("a = v[2.5]\n", "a"));
+  CHECK(refused("a = v[4 / 2]\n", "a"));
+  CHECK(refused("a[k: 0..4] = v[floor(k / 2) + 0.5]\n", "a"));
+  CHECK(refused("f = @[x: R] (x - 2.2)^2 + v[x]\n", "f"));
+  // whole subscripts, and ones the program rounded itself, are as before
+  auto values = [&](const std::string& body) { return run(body, "a").value; };
+  CHECK(values("a[k: 0..4] = v[floor(k / 2)]\n") == (std::vector<double>{0, 0, 10, 10, 20}));
+  CHECK(values("a[k: 0..4] = v[2 floor(k / 2)]\n") == (std::vector<double>{0, 0, 20, 20, 40}));
+  CHECK(values("a[k: 0..4] = v[floor(k / 2) + 1]\n") == (std::vector<double>{10, 10, 20, 20, 30}));
+  CHECK(values("a[k: 0..4] = v[2^k]\n") == (std::vector<double>{10, 20, 40, 80, 160}));
+  CHECK(values("a[k: 0..4] = v[mod(k, 3)]\n") == (std::vector<double>{0, 10, 20, 0, 10}));
+  CHECK(values("a[k: 0..4] = v[k + 1]\n") == (std::vector<double>{10, 20, 30, 40, 50}));
+}
+
 void test_metal_first_order_device_resident_parity() {
   const std::string mb_prog = R"(
 X = [[0.2, -0.5, 0.8],
@@ -2555,6 +2588,7 @@ int main() {
              test_a_point_at_float64_resolution_is_stationary_as_in_sel);
     run_test("Newton leaves a saddle", test_newton_leaves_a_saddle);
     run_test("L-BFGS finishes sel's kan in its budget", test_lbfgs_finishes_sels_kan_in_its_budget);
+    run_test("A real subscript is refused, as in sel", test_a_real_subscript_is_refused_as_in_sel);
     run_test("A status does not claim what was not found",
              test_a_status_does_not_claim_what_was_not_found);
     run_test("CPU executor: threads give the same bits as one thread",
