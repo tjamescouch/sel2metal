@@ -374,8 +374,9 @@ Outcome run_case(const Json& c) {
     const TargetResult& r = it->second;
     if (kind == "converged") {
       // sel's verdict is one boolean. Here it is the status word: these are the
-      // ones that say the solver stopped where it meant to.
-      static const std::set<std::string> yes = {"stationary", "converged", "eigen", "saddle", "root"};
+      // ones that claim something. `converged` is not among them: it says the
+      // solver stopped without passing its test.
+      static const std::set<std::string> yes = {"stationary", "eigen", "saddle", "root"};
       bool conv = yes.count(r.status) > 0;
       if (conv != k.at("value").b) {
         fail(o, name + ": status is \"" + r.status + "\", sel says converged is " +
