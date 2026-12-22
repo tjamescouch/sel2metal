@@ -2042,6 +2042,67 @@ void test_a_status_does_not_claim_what_was_not_found() {
   CHECK(status_of("f = @[x: R] (x - 3)^2\n") == "stationary");
 }
 
+// `stationary` is judged by sel's gradient test. The verdicts below are what
+// sel's grad_converged returns for the same pairs (sel 2ed4450, float64).
+void test_the_gradient_test_is_sels() {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  struct Row { double g, f; bool sel; };
+  const Row rows[] = {
+      {2e-4, 236.0, true},   {3e-4, 236.0, false},   // grows with the objective
+      {9e-7, 0.0, true},     {1.1e-6, 0.0, false},   // 1e-6 at an objective of zero
+      {5e-4, 1e9, true},     {2e-3, 1e9, false},     // capped at 1e-3
+      {1e-9, -1e-20, true},  {1.9e-6, -1.0, true},
+      {nan, 1.0, false},     {1e-7, inf, false},     // never for what is not a number
+  };
+  for (const auto& r : rows) {
+    if (sel_gradient_test(r.g, r.f) != r.sel) {
+      std::cerr << "    gradient " << r.g << " at objective " << r.f << ": sel says "
+                << (r.sel ? "stationary" : "not") << "\n";
+    }
+    CHECK(sel_gradient_test(r.g, r.f) == r.sel);
+  }
+  // float32 is judged as sel judges float32
+  CHECK(sel_gradient_test(5e-5, 0.0, true) && !sel_gradient_test(5e-5, 0.0, false));
+  // end to end: an objective of size 1e6 whose gradient is 1e-4 where it stops
+  // is stationary for sel; an absolute 1e-6 bar called it `converged`
+  LowerOptions lo;
+  lo.target_name = "f";
+  const auto r = execute_sel_program(
+      "f = @[x: [3]] 1000000 + +[i: 0..2] 100000000 (x[i] - 0.3 - 0.1 i)^4\n"
+      "f via lbfgs(40)\n", {}, lo, cpu_run_opts()).at(0);
+  std::cout << "    quartic at 1e6: " << r.status << ", gradient " << r.grad_inf_norm << "\n";
+  CHECK(r.status == "stationary");
+}
+
+// sel's second way to call a point stationary: within the objective's own
+// float64 noise of a minimum, where the gradient cannot be driven lower.
+// sel 2ed4450 says converged for the first program and not for the second.
+void test_a_point_at_float64_resolution_is_stationary_as_in_sel() {
+  auto run = [](const char* src) {
+    LowerOptions lo;
+    lo.target_name = "f";
+    return execute_sel_program(src, {}, lo, cpu_run_opts()).at(0);
+  };
+  // 3 x = c has no exact solution in float64: the gradient stops near 2e-5,
+  // twenty times the bar, and nothing can lower it
+  const auto at_noise = run(
+      "c[i: 0..5] = sin(1.3 i + 0.4)\n"
+      "f = @[x: [6]] +[i: 0..5] (30000000000 (3 x[i] - c[i])^2 + (3 x[i] - c[i])^4)\n"
+      "f via lbfgs\n");
+  std::cout << "    at float64 resolution: " << at_noise.status << ", gradient "
+            << at_noise.grad_inf_norm << ", objective " << at_noise.objective << "\n";
+  CHECK(at_noise.grad_inf_norm > 1e-6);            // the gradient test alone fails it
+  CHECK(at_noise.status == "stationary" && at_noise.resolution_certified);
+  // stopped after two steps on the way down: the gradient is as small, and a
+  // step along it still descends, so no certificate
+  const auto stalled = run("f = @[x: R] 0.000001 (x - 3)^4\nf via lbfgs(2) start x: 1.0\n");
+  std::cout << "    stopped on the way down: " << stalled.status << ", gradient "
+            << stalled.grad_inf_norm << "\n";
+  CHECK(stalled.grad_inf_norm < 1e-4);             // inside the loose tolerance
+  CHECK(stalled.status == "converged" && !stalled.resolution_certified);
+}
+
 void test_metal_first_order_device_resident_parity() {
   const std::string mb_prog = R"(
 X = [[0.2, -0.5, 0.8],
@@ -2446,6 +2507,9 @@ int main() {
              test_lbfgs_finishes_an_ill_conditioned_quadratic);
     run_test("CPU executor: a long march over many rays stays small",
              test_a_long_march_over_many_rays_stays_small);
+    run_test("The gradient test is sel's", test_the_gradient_test_is_sels);
+    run_test("A point at float64 resolution is stationary, as in sel",
+             test_a_point_at_float64_resolution_is_stationary_as_in_sel);
     run_test("A status does not claim what was not found",
              test_a_status_does_not_claim_what_was_not_found);
     run_test("CPU executor: threads give the same bits as one thread",
