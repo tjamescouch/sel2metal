@@ -778,6 +778,54 @@ class Lowerer {
   uint64_t param_seed_counter = 1001;
   uint64_t draw_seed_counter = 7001;
 
+  // How many derivatives ('[x] f or f') enclose the expression being lowered.
+  // A short recurrence met inside one is written out step by step, as plain
+  // nodes, where it would otherwise be a Scan: the adjoint of a Scan is a
+  // ScanBwd, which cannot be differentiated again, so a second derivative
+  // through a recurrence (convection/rolls.sel's f2 = '[z] '[z] f0, with a
+  // Chebyshev recurrence inside f0) was refused.
+  int deriv_depth = 0;
+  static constexpr int64_t kUnrollMaxSteps = 64;
+  struct DerivScope {
+    int& d;
+    explicit DerivScope(int& depth) : d(depth) { ++d; }
+    ~DerivScope() { --d; }
+  };
+
+  // The S outputs of a recurrence, [S, D], as S copies of its step graph in
+  // the current graph. nullopt if the step reads an input this does not know.
+  std::optional<ValueId> unroll_scan(const ScanSubgraph& sub, ValueId init_window,
+                                     const std::vector<ValueId>& caps, int64_t K, int64_t S,
+                                     int64_t D) {
+    const IRGraph& sg = *sub.graph;
+    if (sub.seq_in.size() != 1 || sub.cap_in.size() != caps.size()) return std::nullopt;
+    std::vector<ValueId> fixed(sg.nodes.size(), -1);
+    for (size_t c = 0; c < caps.size(); ++c) fixed[static_cast<size_t>(sub.cap_in[c])] = caps[c];
+    for (const auto& n : sg.nodes) {
+      if ((n.op == OpKind::Input || n.op == OpKind::Param) && n.id != sub.carry_in &&
+          n.id != sub.seq_in[0] && fixed[static_cast<size_t>(n.id)] < 0) {
+        return std::nullopt;
+      }
+    }
+    ValueId window = init_window;
+    std::vector<ValueId> rows;
+    for (int64_t s = 0; s < S; ++s) {
+      std::vector<ValueId> at = fixed;
+      at[static_cast<size_t>(sub.carry_in)] = window;
+      at[static_cast<size_t>(sub.seq_in[0])] = g->add_scalar(static_cast<double>(K + s));
+      for (const auto& n : sg.nodes) {
+        if (at[static_cast<size_t>(n.id)] >= 0) continue;
+        IRNode copy = n;
+        for (ValueId& in : copy.inputs) in = at[static_cast<size_t>(in)];
+        at[static_cast<size_t>(n.id)] = g->add_node(std::move(copy));
+      }
+      ValueId row = ir_reshape(*g, at[static_cast<size_t>(sub.step_out)], {1, D});
+      rows.push_back(row);
+      window = (K == 1) ? row : ir_concat(*g, {ir_slice(*g, window, 0, 1, K), row}, 0);
+    }
+    return ir_concat(*g, rows, 0);
+  }
+
   std::unordered_map<std::string, ValueId> data_input_cache;
   std::unordered_map<SlotDef*, ValueId> slot_param_cache;
   std::vector<std::shared_ptr<SlotDef>> touched_slots;
@@ -2078,19 +2126,27 @@ class Lowerer {
     for (int64_t s = 0; s < S; ++s) t_vals[static_cast<size_t>(s)] = static_cast<double>(K + s);
     ValueId t_seq_id = g->add_const({S}, std::move(t_vals));
 
-    IRNode scan_node;
-    scan_node.op = OpKind::Scan;
-    scan_node.shape = {S, total_D_carry};
-    scan_node.inputs.push_back(init_window);
-    scan_node.inputs.push_back(t_seq_id);
-    for (ValueId cap_id : outer_cap_ids) scan_node.inputs.push_back(cap_id);
-    scan_node.scan_steps = S;
-    scan_node.scan_lag = K;
-    scan_node.scan_carry_dim = total_D_carry;
-    scan_node.scan_num_seqs = 1;
-    scan_node.scan_num_caps = static_cast<int>(outer_cap_ids.size());
-    scan_node.scan_sub = sub;
-    ValueId ys_id = g->add_node(std::move(scan_node));
+    ValueId ys_id = -1;
+    if (deriv_depth > 0 && S <= kUnrollMaxSteps) {
+      if (auto rows = unroll_scan(*sub, init_window, outer_cap_ids, K, S, total_D_carry)) {
+        ys_id = *rows;
+      }
+    }
+    if (ys_id < 0) {
+      IRNode scan_node;
+      scan_node.op = OpKind::Scan;
+      scan_node.shape = {S, total_D_carry};
+      scan_node.inputs.push_back(init_window);
+      scan_node.inputs.push_back(t_seq_id);
+      for (ValueId cap_id : outer_cap_ids) scan_node.inputs.push_back(cap_id);
+      scan_node.scan_steps = S;
+      scan_node.scan_lag = K;
+      scan_node.scan_carry_dim = total_D_carry;
+      scan_node.scan_num_seqs = 1;
+      scan_node.scan_num_caps = static_cast<int>(outer_cap_ids.size());
+      scan_node.scan_sub = sub;
+      ys_id = g->add_node(std::move(scan_node));
+    }
 
     ValueId full_2d = ir_concat(*g, {init_window, ys_id}, 0); // [T, total_D_carry]
 
@@ -3271,6 +3327,7 @@ class Lowerer {
               z_bt.pure_axis_id = -1;
               z_bt.scalar_const.reset();
               z_bt.host_const.reset();
+              DerivScope in_derivative(deriv_depth);
               LVal yv = coerce_value(call_fn(fn.inner, {z_bt}));
               if (is_poison(yv) || is_uninit(yv)) return PoisonVal{};
               y_out = require_tensor(yv, "f'(x) output");
@@ -5422,6 +5479,7 @@ class Lowerer {
 
       auto cenv = env->child();
       cenv->vars[var_name] = z_bt;
+      DerivScope in_derivative(deriv_depth);
       LVal y_raw = coerce_value(eval(node.body, cenv));
       if (is_poison(y_raw) || is_uninit(y_raw)) return PoisonVal{};
       y_out = require_tensor(y_raw, "'[" + var_name + "] body");
@@ -5831,10 +5889,38 @@ class Lowerer {
         throw RefuseError("constraint '" + to_ascii(c) + "' has more free variables than '" +
                           primary_cheb->name + "'");
       }
+      // A name takes the axis of the argument it is written in: y in
+      // u(0, y) = 0 runs over the second axis, not the first. Names never
+      // written as an argument take the remaining axes in sorted order.
+      const size_t n_axes = primary_cheb->domains.size();
+      const size_t kUnset = static_cast<size_t>(-1);
+      std::vector<size_t> axis_of(free_vars.size(), kUnset);
+      std::vector<bool> axis_taken(n_axes, false);
+      walk_expr(diff_expr, [&](const ExprPtr& e) {
+        auto* call = std::get_if<ECall>(&e->v);
+        if (!call || call->args.size() != n_axes) return;
+        for (size_t k = 0; k < n_axes; ++k) {
+          auto* nm = std::get_if<EName>(&call->args[k]->v);
+          if (!nm || axis_taken[k]) continue;
+          for (size_t j = 0; j < free_vars.size(); ++j) {
+            if (free_vars[j] == nm->id && axis_of[j] == kUnset) {
+              axis_of[j] = k;
+              axis_taken[k] = true;
+            }
+          }
+        }
+      });
+      for (size_t j = 0, next = 0; j < free_vars.size(); ++j) {
+        if (axis_of[j] != kUnset) continue;
+        while (axis_taken[next]) ++next;
+        axis_of[j] = next;
+        axis_taken[next] = true;
+      }
+
       if (discovery) {
         auto cenv = body_env->child();
         for (size_t k = 0; k < free_vars.size(); ++k) {
-          auto [a, b] = primary_cheb->domains[k];
+          auto [a, b] = primary_cheb->domains[axis_of[k]];
           cenv->vars[free_vars[k]] = make_scalar(0.5 * (a + b));
         }
         LVal dv = coerce_value(eval(diff_expr, cenv));
@@ -5845,9 +5931,10 @@ class Lowerer {
       auto cenv = body_env->child();
       std::vector<int> col_axes;
       for (size_t k = 0; k < free_vars.size(); ++k) {
+        const size_t ax_k = axis_of[k];
         int n_pts = static_cast<int>(
-            k < primary_cheb->grid_ns.size() ? primary_cheb->grid_ns[k] : 12);
-        auto [a, b] = primary_cheb->domains[k];
+            ax_k < primary_cheb->grid_ns.size() ? primary_cheb->grid_ns[ax_k] : 12);
+        auto [a, b] = primary_cheb->domains[ax_k];
         std::vector<double> gx, gw;
         gauss_legendre(n_pts, gx, gw);
         std::vector<double> pts(static_cast<size_t>(n_pts));

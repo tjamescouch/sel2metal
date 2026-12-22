@@ -1663,6 +1663,26 @@ held = E[(x, y) ~ D] xent(net x, y)
   CHECK_THROWS(RefuseError, compile_sel_source(full_src, bad_ratio));
 }
 
+// A free name in a constraint runs over the axis of the argument it is
+// written in. Paired alphabetically, y in u(0, y) = 0 took x's range, 0..1,
+// and the condition did not hold on the rest of the face: u(0, 10) was 1.83
+// and the solve still said converged (sel #31, 21 Dec 2026).
+void test_a_boundary_condition_covers_its_whole_face() {
+  const char* src = R"(
+r = @[u: (R, R) -> R] int[x: 0..1, y: 0..10] (u(x, y) - 1)^2 st u(0, y) = 0
+r via newton disc u: cheb(8, 8)
+face = [u(0, 0), u(0, 2.5), u(0, 5), u(0, 7.5), u(0, 10)]
+inside = u(0.9, 5)
+)";
+  auto r_face = execute_sel_program(src, {}, target_opts("face"));
+  CHECK(r_face.size() == 1);
+  CHECK(r_face[0].value.size() == 5);
+  for (double v : r_face[0].value) CHECK(std::abs(v) < 1e-6);
+  // and the fit is still a fit away from the face
+  auto r_in = execute_sel_program(src, {}, target_opts("inside"));
+  CHECK(std::abs(r_in[0].value[0] - 1.0) < 0.2);
+}
+
 int main() {
 #ifdef FORCE_GPU_COMPUTATION
   // The rest of the suite asks for the CPU reference by name throughout, which
@@ -1735,6 +1755,8 @@ int main() {
              test_start_and_batches_follow_sels_rules);
     run_test("Chunked Adam state handoff: resumed .npz chunks match unchunked run bit-for-bit",
              test_adam_chunked_state_handoff_bit_exact);
+    run_test("A boundary condition is sampled over the axis it is written on",
+             test_a_boundary_condition_covers_its_whole_face);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
              test_constrained_answers_are_minima_not_saddles);
     run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",
