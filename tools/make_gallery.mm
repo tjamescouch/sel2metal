@@ -2858,7 +2858,39 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     }
   }
   const std::string ran_src = src;
-  auto results = sel2metal::execute_sel_program(src, dm, lopts, eff_ropts);
+  std::vector<TargetResult> results;
+  if (nm == "teapot") {
+    // 1.5 million rays, each marched 200 steps: traced a band of rays at a
+    // time, since all of them at once needs 60 GB. A ray depends on no other,
+    // so the bands are the same numbers as one pass.
+    const size_t total = dm.at("dx").values.size();
+    const size_t band = 720 * 120;   // 86,400 rays: about 2 GB and 5 s a band
+    std::vector<double> all(7 * total);
+    for (size_t at = 0; at < total; at += band) {
+      const size_t n = std::min(band, total - at);
+      DataMap part = dm;
+      for (const char* key : {"dx", "dy", "dz"}) {
+        const auto& v = dm.at(key).values;
+        part[key] = TensorData{{static_cast<int64_t>(n)},
+                               std::vector<double>(v.begin() + static_cast<ptrdiff_t>(at),
+                                                   v.begin() + static_cast<ptrdiff_t>(at + n))};
+      }
+      auto got = sel2metal::execute_sel_program(src, part, lopts, eff_ropts);
+      if (got.empty() || got[0].value.size() != 7 * n) {
+        throw std::runtime_error("teapot: a band did not come back as 7 x rays");
+      }
+      for (size_t c = 0; c < 7; ++c) {
+        std::copy(got[0].value.begin() + static_cast<ptrdiff_t>(c * n),
+                  got[0].value.begin() + static_cast<ptrdiff_t>((c + 1) * n),
+                  all.begin() + static_cast<ptrdiff_t>(c * total + at));
+      }
+      if (results.empty()) results = std::move(got);
+    }
+    results[0].value = std::move(all);
+    results[0].value_shape = {7, static_cast<int64_t>(total)};
+  } else {
+    results = sel2metal::execute_sel_program(src, dm, lopts, eff_ropts);
+  }
   double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   if (results.empty()) throw std::runtime_error("no results returned for " + spec.name);
 
@@ -2941,10 +2973,19 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     int rows = static_cast<int>(dm.at("rows").values[0]);
     int cols = static_cast<int>(dm.at("cols").values[0]);
     size_t npix = static_cast<size_t>(rows * cols);
+    const size_t samples = dm.count("samples") ? static_cast<size_t>(dm.at("samples").values[0]) : 1;
     const auto& a7 = by_name.at("all7")->value;
+    if (a7.size() != 7 * samples * npix) throw std::runtime_error("teapot: all7 is not 7 x samples x pixels");
+    // colour is the mean of the rays through each pixel; the normal and the
+    // light are those of the first ray, as in sel's figure
     auto ch = [&](size_t c) {
-      return std::vector<double>(a7.begin() + static_cast<ptrdiff_t>(c * npix),
-                                 a7.begin() + static_cast<ptrdiff_t>((c + 1) * npix));
+      std::vector<double> out(npix, 0.0);
+      const size_t take = c < 3 ? samples : 1;
+      for (size_t s = 0; s < take; ++s) {
+        const double* src = a7.data() + c * samples * npix + s * npix;
+        for (size_t k = 0; k < npix; ++k) out[k] += src[k] / static_cast<double>(take);
+      }
+      return out;
     };
     double lw = body.size.width * 0.63;
     CGRect lbox = CGRectMake(body.origin.x, body.origin.y, lw, body.size.height);
@@ -2953,10 +2994,10 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     CGRect rt_box = CGRectMake(body.origin.x + lw + 16.0, body.origin.y + rh + 16.0, rw, rh);
     CGRect rb_box = CGRectMake(body.origin.x + lw + 16.0, body.origin.y, rw, rh);
     fig.draw_rgb_panel(lbox, ch(0), ch(1), ch(2), rows, cols,
-                       "sphere-traced CSG Utah teapot");
-    fig.draw_rgb_panel(rt_box, ch(3), ch(4), ch(5), rows, cols, "normals from '[x, y, z] scene");
+                       "every part a formula, welded by a soft minimum");
+    fig.draw_rgb_panel(rt_box, ch(3), ch(4), ch(5), rows, cols, "normals: the derivative of the distance");
     fig.draw_heatmap_panel(rb_box, ch(6), rows, cols, Colormap::Gray,
-                           "soft shadow x ambient occlusion", false, false, false, true);
+                           "light left after shadow and dark corners", false, false, false, true);
   } else if (nm == "orbitals") {
     auto panels = split_cols(body, 3, 12.0);
     const char* gnames[3] = {"g_s", "g_p", "g_d"};
