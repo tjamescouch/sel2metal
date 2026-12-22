@@ -1663,6 +1663,138 @@ held = E[(x, y) ~ D] xent(net x, y)
   CHECK_THROWS(RefuseError, compile_sel_source(full_src, bad_ratio));
 }
 
+// A free name in a constraint runs over the axis of the argument it is
+// written in. Paired alphabetically, y in u(0, y) = 0 took x's range, 0..1,
+// and the condition did not hold on the rest of the face: u(0, 10) was 1.83
+// and the solve still said converged (sel #31, 21 Dec 2026).
+void test_a_boundary_condition_covers_its_whole_face() {
+  const char* src = R"(
+r = @[u: (R, R) -> R] int[x: 0..1, y: 0..10] (u(x, y) - 1)^2 st u(0, y) = 0
+r via newton disc u: cheb(8, 8)
+face = [u(0, 0), u(0, 2.5), u(0, 5), u(0, 7.5), u(0, 10)]
+inside = u(0.9, 5)
+)";
+  auto r_face = execute_sel_program(src, {}, target_opts("face"));
+  CHECK(r_face.size() == 1);
+  CHECK(r_face[0].value.size() == 5);
+  for (double v : r_face[0].value) CHECK(std::abs(v) < 1e-6);
+  // and the fit is still a fit away from the face
+  auto r_in = execute_sel_program(src, {}, target_opts("inside"));
+  CHECK(std::abs(r_in[0].value[0] - 1.0) < 0.2);
+}
+
+// sel's additions of 21 Dec 2026: a function's domain in its type, via root,
+// and acos and asin. The cases and the expected words are those of sel's
+// tests/test_root.py.
+void test_via_root_typed_domains_and_inverse_trig() {
+  const double kPi = 3.14159265358979323846;
+  auto solve = [](const std::string& src) { return execute_sel_program(src, {}, target_opts("r"))[0]; };
+  auto value = [](const std::string& src) { return execute_sel_program(src, {}, target_opts("v"))[0].value; };
+  auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+
+  // one equation, one unknown
+  auto r1 = solve("r = @[x: R] 0 st cos(x) = x\nr via root");
+  CHECK(r1.status == "root");
+  CHECK_NEAR(r1.params[0].values[0], 0.7390851332151607, 1e-12);
+
+  // more unknowns than equations: a root, and said not to be isolated
+  auto r2 = solve("r = @[x: [2]] 0 st x[0]^2 + x[1]^2 = 4\nr via root start x: [1.0, 0.5]");
+  CHECK(r2.status == "root" && has(r2.note, "not isolated"));
+
+  // no root: never reported as one
+  auto r3 = solve("r = @[x: R] 0 st x^2 = 0 - 1\nr via root start x: 0.5");
+  CHECK(r3.status == "not a root" && has(r3.note, "not a root"));
+
+  // more equations than unknowns: the closest point, named as that
+  auto r4 = solve("r = @[x: R] 0 st x = 1, x = 2\nr via root");
+  CHECK(r4.status == "not a root" && has(r4.note, "closest point"));
+  CHECK_NEAR(r4.params[0].values[0], 1.5, 1e-9);
+
+  // every seed's start is tried
+  auto r5 = solve("r = @[x: R] 0 st x^3 - x = 2.0\nr via root seeds 0..4");
+  double x5 = r5.params[0].values[0];
+  CHECK(r5.status == "root" && std::abs(x5 * x5 * x5 - x5 - 2.0) < 1e-9);
+
+  // refusals, by name
+  auto refused = [&](const std::string& src, const std::string& why) {
+    try {
+      solve(src);
+    } catch (const RefuseError& e) {
+      if (!has(e.what(), why)) throw std::runtime_error("wrong refusal: " + std::string(e.what()));
+      return true;
+    }
+    return false;
+  };
+  CHECK(refused("r = @[x: R] x^2 st x = 1\nr via root", "constant objective"));
+  CHECK(refused("r = @[x: R] 0 st x >= 1\nr via root", "inequality"));
+  CHECK(refused("r = @[x: R] 0 st x = 1, x >= 0\nr via root", "inequality"));
+  CHECK(refused("r = @[u: 1..0 -> R] 0 st u(x) = 1\nr via root disc u: cheb(4)", "is empty"));
+  CHECK(refused("r = @[u: (0..1, R) -> R] 0 st u(x, y) = 1\nr via root disc u: cheb(4, 4)",
+                "every variable a range or none"));
+
+  // a boundary value problem on the domain its type gives: no integral says 0..3
+  for (const char* dom : {"0..L", "0..3"}) {
+    std::string src = std::string("L = 3.0\nr = @[u: ") + dom +
+                      " -> R] 0 st u''(t) + u(t) = 0, u(0) = 0, u(L) = 1\n"
+                      "r via root disc u: cheb(16)\nv = u(1.5)\n";
+    CHECK(solve(src).status == "root");
+    CHECK_NEAR(value(src)[0], std::sin(1.5) / std::sin(3.0), 1e-10);
+  }
+  // the type beats the integral: the series is on 0..2, so its coefficients
+  // for u(t) = t are (1, 1, 0, 0), not the (0.5, 0.5, 0, 0) of 0..1
+  auto r6 = solve("r = @[u: 0..2 -> R] int[t: 0..1] (u(t) - t)^2 st u(2) = 2\n"
+                  "r via newton disc u: cheb(4)");
+  CHECK_NEAR(r6.params[0].values[0], 1.0, 1e-6);
+  CHECK_NEAR(r6.params[0].values[1], 1.0, 1e-6);
+
+  // Poisson on a rectangle, each side's condition on its own side
+  double exact = 0.0;
+  for (int m = 1; m < 80; m += 2) {
+    for (int n = 1; n < 80; n += 2) {
+      exact += 16.0 / (std::pow(kPi, 4) * m * n * (m * m + n * n / 4.0)) * std::sin(m * kPi / 2) *
+               std::sin(n * kPi / 2);
+    }
+  }
+  auto pv = value("r = @[u: (0..1, 0..2) -> R] 0 st lap(u)(x, y) = 0 - 1, "
+                  "u(x, 0) = 0, u(x, 2) = 0, u(0, y) = 0, u(1, y) = 0\n"
+                  "r via root disc u: cheb(16, 16)\nv = u(0.5, 1.0)\n");
+  CHECK_NEAR(pv[0], exact, 1e-5);
+
+  // acos, asin and a derivative through one
+  auto tv = value("f(x) = '[x] acos(x)\nv = [acos(0.5), asin(0.5), f(0.5)]\n");
+  CHECK_NEAR(tv[0], kPi / 3, 1e-14);
+  CHECK_NEAR(tv[1], kPi / 6, 1e-14);
+  CHECK_NEAR(tv[2], -1.0 / std::sqrt(0.75), 1e-12);
+
+  // the new types print and read back, in ASCII and in Unicode
+  for (const char* src : {"r = @[u: 0..1 -> R] 0 st u(t) = 1",
+                          "r = @[u: (0..2 pi, -1..1) -> R[2]] 0 st u(x, y)[0] = 1"}) {
+    auto stmts = parse_program(src);
+    CHECK(program_equal(parse_program(to_ascii(stmts)), stmts));
+    CHECK(program_equal(parse_program(to_unicode(stmts)), stmts));
+  }
+}
+
+// A second derivative through a recurrence. The adjoint of a Scan is a
+// ScanBwd, which cannot be differentiated again, so this was refused
+// ("Second-order differentiation through ScanBwd is not supported") and
+// sel's convection/rolls.sel did not compile. T(3, s) = 4 s^3 - 3 s.
+void test_second_derivative_through_a_recurrence() {
+  const char* src = R"(
+T(n, s) = c[n]
+  where c[i: 0..5] = 2 s c[i-1] - c[i-2], c[0] = 1, c[1] = s
+f1(s) = '[s] T(3, s)
+f2(s) = '[s] f1(s)
+f3(s) = '[s] f2(s)
+v = [T(3, 0.5), f1(0.5), f2(0.5), f3(0.5)]
+)";
+  auto v = execute_sel_program(src, {}, target_opts("v"))[0].value;
+  CHECK_NEAR(v[0], -1.0, 1e-13);
+  CHECK_NEAR(v[1], 0.0, 1e-13);
+  CHECK_NEAR(v[2], 12.0, 1e-12);
+  CHECK_NEAR(v[3], 24.0, 1e-12);
+}
+
 int main() {
 #ifdef FORCE_GPU_COMPUTATION
   // The rest of the suite asks for the CPU reference by name throughout, which
@@ -1735,6 +1867,12 @@ int main() {
              test_start_and_batches_follow_sels_rules);
     run_test("Chunked Adam state handoff: resumed .npz chunks match unchunked run bit-for-bit",
              test_adam_chunked_state_handoff_bit_exact);
+    run_test("via root, a domain in a function's type, acos and asin (sel's test_root cases)",
+             test_via_root_typed_domains_and_inverse_trig);
+    run_test("A second derivative through a recurrence",
+             test_second_derivative_through_a_recurrence);
+    run_test("A boundary condition is sampled over the axis it is written on",
+             test_a_boundary_condition_covers_its_whole_face);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
              test_constrained_answers_are_minima_not_saddles);
     run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",

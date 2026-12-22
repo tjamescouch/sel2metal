@@ -53,8 +53,13 @@ struct TFun {
   TypePtr res;
 };
 
+// a..b in the place of a type: the domain of a function unknown, u: 0..1 -> R
+struct TDomain {
+  ExprPtr range;  // EBinOp ".."
+};
+
 struct TypeNode {
-  using Variant = std::variant<TBase, TShape, TGeneric, TTuple, TFun>;
+  using Variant = std::variant<TBase, TShape, TGeneric, TTuple, TFun, TDomain>;
   Variant v;
   explicit TypeNode(Variant var) : v(std::move(var)) {}
 };

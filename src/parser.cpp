@@ -400,6 +400,12 @@ class ParserImpl {
     return v;
   }
 
+  static bool is_range_expr(const ExprPtr& e) {
+    if (!e) return false;
+    auto* bo = std::get_if<EBinOp>(&e->v);
+    return bo && bo->op == "..";
+  }
+
   TypePtr type_() {
     const Token& t = peek();
     TypePtr base;
@@ -433,7 +439,13 @@ class ParserImpl {
       expect_op("]", "to close the type arguments");
       base = make_type(TGeneric{std::move(nm), std::move(args)});
     } else {
-      throw error("expected a type (R, R[n], [m, n], R -> R), found " + t.describe());
+      // a range in the place of a type is the domain of a function unknown: 0..1 -> R
+      ExprPtr dom;
+      if (t.kind != "EOF" && !t.is_op({")"}) && !t.is_op({"]"})) dom = expr(0);
+      if (!is_range_expr(dom)) {
+        throw error("expected a type (R, R[n], [m, n], R -> R, 0..1 -> R), found " + t.describe());
+      }
+      base = make_type(TDomain{std::move(dom)});
     }
     if (peek().is_op({"->"})) {
       advance();
@@ -841,7 +853,13 @@ class ParserImpl {
         }
         i_ = save;
       }
-      return make_bind(BindIn{std::move(name), expr(0)});
+      ExprPtr dom = expr(0);
+      if (is_range_expr(dom) && peek().is_op({"->"})) {  // u: 0..1 -> R, a function on 0..1
+        advance();
+        TypePtr arg = make_type(TDomain{std::move(dom)});
+        return make_bind(BindType{std::move(name), make_type(TFun{std::move(arg), type_()})});
+      }
+      return make_bind(BindIn{std::move(name), std::move(dom)});
     }
     if (peek().kind == "OP" && is_relop(peek().value)) {
       std::string rop = advance().value;
@@ -889,6 +907,8 @@ bool type_equal(const TypePtr& a, const TypePtr& b) {
           return vec_equal(x.items, y.items, type_equal);
         } else if constexpr (std::is_same_v<T, TFun>) {
           return type_equal(x.arg, y.arg) && type_equal(x.res, y.res);
+        } else if constexpr (std::is_same_v<T, TDomain>) {
+          return expr_equal(x.range, y.range);
         }
       },
       a->v);
