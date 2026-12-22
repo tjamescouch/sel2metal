@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <Accelerate/Accelerate.h>
 
 #include "metal_runtime.hpp"
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace sel2metal {
 
@@ -43,34 +45,64 @@ inline double df64_to_double(Df64Host v) {
   return static_cast<double>(v.hi) + static_cast<double>(v.lo);
 }
 
-void write_host_to_mtl_buffer(id<MTLBuffer> buf, Precision prec, const std::vector<double>& src) {
+constexpr size_t kVdspChunk = 16'777'216;
+
+void write_host_ptr_to_mtl_buffer(id<MTLBuffer> buf,
+                                  size_t dst_elem_offset,
+                                  Precision prec,
+                                  const double* src,
+                                  size_t count) {
+  if (count == 0) return;
   if (prec == Precision::F32) {
-    float* dst = static_cast<float*>([buf contents]);
-    for (size_t i = 0; i < src.size(); ++i) {
-      dst[i] = static_cast<float>(src[i]);
+    float* dst = static_cast<float*>([buf contents]) + dst_elem_offset;
+    size_t done = 0;
+    while (done < count) {
+      size_t blk = std::min(kVdspChunk, count - done);
+      vDSP_vdpsp(src + done, 1, dst + done, 1, static_cast<vDSP_Length>(blk));
+      done += blk;
     }
   } else {
-    Df64Host* dst = static_cast<Df64Host*>([buf contents]);
-    for (size_t i = 0; i < src.size(); ++i) {
+    Df64Host* dst = static_cast<Df64Host*>([buf contents]) + dst_elem_offset;
+    for (size_t i = 0; i < count; ++i) {
       dst[i] = double_to_df64(src[i]);
+    }
+  }
+}
+
+void write_host_to_mtl_buffer(id<MTLBuffer> buf, Precision prec, const std::vector<double>& src) {
+  write_host_ptr_to_mtl_buffer(buf, 0, prec, src.data(), src.size());
+}
+
+void read_mtl_buffer_to_host_ptr(id<MTLBuffer> buf, Precision prec, double* dst, size_t count) {
+  if (count == 0) return;
+  if (prec == Precision::F32) {
+    const float* src = static_cast<const float*>([buf contents]);
+    size_t done = 0;
+    while (done < count) {
+      size_t blk = std::min(kVdspChunk, count - done);
+      vDSP_vspdp(src + done, 1, dst + done, 1, static_cast<vDSP_Length>(blk));
+      done += blk;
+    }
+  } else {
+    const Df64Host* src = static_cast<const Df64Host*>([buf contents]);
+    for (size_t i = 0; i < count; ++i) {
+      dst[i] = df64_to_double(src[i]);
     }
   }
 }
 
 std::vector<double> read_mtl_buffer_to_host(id<MTLBuffer> buf, Precision prec, size_t count) {
   std::vector<double> out(count, 0.0);
-  if (prec == Precision::F32) {
-    const float* src = static_cast<const float*>([buf contents]);
-    for (size_t i = 0; i < count; ++i) {
-      out[i] = static_cast<double>(src[i]);
-    }
-  } else {
-    const Df64Host* src = static_cast<const Df64Host*>([buf contents]);
-    for (size_t i = 0; i < count; ++i) {
-      out[i] = df64_to_double(src[i]);
-    }
-  }
+  read_mtl_buffer_to_host_ptr(buf, prec, out.data(), count);
   return out;
+}
+
+void check_cmd_buffer_status(id<MTLCommandBuffer> cmdBuf) {
+  if ([cmdBuf status] == MTLCommandBufferStatusError) {
+    NSError* err = [cmdBuf error];
+    std::string msg = err ? [[err localizedDescription] UTF8String] : "unknown GPU command error";
+    throw std::runtime_error("Metal command buffer execution failed: " + msg);
+  }
 }
 
 id<MTLDevice> shared_metal_device() {
@@ -122,8 +154,12 @@ struct MetalCompiledGraph::Impl {
   id<MTLComputePipelineState> pso_add_slice = nil;
   id<MTLComputePipelineState> pso_shift_carry = nil;
   id<MTLComputePipelineState> pso_bwd_shift_adj = nil;
+  id<MTLComputePipelineState> pso_adam_step = nil;
+  id<MTLComputePipelineState> pso_sgd_step = nil;
 
   std::unique_ptr<PlanRuntime> root_rt;
+  std::vector<id<MTLBuffer>> opt_m_bufs;
+  std::vector<id<MTLBuffer>> opt_v_bufs;
 
   size_t elem_bytes() const { return compiled.precision == Precision::F32 ? 4 : 8; }
 
@@ -136,7 +172,11 @@ struct MetalCompiledGraph::Impl {
       throw std::runtime_error("Metal buffer allocation failed for " + std::to_string(nbytes) +
                                " bytes");
     }
-    std::memset([b contents], 0, nbytes);
+    // macOS IOGPU zero-fills new kernel pages; avoid multi-GB single-core CPU page-fault
+    // memset storms on large activation buffers that every kernel overwrites anyway.
+    if (nbytes <= 65536) {
+      std::memset([b contents], 0, nbytes);
+    }
     return b;
   }
 
@@ -270,6 +310,69 @@ struct MetalCompiledGraph::Impl {
     [enc setBuffer:new_adj offset:0 atIndex:2];
     [enc setBytes:&kd length:sizeof(MslUInt2) atIndex:3];
     dispatch_1d(enc, kd_total);
+  }
+
+  void encode_adam_step(id<MTLComputeCommandEncoder> enc,
+                        id<MTLBuffer> x_buf,
+                        id<MTLBuffer> g_buf,
+                        id<MTLBuffer> m_buf,
+                        id<MTLBuffer> v_buf,
+                        double lr,
+                        double b1,
+                        double om_b1,
+                        double b2,
+                        double om_b2,
+                        double bc1,
+                        double bc2,
+                        double eps,
+                        double lo_v,
+                        double hi_v,
+                        const MslUInt3& meta) {
+    if (meta.x == 0) return;
+    [enc setComputePipelineState:pso_adam_step];
+    [enc setBuffer:x_buf offset:0 atIndex:0];
+    [enc setBuffer:g_buf offset:0 atIndex:1];
+    [enc setBuffer:m_buf offset:0 atIndex:2];
+    [enc setBuffer:v_buf offset:0 atIndex:3];
+    if (compiled.precision == Precision::F32) {
+      float hp[10] = {static_cast<float>(lr),    static_cast<float>(b1),
+                      static_cast<float>(om_b1), static_cast<float>(b2),
+                      static_cast<float>(om_b2), static_cast<float>(bc1),
+                      static_cast<float>(bc2),   static_cast<float>(eps),
+                      static_cast<float>(lo_v),  static_cast<float>(hi_v)};
+      [enc setBytes:hp length:sizeof(hp) atIndex:4];
+    } else {
+      Df64Host hp[10] = {double_to_df64(lr),    double_to_df64(b1),
+                         double_to_df64(om_b1), double_to_df64(b2),
+                         double_to_df64(om_b2), double_to_df64(bc1),
+                         double_to_df64(bc2),   double_to_df64(eps),
+                         double_to_df64(lo_v),  double_to_df64(hi_v)};
+      [enc setBytes:hp length:sizeof(hp) atIndex:4];
+    }
+    [enc setBytes:&meta length:sizeof(MslUInt3) atIndex:5];
+    dispatch_1d(enc, meta.x);
+  }
+
+  void encode_sgd_step(id<MTLComputeCommandEncoder> enc,
+                       id<MTLBuffer> x_buf,
+                       id<MTLBuffer> g_buf,
+                       double lr,
+                       double lo_v,
+                       double hi_v,
+                       const MslUInt3& meta) {
+    if (meta.x == 0) return;
+    [enc setComputePipelineState:pso_sgd_step];
+    [enc setBuffer:x_buf offset:0 atIndex:0];
+    [enc setBuffer:g_buf offset:0 atIndex:1];
+    if (compiled.precision == Precision::F32) {
+      float hp[3] = {static_cast<float>(lr), static_cast<float>(lo_v), static_cast<float>(hi_v)};
+      [enc setBytes:hp length:sizeof(hp) atIndex:2];
+    } else {
+      Df64Host hp[3] = {double_to_df64(lr), double_to_df64(lo_v), double_to_df64(hi_v)};
+      [enc setBytes:hp length:sizeof(hp) atIndex:2];
+    }
+    [enc setBytes:&meta length:sizeof(MslUInt3) atIndex:3];
+    dispatch_1d(enc, meta.x);
   }
 
   void encode_plan(id<MTLComputeCommandEncoder> enc,
@@ -468,6 +571,8 @@ MetalCompiledGraph::MetalCompiledGraph(const IRGraph& g, const CompiledMSL& comp
     impl_->pso_add_slice = impl_->build_pso("k_util_add_slice");
     impl_->pso_shift_carry = impl_->build_pso("k_util_shift_carry");
     impl_->pso_bwd_shift_adj = impl_->build_pso("k_util_bwd_shift_adj");
+    impl_->pso_adam_step = impl_->build_pso("k_util_adam_step");
+    impl_->pso_sgd_step = impl_->build_pso("k_util_sgd_step");
 
     impl_->root_rt = impl_->init_plan_runtime(impl_->compiled.root_plan);
     cached.pipelines = impl_->pipelines;
@@ -511,12 +616,7 @@ std::vector<std::vector<double>> MetalCompiledGraph::run(const ExecutionInputs& 
     [enc endEncoding];
     [cmdBuf commit];
     [cmdBuf waitUntilCompleted];
-
-    if ([cmdBuf status] == MTLCommandBufferStatusError) {
-      NSError* err = [cmdBuf error];
-      std::string msg = err ? [[err localizedDescription] UTF8String] : "unknown GPU command error";
-      throw std::runtime_error("Metal command buffer execution failed: " + msg);
-    }
+    check_cmd_buffer_status(cmdBuf);
 
     std::vector<std::vector<double>> outs;
     outs.reserve(g.outputs.size());
@@ -527,6 +627,216 @@ std::vector<std::vector<double>> MetalCompiledGraph::run(const ExecutionInputs& 
                                              impl_->compiled.precision, count));
     }
     return outs;
+  }
+}
+
+void MetalCompiledGraph::run_first_order_steps(
+    bool is_adam,
+    int steps,
+    double beta1,
+    double beta2,
+    double eps,
+    const std::vector<MetalParamBounds>& param_bounds,
+    double* flat_x,
+    double* flat_m,
+    double* flat_v,
+    size_t total_dim,
+    const std::unordered_map<std::string, std::vector<double>>& static_inputs,
+    const std::vector<std::string>& dynamic_input_names,
+    const MetalStepInputCallback& step_cb) {
+  @autoreleasepool {
+    const auto& g = impl_->graph;
+    const auto& plan = impl_->compiled.root_plan;
+    auto& rt = *impl_->root_rt;
+    const Precision prec = impl_->compiled.precision;
+    const size_t P = g.params.size();
+
+    if (steps <= 0 || P == 0 || total_dim == 0) return;
+    if (param_bounds.size() != P) {
+      throw std::runtime_error("MetalCompiledGraph::run_first_order_steps: param_bounds mismatch");
+    }
+    if (g.outputs.size() < 2 + P) {
+      throw std::runtime_error(
+          "MetalCompiledGraph::run_first_order_steps: graph lacks VJP parameter gradient outputs");
+    }
+
+    std::vector<size_t> offsets(P, 0);
+    std::vector<size_t> sizes(P, 0);
+    std::vector<uint32_t> counts_u32(P, 0);
+    size_t cursor = 0;
+    for (size_t p = 0; p < P; ++p) {
+      size_t sz = static_cast<size_t>(shape_numel(g.params[p].shape));
+      offsets[p] = cursor;
+      sizes[p] = sz;
+      counts_u32[p] = static_cast<uint32_t>(sz);
+      cursor += sz;
+    }
+    if (cursor != total_dim) {
+      throw std::runtime_error("MetalCompiledGraph::run_first_order_steps: total_dim mismatch");
+    }
+
+    // 1. Upload initial parameters and (for Adam) first/second moments once
+    if (is_adam && impl_->opt_m_bufs.size() != P) {
+      impl_->opt_m_bufs.resize(P, nil);
+      impl_->opt_v_bufs.resize(P, nil);
+      for (size_t p = 0; p < P; ++p) {
+        impl_->opt_m_bufs[p] = impl_->alloc_shared_buffer(static_cast<int64_t>(sizes[p]));
+        impl_->opt_v_bufs[p] = impl_->alloc_shared_buffer(static_cast<int64_t>(sizes[p]));
+      }
+    }
+    for (size_t p = 0; p < P; ++p) {
+      int p_bid = plan.param_bufs[p];
+      write_host_ptr_to_mtl_buffer(rt.buffers[static_cast<size_t>(p_bid)], 0, prec,
+                                   flat_x + offsets[p], sizes[p]);
+      if (is_adam) {
+        write_host_ptr_to_mtl_buffer(impl_->opt_m_bufs[p], 0, prec, flat_m + offsets[p], sizes[p]);
+        write_host_ptr_to_mtl_buffer(impl_->opt_v_bufs[p], 0, prec, flat_v + offsets[p], sizes[p]);
+      }
+    }
+
+    // 2. Upload static inputs once, and build race-free 2-slot staging buffers for dynamic inputs
+    std::unordered_set<std::string> dyn_set(dynamic_input_names.begin(), dynamic_input_names.end());
+    for (const auto& inp : g.inputs) {
+      if (dyn_set.count(inp.name) > 0) continue;
+      auto it = static_inputs.find(inp.name);
+      const auto& vals = (it != static_inputs.end()) ? it->second : inp.default_values;
+      int bid = plan.input_bufs.at(inp.name);
+      write_host_to_mtl_buffer(rt.buffers[static_cast<size_t>(bid)], prec, vals);
+    }
+
+    const int steps_per_cmd =
+        std::min(steps, (total_dim >= 4'000'000) ? 1 : ((total_dim >= 200'000) ? 4 : 16));
+    const size_t K_dyn = dynamic_input_names.size();
+    std::vector<int> dyn_bids(K_dyn, -1);
+    std::vector<int64_t> dyn_numels(K_dyn, 0);
+    std::vector<id<MTLBuffer>> staging_bufs(K_dyn, nil);
+    for (size_t k = 0; k < K_dyn; ++k) {
+      int bid = plan.input_bufs.at(dynamic_input_names[k]);
+      int64_t ne = plan.buffers[static_cast<size_t>(bid)].numel;
+      dyn_bids[k] = bid;
+      dyn_numels[k] = ne;
+      staging_bufs[k] = impl_->alloc_shared_buffer(2 * static_cast<int64_t>(steps_per_cmd) * ne);
+    }
+
+    // Guard rare algebraic graphs (e.g. f = x . y) where a gradient output buffer aliases a param buffer
+    std::unordered_set<int> param_bid_set(plan.param_bufs.begin(), plan.param_bufs.end());
+    std::vector<id<MTLBuffer>> grad_scratch(P, nil);
+    for (size_t p = 0; p < P; ++p) {
+      if (param_bid_set.count(plan.output_bufs[2 + p]) > 0) {
+        grad_scratch[p] = impl_->alloc_shared_buffer(static_cast<int64_t>(sizes[p]));
+      }
+    }
+
+    // 3. Double-buffered GPU command loop: zero per-step weight/gradient host marshaling
+    struct StepHP {
+      double lr;
+      double bc1;
+      double bc2;
+    };
+    const double om_b1 = 1.0 - beta1;
+    const double om_b2 = 1.0 - beta2;
+    id<MTLCommandBuffer> in_flight[2] = {nil, nil};
+    std::vector<std::vector<double>> dyn_vals(K_dyn);
+    std::vector<StepHP> batch_hp;
+    batch_hp.reserve(static_cast<size_t>(steps_per_cmd));
+
+    int step_cursor = 0;
+    int cmd_idx = 0;
+    while (step_cursor < steps) {
+      const int slot = cmd_idx & 1;
+      if (in_flight[slot] != nil) {
+        [in_flight[slot] waitUntilCompleted];
+        check_cmd_buffer_status(in_flight[slot]);
+        in_flight[slot] = nil;
+      }
+
+      const int chunk_n = std::min(steps_per_cmd, steps - step_cursor);
+      batch_hp.resize(static_cast<size_t>(chunk_n));
+      for (int s = 0; s < chunk_n; ++s) {
+        double lr = 0.0, bc1 = 1.0, bc2 = 1.0;
+        step_cb(step_cursor + s, lr, bc1, bc2, dyn_vals);
+        batch_hp[static_cast<size_t>(s)] = StepHP{lr, bc1, bc2};
+        for (size_t k = 0; k < K_dyn; ++k) {
+          size_t expected = static_cast<size_t>(dyn_numels[k]);
+          if (dyn_vals[k].size() != expected) {
+            throw std::runtime_error(
+                "MetalCompiledGraph::run_first_order_steps: dynamic input length mismatch");
+          }
+          size_t dst_off =
+              static_cast<size_t>(slot * steps_per_cmd + s) * static_cast<size_t>(dyn_numels[k]);
+          write_host_ptr_to_mtl_buffer(staging_bufs[k], dst_off, prec, dyn_vals[k].data(),
+                                       expected);
+        }
+      }
+
+      id<MTLCommandBuffer> cmdBuf = [impl_->queue commandBuffer];
+      id<MTLComputeCommandEncoder> enc = [cmdBuf computeCommandEncoder];
+      for (int s = 0; s < chunk_n; ++s) {
+        for (size_t k = 0; k < K_dyn; ++k) {
+          uint32_t src_off =
+              static_cast<uint32_t>((slot * steps_per_cmd + s) * static_cast<int>(dyn_numels[k]));
+          impl_->encode_copy_slice(enc, staging_bufs[k], src_off,
+                                   rt.buffers[static_cast<size_t>(dyn_bids[k])], 0,
+                                   static_cast<uint32_t>(dyn_numels[k]));
+        }
+
+        impl_->encode_plan(enc, plan, rt);
+
+        for (size_t p = 0; p < P; ++p) {
+          if (grad_scratch[p] != nil) {
+            impl_->encode_copy_slice(enc,
+                                     rt.buffers[static_cast<size_t>(plan.output_bufs[2 + p])], 0,
+                                     grad_scratch[p], 0, counts_u32[p]);
+          }
+        }
+
+        const auto& shp = batch_hp[static_cast<size_t>(s)];
+        for (size_t p = 0; p < P; ++p) {
+          id<MTLBuffer> x_buf = rt.buffers[static_cast<size_t>(plan.param_bufs[p])];
+          id<MTLBuffer> g_buf = (grad_scratch[p] != nil)
+                                    ? grad_scratch[p]
+                                    : rt.buffers[static_cast<size_t>(plan.output_bufs[2 + p])];
+          const double lo_v = param_bounds[p].lower;
+          const double hi_v = param_bounds[p].upper;
+          const uint32_t has_lo = std::isfinite(lo_v) ? 1u : 0u;
+          const uint32_t has_hi = std::isfinite(hi_v) ? 1u : 0u;
+          MslUInt3 meta{counts_u32[p], has_lo, has_hi, 0};
+          if (is_adam) {
+            impl_->encode_adam_step(enc, x_buf, g_buf, impl_->opt_m_bufs[p], impl_->opt_v_bufs[p],
+                                    shp.lr, beta1, om_b1, beta2, om_b2, shp.bc1, shp.bc2, eps,
+                                    has_lo ? lo_v : 0.0, has_hi ? hi_v : 0.0, meta);
+          } else {
+            impl_->encode_sgd_step(enc, x_buf, g_buf, shp.lr, has_lo ? lo_v : 0.0,
+                                   has_hi ? hi_v : 0.0, meta);
+          }
+        }
+      }
+      [enc endEncoding];
+      [cmdBuf commit];
+      in_flight[slot] = cmdBuf;
+
+      step_cursor += chunk_n;
+      ++cmd_idx;
+    }
+
+    for (int slot = 0; slot < 2; ++slot) {
+      if (in_flight[slot] != nil) {
+        [in_flight[slot] waitUntilCompleted];
+        check_cmd_buffer_status(in_flight[slot]);
+        in_flight[slot] = nil;
+      }
+    }
+
+    // 4. Read updated parameters and moments back to host once
+    for (size_t p = 0; p < P; ++p) {
+      int p_bid = plan.param_bufs[p];
+      read_mtl_buffer_to_host_ptr(rt.buffers[static_cast<size_t>(p_bid)], prec,
+                                  flat_x + offsets[p], sizes[p]);
+      if (is_adam) {
+        read_mtl_buffer_to_host_ptr(impl_->opt_m_bufs[p], prec, flat_m + offsets[p], sizes[p]);
+        read_mtl_buffer_to_host_ptr(impl_->opt_v_bufs[p], prec, flat_v + offsets[p], sizes[p]);
+      }
+    }
   }
 }
 

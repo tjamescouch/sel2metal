@@ -985,8 +985,8 @@ void test_published_pages_say_how_they_ran() {
     CHECK(!v.empty() && v != "unknown" && v != "not recorded");
   }
 
-  // each case: held to sel's tolerance, and says where it ran and what the solver said
-  const std::string sel_json = read_file_str(fs::path(discover_sel_repo()) / "examples" /
+  const std::string sel_repo_path = discover_sel_repo();
+  const std::string sel_json = read_file_str(fs::path(sel_repo_path) / "examples" /
                                              "files" / "benchmark" / "results.json");
   CHECK(!sel_json.empty());
   std::vector<std::string> differ;   // the examples whose answers do not agree
@@ -997,6 +997,11 @@ void test_published_pages_say_how_they_ran() {
     const std::string name = field(obj, "name");
     ++cases;
     size_t in_sel = sel_json.find("\"name\": \"" + name + "\"");
+    if (in_sel == std::string::npos) {
+      std::cerr << "    sibling sel checkout (" << sel_repo_path
+                << ") is missing benchmark case '" << name
+                << "' in examples/files/benchmark/results.json (check branch / SEL_REPO)\n";
+    }
     CHECK(in_sel != std::string::npos);
     if (in_sel == std::string::npos) continue;
     size_t agree = sel_json.find("(tol ", sel_json.rfind("\"agree\": \"", in_sel));
@@ -1795,6 +1800,123 @@ v = [T(3, 0.5), f1(0.5), f2(0.5), f3(0.5)]
   CHECK_NEAR(v[3], 24.0, 1e-12);
 }
 
+// Device-resident Metal first-order optimizer (`k_util_adam_step` & `k_util_sgd_step`):
+// verifies static F32/DF64 shader emission and, when Metal GPU is accessible, exact
+// numerical parity against CpuRef across minibatch Adam, chunked .npz resume, box bounds,
+// SGD, and parameter-gradient buffer aliasing (`f = x . y + ...`).
+void test_metal_first_order_device_resident_parity() {
+  const std::string mb_prog = R"(
+X = [[0.2, -0.5, 0.8],
+     [-0.7, 0.4, 0.3],
+     [0.9, 0.1, -0.6],
+     [-0.3, -0.8, 0.5],
+     [0.5, 0.7, -0.2],
+     [-0.6, 0.2, -0.9],
+     [0.4, -0.4, 0.6],
+     [-0.1, 0.9, 0.1]]
+Y = [0, 1, 2, 0, 2, 1, 0, 2]
+D = data(X, Y)
+lin(n, m) ? W[m, n], b[m] = \x. W x + b
+net = lin(3, 6) >> relu >> lin(6, 3)
+fit = @ E[(x, y) ~ D] xent(net x, y)
+held = E[(x, y) ~ D] xent(net x, y)
+)";
+
+  auto compiled_check = compile_sel_source(mb_prog + "\nfit via adam(0.03, 18) batch 3\n");
+  for (Precision prec : {Precision::F32, Precision::DF64}) {
+    CompiledMSL msl = compile_msl(compiled_check.targets[0].val_grad_graph, CodegenOptions{prec, 0.0});
+    validate_msl_static(msl);
+    CHECK(msl.msl_source.find("k_util_adam_step(") != std::string::npos);
+    CHECK(msl.msl_source.find("k_util_sgd_step(") != std::string::npos);
+  }
+
+  if (!metal_gpu_available()) {
+    return;
+  }
+
+  LowerOptions lo;
+  lo.seed = 37;
+  lo.target_names = {"fit", "held"};
+  DataMap horizon_in;
+  horizon_in["opt::horizon_steps"] = TensorData{{}, {24.0}};
+  horizon_in["opt::min_lr_ratio"] = TensorData{{}, {0.1}};
+  const std::string full_src = mb_prog + "\nfit via adam(0.03, 24) batch 3 warmup 4 decay cosine\n";
+  auto r_cpu = execute_sel_program(full_src, horizon_in, lo, cpu_run_opts());
+
+  for (EvalBackend be : {EvalBackend::MetalDF64, EvalBackend::MetalF32}) {
+    RunOptions gopts;
+    gopts.backend = be;
+    const double tol = (be == EvalBackend::MetalDF64) ? 1e-10 : 2e-4;
+
+    // 1. Multi-batch (24 steps > 16 steps_per_cmd -> exercises double-buffered command ring)
+    auto r_gpu = execute_sel_program(full_src, horizon_in, lo, gopts);
+    CHECK(r_gpu[0].eval_calls == r_cpu[0].eval_calls);
+    CHECK(r_gpu[0].opt_step == 24);
+    CHECK_NEAR(r_gpu[0].objective, r_cpu[0].objective, tol);
+    CHECK_NEAR(r_gpu[1].value[0], r_cpu[1].value[0], tol);
+    for (size_t p = 0; p < r_cpu[0].params.size(); ++p) {
+      for (size_t i = 0; i < r_cpu[0].params[p].values.size(); ++i) {
+        CHECK_NEAR(r_gpu[0].params[p].values[i], r_cpu[0].params[p].values[i], tol);
+        CHECK_NEAR(r_gpu[0].params[p].opt_m[i], r_cpu[0].params[p].opt_m[i], tol);
+        CHECK_NEAR(r_gpu[0].params[p].opt_v[i], r_cpu[0].params[p].opt_v[i], tol);
+      }
+    }
+
+    // 2. Chunked 3 x 8-step .npz state handoff on GPU (bit-exact in MetalF32, ~1e-12 in MetalDF64)
+    DataMap chunk_in = horizon_in;
+    TargetResult last_fit;
+    for (int c = 0; c < 3; ++c) {
+      std::string chunk_src = mb_prog + "\nfit via adam(0.03, 8) batch 3 warmup 4 decay cosine\n";
+      auto rc = execute_sel_program(chunk_src, chunk_in, lo, gopts);
+      last_fit = rc[0];
+      DataMap out_dm;
+      out_dm["fit.opt_step"] = TensorData{{}, {static_cast<double>(last_fit.opt_step)}};
+      for (const auto& p : last_fit.params) {
+        out_dm["fit." + p.name] = TensorData{p.shape, p.values};
+        out_dm["fit.opt_m." + p.name] = TensorData{p.shape, p.opt_m};
+        out_dm["fit.opt_v." + p.name] = TensorData{p.shape, p.opt_v};
+      }
+      std::string npz_p = "build/test_gpu_adam_chunk_" + std::to_string(c) + ".npz";
+      write_npz_uncompressed(npz_p, out_dm);
+      chunk_in = load_data_file(npz_p);
+      chunk_in["opt::horizon_steps"] = TensorData{{}, {24.0}};
+      chunk_in["opt::min_lr_ratio"] = TensorData{{}, {0.1}};
+      fs::remove(npz_p);
+    }
+    const double chunk_tol = (be == EvalBackend::MetalF32) ? 0.0 : 1e-11;
+    CHECK_NEAR(last_fit.objective, r_gpu[0].objective, chunk_tol);
+    for (size_t p = 0; p < r_gpu[0].params.size(); ++p) {
+      for (size_t i = 0; i < r_gpu[0].params[p].values.size(); ++i) {
+        CHECK_NEAR(last_fit.params[p].values[i], r_gpu[0].params[p].values[i], chunk_tol);
+      }
+    }
+
+    // 3. Box-bounded Adam & SGD + aliased parameter-gradient (`grad_x` reads `y`, `grad_y` reads `x`)
+    const char* box_alias_src = R"(
+f_adam = @[x >= 0, y <= 0.25] ((x - 0.8)^2 + (y - 0.9)^2 + 0.3 * x * y)
+f_adam via adam(0.08, 40) start x: -0.4, y: 0.7
+f_sgd = @[u: [3], v: [3]] ((u . v) + ||u - [1.0, -0.5, 0.25]||^2 + ||v - [-0.5, 0.75, 0.5]||^2)
+f_sgd via sgd(0.05, 35) start u: [0.3, -0.2, 0.4], v: [-0.1, 0.5, -0.3]
+)";
+    LowerOptions alo1 = target_opts("f_adam");
+    LowerOptions alo2 = target_opts("f_sgd");
+    auto r_box_cpu = execute_sel_program(box_alias_src, {}, alo1, cpu_run_opts());
+    auto r_box_gpu = execute_sel_program(box_alias_src, {}, alo1, gopts);
+    CHECK_NEAR(r_box_gpu[0].params[0].values[0], r_box_cpu[0].params[0].values[0], tol);
+    CHECK_NEAR(r_box_gpu[0].params[1].values[0], r_box_cpu[0].params[1].values[0], tol);
+    CHECK(r_box_gpu[0].params[0].values[0] >= 0.0);
+    CHECK(r_box_gpu[0].params[1].values[0] <= 0.25 + 1e-7);
+
+    auto r_sgd_cpu = execute_sel_program(box_alias_src, {}, alo2, cpu_run_opts());
+    auto r_sgd_gpu = execute_sel_program(box_alias_src, {}, alo2, gopts);
+    for (size_t p = 0; p < 2; ++p) {
+      for (size_t i = 0; i < 3; ++i) {
+        CHECK_NEAR(r_sgd_gpu[0].params[p].values[i], r_sgd_cpu[0].params[p].values[i], tol);
+      }
+    }
+  }
+}
+
 int main() {
 #ifdef FORCE_GPU_COMPUTATION
   // The rest of the suite asks for the CPU reference by name throughout, which
@@ -1873,6 +1995,8 @@ int main() {
              test_second_derivative_through_a_recurrence);
     run_test("A boundary condition is sampled over the axis it is written on",
              test_a_boundary_condition_covers_its_whole_face);
+    run_test("Metal device-resident Adam & SGD: F32/DF64 parity, bounds, aliasing, chunked resume",
+             test_metal_first_order_device_resident_parity);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
              test_constrained_answers_are_minima_not_saddles);
     run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",
