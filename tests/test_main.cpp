@@ -2103,6 +2103,28 @@ void test_a_point_at_float64_resolution_is_stationary_as_in_sel() {
   CHECK(stalled.status == "converged" && !stalled.resolution_certified);
 }
 
+// Newton started a hair off a saddle leaves it, as sel's does. Shifting the
+// Hessian until it was positive definite made the step along the direction of
+// negative curvature an eighth of the gradient: from 1e-6 it had reached 8e-4
+// when its 30 iterations ran out, and reported `converged` at objective -6.5e-7.
+void test_newton_leaves_a_saddle() {
+  LowerOptions lo;
+  lo.target_name = "f";
+  const auto r = execute_sel_program(
+      "f = @[x: [2]] x[0]^2 - x[1]^2 + x[1]^4 / 4\n"
+      "f via newton start x: [0.0, 0.000001]\n", {}, lo, cpu_run_opts()).at(0);
+  std::cout << "    from 1e-6 off the saddle: " << r.status << ", objective " << r.objective
+            << ", " << r.iterations << " iterations\n";
+  CHECK(r.status == "stationary");
+  CHECK(std::abs(r.objective + 1.0) < 1e-9);       // the minimum, at x[1] = sqrt(2)
+  CHECK(r.iterations <= 30);
+  // a convex problem takes the same Newton steps as before
+  const auto c = execute_sel_program(
+      "f = @[x: [2]] (x[0] - 1)^4 + (x[0] - 1)^2 + 3 (x[1] + 2)^2\nf via newton\n",
+      {}, lo, cpu_run_opts()).at(0);
+  CHECK(c.status == "stationary" && std::abs(c.objective) < 1e-12 && c.iterations <= 12);
+}
+
 void test_metal_first_order_device_resident_parity() {
   const std::string mb_prog = R"(
 X = [[0.2, -0.5, 0.8],
@@ -2510,6 +2532,7 @@ int main() {
     run_test("The gradient test is sel's", test_the_gradient_test_is_sels);
     run_test("A point at float64 resolution is stationary, as in sel",
              test_a_point_at_float64_resolution_is_stationary_as_in_sel);
+    run_test("Newton leaves a saddle", test_newton_leaves_a_saddle);
     run_test("A status does not claim what was not found",
              test_a_status_does_not_claim_what_was_not_found);
     run_test("CPU executor: threads give the same bits as one thread",

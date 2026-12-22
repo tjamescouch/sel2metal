@@ -1071,6 +1071,9 @@ int run_newton_cg_stage(GraphRunner& runner,
   return iters_used;
 }
 
+void sym_eigh(size_t n, const std::vector<double>& sym_mat, std::vector<double>& evals,
+              std::vector<double>& evecs_cm);
+
 int run_newton_stage(GraphRunner& runner,
                      const FlatParamLayout& layout,
                      std::vector<double>& x,
@@ -1137,6 +1140,47 @@ int run_newton_stage(GraphRunner& runner,
     __LAPACK_int nrhs = 1;
 
     for (double damp : damps) {
+      if (damp > 0.0 && !solved) {
+        // The Hessian is not positive definite. Adding a multiple of the
+        // identity until it is makes the step along a direction of negative
+        // curvature tiny (curvature -2 needs a shift of 10, and the step is
+        // then an eighth of the gradient), so a start a hair off a saddle
+        // crept away from it and ran out of iterations. Take the Newton step
+        // in the Hessian's own directions with each curvature's size instead
+        // (|lambda| for lambda): downhill along every one of them, and a
+        // full step away from the saddle along the negative ones.
+        std::vector<double> w, V;
+        bool have = true;
+        try {
+          sym_eigh(D, H, w, V);
+        } catch (const std::exception&) {
+          have = false;
+        }
+        double wmax = 0.0;
+        for (double e : w) wmax = std::max(wmax, std::abs(e));
+        if (have && std::isfinite(wmax) && wmax > 0.0) {
+          const double floor = 1e-8 * wmax;
+          std::vector<double> rhs(D, 0.0);
+          for (size_t k = 0; k < D; ++k) {
+            double proj = 0.0;
+            for (size_t i = 0; i < D; ++i) {
+              if (!active[i]) proj += V[k * D + i] * vg.grad[i];
+            }
+            const double scale = proj / std::max(std::abs(w[k]), floor);
+            for (size_t i = 0; i < D; ++i) rhs[i] -= V[k * D + i] * scale;
+          }
+          bool finite = true;
+          for (size_t i = 0; i < D; ++i) {
+            if (active[i]) rhs[i] = 0.0;
+            finite = finite && std::isfinite(rhs[i]);
+          }
+          if (finite && dot_vec(vg.grad, rhs) < 0.0) {
+            dir = std::move(rhs);
+            solved = true;
+            break;
+          }
+        }
+      }
       std::vector<double> A = H;
       for (size_t i = 0; i < D; ++i) {
         if (!active[i]) A[i * D + i] += damp;
