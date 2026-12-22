@@ -2015,6 +2015,10 @@ struct GalleryOutcome {
   // sel's program whole, with lines after it that read the answer out for the
   // figure: nothing of sel's was taken away or altered.
   bool program_only_extended() const {
+    // a line that says how to solve (`name via ...`) is a change, not a read-out
+    for (const auto& l : added) {
+      if (l.find(" via ") != std::string::npos) return false;
+    }
     return removed.empty() && data_changes.empty() && !added.empty();
   }
   bool program_altered() const { return program_changed() && !program_only_extended(); }
@@ -2289,6 +2293,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   //   helium     over 240 s as shipped
   //   elastica   sel's start is the straight rod, where the solve stays (refuted)
   //   dicom, heavyfilm, stories   their data or a constant is changed, not tried
+  //   swarm      sel's program, with the start sel's run.py passes in and
+  //              `via lbfgs` (it had `lbfgs(420)`: too few to pass sel's test)
   // Every other example runs sel's program, with at most lines added.
   auto repl_all = [&](const std::string& from, const std::string& to) {
     size_t pos = 0;
@@ -2714,7 +2720,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       }
     }
     dm["p_seed"] = TensorData{{T_sw + 1, N_sw, 2}, std::move(p_seed)};
-    src = "p_seed : [T1, N, 2]\n" + src + "\ntraj via lbfgs(420) start p: p_seed\n";
+    src = "p_seed : [T1, N, 2]\n" + src + "\ntraj via lbfgs start p: p_seed\n";
   } else if (nm == "optimizers") {
     lopts.post_solve_sel =
         "rosen[i: 0..80, j: 0..80] = log(1 + lo([-2.0 + 3.5 * j / 80, -0.6 + 2.7 * i / 80]))\n";
