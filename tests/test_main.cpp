@@ -2125,6 +2125,27 @@ void test_newton_leaves_a_saddle() {
   CHECK(c.status == "stationary" && std::abs(c.objective) < 1e-12 && c.iterations <= 12);
 }
 
+// L-BFGS keeps a curvature pair while s.y is positive at all. sel's kan.sel
+// (an ill-conditioned fit, 27 unknowns) is given 8,000 iterations; sel takes
+// 3,525 and reports converged. With pairs dropped below a cosine of 1e-4 it
+// took 23,455 here, so the 8,000 ran out and the status was `converged`.
+void test_lbfgs_finishes_sels_kan_in_its_budget() {
+  const std::string sel_repo = discover_sel_repo();
+  if (sel_repo.empty()) {
+    std::cout << "    (no sel repo: skipped)\n";
+    return;
+  }
+  const std::string src = read_file_str(fs::path(sel_repo) / "examples" / "files" / "kan" / "kan.sel");
+  LowerOptions lo;
+  lo.target_name = "kan";
+  const auto r = execute_sel_program(src, {}, lo, cpu_run_opts()).at(0);
+  std::cout << "    kan: " << r.status << ", objective " << r.objective << ", " << r.iterations
+            << " iterations\n";
+  CHECK(r.status == "stationary");
+  CHECK(r.iterations < 8000);
+  CHECK(r.objective < 2e-6);            // sel: 1.72e-6
+}
+
 void test_metal_first_order_device_resident_parity() {
   const std::string mb_prog = R"(
 X = [[0.2, -0.5, 0.8],
@@ -2533,6 +2554,7 @@ int main() {
     run_test("A point at float64 resolution is stationary, as in sel",
              test_a_point_at_float64_resolution_is_stationary_as_in_sel);
     run_test("Newton leaves a saddle", test_newton_leaves_a_saddle);
+    run_test("L-BFGS finishes sel's kan in its budget", test_lbfgs_finishes_sels_kan_in_its_budget);
     run_test("A status does not claim what was not found",
              test_a_status_does_not_claim_what_was_not_found);
     run_test("CPU executor: threads give the same bits as one thread",
