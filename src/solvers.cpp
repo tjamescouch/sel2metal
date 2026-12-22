@@ -25,6 +25,15 @@ std::string backend_name(EvalBackend b) {
   return "unknown";
 }
 
+// sel's test of stationarity, with sel's numbers (sel/values.py, Precision;
+// sel/solvers/methods.py, grad_converged): the gradient's 2-norm against a
+// tolerance that grows with the objective's size, floored and capped.
+bool sel_gradient_test(double grad_2norm, double objective, bool f32) {
+  const double tol = f32 ? 1e-4 : 1e-6, floor = f32 ? 1e-7 : 1e-9, cap = f32 ? 1e-2 : 1e-3;
+  return std::isfinite(grad_2norm) && std::isfinite(objective) &&
+         grad_2norm <= std::max(floor, std::min(tol * (1.0 + std::abs(objective)), cap));
+}
+
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
@@ -166,6 +175,10 @@ class GraphRunner {
     return 1e-6;
   }
 
+  bool sel_gradient_test(double grad_2norm, double objective) const {
+    return sel2metal::sel_gradient_test(grad_2norm, objective, resolved == EvalBackend::MetalF32);
+  }
+
   double grad_tol() const {
     if (resolved == EvalBackend::MetalF32) return 5e-5;
     if (resolved == EvalBackend::MetalDF64) return 1e-11;
@@ -239,6 +252,14 @@ struct FlatParamLayout {
     if (std::isfinite(lo[i]) && xi <= lo[i] + 1e-12 && gi > 0.0) return true;
     if (std::isfinite(hi[i]) && xi >= hi[i] - 1e-12 && gi < 0.0) return true;
     return false;
+  }
+
+  double projected_grad_2norm(const std::vector<double>& x, const std::vector<double>& g) const {
+    double ss = 0.0;
+    for (size_t i = 0; i < total_dim; ++i) {
+      if (!is_active_bound(i, x[i], g[i])) ss += g[i] * g[i];
+    }
+    return std::sqrt(ss);
   }
 
   double projected_grad_inf(const std::vector<double>& x, const std::vector<double>& g) const {
@@ -3236,7 +3257,10 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   if (best_opt_state.active) {
     res.opt_step = best_opt_state.step_offset;
   }
-  res.status = (pg_inf <= std::max(1e-6, tol * 20.0) && c_viol <= 1e-6) ? "stationary" : "converged";
+  // The gradient test is sel's, so that the two say the same of the same point.
+  const double pg_2 = layout.projected_grad_2norm(best_x, best_vg.grad);
+  res.status = (runner.sel_gradient_test(pg_2, best_vg.raw_obj) && c_viol <= 1e-6)
+                   ? "stationary" : "converged";
   // Two things no test above may pass over: an objective or gradient that is
   // not a number (the comparisons above are false for nan, and a zero
   // gradient beside a nan objective read as stationary), and bounds that

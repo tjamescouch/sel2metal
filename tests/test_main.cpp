@@ -2031,6 +2031,39 @@ void test_a_status_does_not_claim_what_was_not_found() {
   CHECK(status_of("f = @[x: R] (x - 3)^2\n") == "stationary");
 }
 
+// `stationary` is judged by sel's gradient test. The verdicts below are what
+// sel's grad_converged returns for the same pairs (sel 2ed4450, float64).
+void test_the_gradient_test_is_sels() {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  struct Row { double g, f; bool sel; };
+  const Row rows[] = {
+      {2e-4, 236.0, true},   {3e-4, 236.0, false},   // grows with the objective
+      {9e-7, 0.0, true},     {1.1e-6, 0.0, false},   // 1e-6 at an objective of zero
+      {5e-4, 1e9, true},     {2e-3, 1e9, false},     // capped at 1e-3
+      {1e-9, -1e-20, true},  {1.9e-6, -1.0, true},
+      {nan, 1.0, false},     {1e-7, inf, false},     // never for what is not a number
+  };
+  for (const auto& r : rows) {
+    if (sel_gradient_test(r.g, r.f) != r.sel) {
+      std::cerr << "    gradient " << r.g << " at objective " << r.f << ": sel says "
+                << (r.sel ? "stationary" : "not") << "\n";
+    }
+    CHECK(sel_gradient_test(r.g, r.f) == r.sel);
+  }
+  // float32 is judged as sel judges float32
+  CHECK(sel_gradient_test(5e-5, 0.0, true) && !sel_gradient_test(5e-5, 0.0, false));
+  // end to end: an objective of size 1e6 whose gradient is 1e-4 where it stops
+  // is stationary for sel; an absolute 1e-6 bar called it `converged`
+  LowerOptions lo;
+  lo.target_name = "f";
+  const auto r = execute_sel_program(
+      "f = @[x: [3]] 1000000 + +[i: 0..2] 100000000 (x[i] - 0.3 - 0.1 i)^4\n"
+      "f via lbfgs(40)\n", {}, lo, cpu_run_opts()).at(0);
+  std::cout << "    quartic at 1e6: " << r.status << ", gradient " << r.grad_inf_norm << "\n";
+  CHECK(r.status == "stationary");
+}
+
 void test_metal_first_order_device_resident_parity() {
   const std::string mb_prog = R"(
 X = [[0.2, -0.5, 0.8],
@@ -2435,6 +2468,7 @@ int main() {
              test_lbfgs_finishes_an_ill_conditioned_quadratic);
     run_test("CPU executor: a long march over many rays stays small",
              test_a_long_march_over_many_rays_stays_small);
+    run_test("The gradient test is sel's", test_the_gradient_test_is_sels);
     run_test("A status does not claim what was not found",
              test_a_status_does_not_claim_what_was_not_found);
     run_test("CPU executor: threads give the same bits as one thread",
