@@ -210,6 +210,23 @@ std::vector<int> union_batch_axes(const std::vector<int>& a, const std::vector<i
   return out;
 }
 
+int64_t batch_axes_numel(const std::vector<int>& b, const AxisRegistry& reg) {
+  int64_t n = 1;
+  for (int ax : b) n *= std::max<int64_t>(1, reg.size(ax));
+  return n;
+}
+
+// Preserves the batch-axis layout of the larger batched operand so broadcasting a small
+// mask/bias (e.g. `M[i, j] - q[h, i] . k[h, j]` or `alibi[h, i, j] - q[h, i] . k[h, j]`)
+// onto a 4D attention tensor never triggers a giant 4D Permute.
+std::vector<int> preferred_batch_union(const std::vector<int>& a, const std::vector<int>& b,
+                                       const AxisRegistry& reg) {
+  if (batch_axes_numel(b, reg) > batch_axes_numel(a, reg)) {
+    return union_batch_axes(b, a);
+  }
+  return union_batch_axes(a, b);
+}
+
 bool axes_disjoint(const std::vector<int>& a, const std::vector<int>& b) {
   for (int x : a) {
     if (std::find(b.begin(), b.end(), x) != b.end()) return false;
@@ -256,7 +273,7 @@ BatchedTensor broadcast_item_to(IRGraph& g, const BatchedTensor& t, const Shape&
 std::pair<BatchedTensor, BatchedTensor> align_pair(IRGraph& g, const BatchedTensor& a,
                                                    const BatchedTensor& b,
                                                    const AxisRegistry& reg) {
-  std::vector<int> ub = union_batch_axes(a.batch_axes, b.batch_axes);
+  std::vector<int> ub = preferred_batch_union(a.batch_axes, b.batch_axes, reg);
   BatchedTensor aa = align_batch_axes(g, a, ub, reg);
   BatchedTensor bb = align_batch_axes(g, b, ub, reg);
   Shape target_item = broadcast_item_shapes(aa.item_shape(g), bb.item_shape(g));
@@ -4000,8 +4017,8 @@ class Lowerer {
       BatchedTensor c = require_tensor(args[0], "select");
       BatchedTensor a = require_tensor(args[1], "select");
       BatchedTensor b = require_tensor(args[2], "select");
-      std::vector<int> ub = union_batch_axes(union_batch_axes(c.batch_axes, a.batch_axes),
-                                             b.batch_axes);
+      std::vector<int> ub = preferred_batch_union(
+          preferred_batch_union(c.batch_axes, a.batch_axes, axes), b.batch_axes, axes);
       c = align_batch_axes(*g, c, ub, axes);
       a = align_batch_axes(*g, a, ub, axes);
       b = align_batch_axes(*g, b, ub, axes);
@@ -4225,7 +4242,7 @@ class Lowerer {
                           format_shape(y_item));
       }
       int64_t V = l_item[0];
-      std::vector<int> ub = union_batch_axes(logits.batch_axes, label.batch_axes);
+      std::vector<int> ub = preferred_batch_union(logits.batch_axes, label.batch_axes, axes);
       logits = align_batch_axes(*g, logits, ub, axes);
       label = align_batch_axes(*g, label, ub, axes);
 
@@ -5663,6 +5680,16 @@ class Lowerer {
         spec.measure_rows = static_cast<int>(eval_int_const(opt.value, env));
       } else if (opt.key == "warmup") {
         spec.warmup_steps = static_cast<int>(eval_int_const(opt.value, env));
+      } else if (opt.key == "wd") {
+        spec.weight_decay = eval_float_const(opt.value, env);
+        if (spec.weight_decay < 0.0 || !std::isfinite(spec.weight_decay)) {
+          throw RefuseError("wd (weight decay) must be a finite non-negative scalar");
+        }
+      } else if (opt.key == "clip") {
+        spec.grad_clip = eval_float_const(opt.value, env);
+        if (spec.grad_clip < 0.0 || !std::isfinite(spec.grad_clip)) {
+          throw RefuseError("clip (gradient L2 norm clip) must be a finite non-negative scalar");
+        }
       } else if (opt.key == "decay") {
         if (auto* nm = std::get_if<EName>(&opt.value->v)) {
           if (nm->id == "cosine") {
@@ -6668,6 +6695,19 @@ class Lowerer {
         throw RefuseError("external optimizer scalar 'opt_min_lr_ratio' must lie in [0, 1]");
       }
       target.strategy.opt_min_lr_ratio = *min_lr_v;
+    }
+    if (auto wd_v =
+            lookup_opt_scalar("opt_weight_decay", "opt::weight_decay", "opt_weight_decay")) {
+      if (*wd_v < 0.0) {
+        throw RefuseError("external optimizer scalar 'opt_weight_decay' must be >= 0");
+      }
+      target.strategy.weight_decay = *wd_v;
+    }
+    if (auto clip_v = lookup_opt_scalar("opt_grad_clip", "opt::grad_clip", "opt_grad_clip")) {
+      if (*clip_v < 0.0) {
+        throw RefuseError("external optimizer scalar 'opt_grad_clip' must be >= 0");
+      }
+      target.strategy.grad_clip = *clip_v;
     }
     bool all_slots_preloaded =
         !decision_slots.empty() && (preloaded_from_ext_count == decision_slots.size());

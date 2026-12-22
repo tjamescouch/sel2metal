@@ -1263,6 +1263,14 @@ int run_first_order_stage(GraphRunner& runner,
     }
   }
 
+  std::vector<char> param_decay_mask(runner.graph.params.size(), 0);
+  for (size_t p = 0; p < runner.graph.params.size(); ++p) {
+    const auto& ps = runner.graph.params[p];
+    if (ps.shape.size() >= 2 && ps.name.find("posenc") == std::string::npos) {
+      param_decay_mask[p] = 1;
+    }
+  }
+
   if (runner.metal_runner && D > 0 && steps > 0) {
     std::unordered_map<std::string, std::vector<double>> static_in;
     if (al && al->active) al->apply_to(static_in);
@@ -1271,8 +1279,9 @@ int run_first_order_stage(GraphRunner& runner,
     for (const auto* spec : mb_specs) dyn_names.push_back(spec->name);
 
     runner.metal_runner->run_first_order_steps(
-        is_adam, steps, beta1, beta2, eps, layout.param_bounds, x.data(),
-        is_adam ? m.data() : nullptr, is_adam ? v.data() : nullptr, D, static_in, dyn_names,
+        is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
+        layout.param_bounds, x.data(), is_adam ? m.data() : nullptr, is_adam ? v.data() : nullptr,
+        D, static_in, dyn_names,
         [&](int step_zero_based, double& lr_out, double& bc1_out, double& bc2_out,
             std::vector<std::vector<double>>& dyn_vals) {
           const int g_step = step_offset + step_zero_based + 1;
@@ -1314,20 +1323,44 @@ int run_first_order_stage(GraphRunner& runner,
       }
 
       vg = eval_val_grad(runner, layout, x, mb_in, al, has_eq, has_ineq);
+      double clip_scale = 1.0;
+      if (strat.grad_clip > 0.0) {
+        double sq = 0.0;
+        for (size_t i = 0; i < D; ++i) sq += vg.grad[i] * vg.grad[i];
+        double gnorm = std::sqrt(sq);
+        clip_scale = std::min(1.0, strat.grad_clip / (gnorm + 1e-12));
+      }
       if (is_adam) {
         double bc1 = 1.0 - std::pow(beta1, static_cast<double>(g_step));
         double bc2 = 1.0 - std::pow(beta2, static_cast<double>(g_step));
-        for (size_t i = 0; i < D; ++i) {
-          double gi = vg.grad[i];
-          m[i] = beta1 * m[i] + (1.0 - beta1) * gi;
-          v[i] = beta2 * v[i] + (1.0 - beta2) * (gi * gi);
-          double m_hat = m[i] / bc1;
-          double v_hat = v[i] / bc2;
-          x[i] -= lr * m_hat / (std::sqrt(v_hat) + eps);
+        for (size_t p = 0; p < layout.sizes.size(); ++p) {
+          const size_t off = layout.offsets[p];
+          const size_t sz = layout.sizes[p];
+          const bool do_wd = (strat.weight_decay > 0.0) && (param_decay_mask[p] != 0);
+          const double wd_keep = do_wd ? (1.0 - lr * strat.weight_decay) : 1.0;
+          for (size_t k = 0; k < sz; ++k) {
+            const size_t i = off + k;
+            double gi = (strat.grad_clip > 0.0) ? (vg.grad[i] * clip_scale) : vg.grad[i];
+            m[i] = beta1 * m[i] + (1.0 - beta1) * gi;
+            v[i] = beta2 * v[i] + (1.0 - beta2) * (gi * gi);
+            double m_hat = m[i] / bc1;
+            double v_hat = v[i] / bc2;
+            if (do_wd) x[i] *= wd_keep;
+            x[i] -= lr * m_hat / (std::sqrt(v_hat) + eps);
+          }
         }
       } else {
-        for (size_t i = 0; i < D; ++i) {
-          x[i] -= lr * vg.grad[i];
+        for (size_t p = 0; p < layout.sizes.size(); ++p) {
+          const size_t off = layout.offsets[p];
+          const size_t sz = layout.sizes[p];
+          const bool do_wd = (strat.weight_decay > 0.0) && (param_decay_mask[p] != 0);
+          const double wd_keep = do_wd ? (1.0 - lr * strat.weight_decay) : 1.0;
+          for (size_t k = 0; k < sz; ++k) {
+            const size_t i = off + k;
+            double gi = (strat.grad_clip > 0.0) ? (vg.grad[i] * clip_scale) : vg.grad[i];
+            if (do_wd) x[i] *= wd_keep;
+            x[i] -= lr * gi;
+          }
         }
       }
       layout.project(x);
