@@ -36,10 +36,23 @@ bool graph_has_scan(const IRGraph& g) {
   return false;
 }
 
+// Which processor `auto` picks for one graph. A fixed rule on the graph's
+// shape, so the same program takes the same route on every run. Measured on
+// sel's 30 benchmark cases with everything on the CPU (--backend cpu) and
+// everything on the GPU (a FORCE_GPU build):
+//  - Hessian probes one column at a time, and very long graphs, go to the CPU.
+//  - A recurrence goes to the GPU only when its arrays are large (2^18 values):
+//    turing, 13M values, is 4.4x faster there; lqr, 88 values, 90x slower.
+//  - Otherwise the GPU needs 4M multiply-adds of matrix product or an array of
+//    2^15 values: video, 36,864 values, is 2.3x faster there; paths-lp, 4,096
+//    values, 7x slower.
+constexpr int64_t kAutoGpuScanNumel = 262'144;
+constexpr int64_t kAutoGpuNumel = 32'768;
+constexpr int64_t kAutoGpuGemmMacs = 4'000'000;
+
 [[maybe_unused]] bool should_auto_use_metal(const IRGraph& g, bool has_serial_hessian_probes) {
   if (has_serial_hessian_probes) return false;
   if (g.nodes.size() > 900) return false;
-  if (graph_has_scan(g)) return false;
 
   int64_t max_numel = 0;
   int64_t total_gemm_macs = 0;
@@ -67,7 +80,8 @@ bool graph_has_scan(const IRGraph& g) {
       }
     }
   }
-  return (total_gemm_macs >= 4'000'000 || max_numel >= 262'144);
+  if (graph_has_scan(g)) return max_numel >= kAutoGpuScanNumel;
+  return total_gemm_macs >= kAutoGpuGemmMacs || max_numel >= kAutoGpuNumel;
 }
 
 }  // namespace
