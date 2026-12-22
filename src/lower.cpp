@@ -508,6 +508,12 @@ struct ThunkEntry {
 
 static thread_local IRGraph* g_current_env_graph = nullptr;
 
+struct LEnv;
+// Every environment made while a Lowerer is alive. A definition's thunk holds
+// the environment it was written in and that environment holds the thunk, so
+// none of them would ever be freed: the Lowerer empties them all when it goes.
+static thread_local std::vector<std::weak_ptr<LEnv>>* g_env_registry = nullptr;
+
 struct LEnv : public std::enable_shared_from_this<LEnv> {
   std::unordered_map<std::string, LVal> vars;
   std::unordered_map<std::string, std::shared_ptr<ThunkEntry>> thunks;
@@ -518,6 +524,7 @@ struct LEnv : public std::enable_shared_from_this<LEnv> {
     auto c = std::make_shared<LEnv>();
     c->parent = shared_from_this();
     c->created_graph = g_current_env_graph;
+    if (g_env_registry) g_env_registry->push_back(c);
     return c;
   }
 
@@ -867,7 +874,39 @@ class Lowerer {
   // Side-table mapping cloned Expr* -> `where` definitions
   std::unordered_map<const Expr*, std::vector<SDef>> expr_where_map;
 
+  std::vector<std::weak_ptr<LEnv>> envs_made;
+  std::vector<std::weak_ptr<LEnv>>* outer_envs = nullptr;
+
+  ~Lowerer() {
+    g_env_registry = outer_envs;
+    // take each environment's contents out before destroying them, so that a
+    // thunk dying cannot reach back into a map that is being emptied
+    std::vector<std::unordered_map<std::string, std::shared_ptr<ThunkEntry>>> thunks;
+    std::vector<std::unordered_map<std::string, LVal>> vars;
+    for (auto& w : envs_made) {
+      if (auto e = w.lock()) {
+        thunks.push_back(std::move(e->thunks));
+        vars.push_back(std::move(e->vars));
+        e->thunks.clear();
+        e->vars.clear();
+      }
+    }
+    for (auto& t : thunks) {
+      for (auto& kv : t) {
+        if (kv.second) {
+          kv.second->compute = nullptr;
+          kv.second->plain_cached.reset();
+          kv.second->graph_cached.reset();
+        }
+      }
+    }
+  }
+  Lowerer(const Lowerer&) = delete;
+  Lowerer& operator=(const Lowerer&) = delete;
+
   Lowerer(const DataMap& d, LowerOptions o) : ext_data(d), opts(std::move(o)) {
+    outer_envs = g_env_registry;
+    g_env_registry = &envs_made;
     param_seed_counter = 1001 + static_cast<uint64_t>(opts.seed) * 10007ULL;
     draw_seed_counter = 7001 + static_cast<uint64_t>(opts.seed) * 9973ULL;
   }
@@ -1151,6 +1190,7 @@ class Lowerer {
   //   builtins -> prelude -> ext_data -> program_defs (+ published_vars fallback in lookup)
   LEnvPtr make_root_env() {
     auto builtins_env = std::make_shared<LEnv>();
+    if (g_env_registry) g_env_registry->push_back(builtins_env);
     const char* builtins[] = {
         "relu",    "tanh",     "exp",      "log",       "log1p",    "expm1",   "sqrt",
         "sigmoid", "softplus", "abs",      "sin",       "cos",      "erf",     "atan2",

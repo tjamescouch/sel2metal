@@ -28,6 +28,7 @@ constexpr size_t kParallelMin = size_t{1} << 18;
 constexpr size_t kParallelChunks = 8;
 
 bool g_cpu_parallel = true;
+bool g_cpu_free_early = true;
 
 template <class F>
 void for_chunks(size_t n, size_t work, F&& f) {
@@ -467,7 +468,18 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
       const auto& a = *ptrs[static_cast<size_t>(n.inputs[0])];
       const auto& b = *ptrs[static_cast<size_t>(n.inputs[1])];
       out.resize(nelem);
-      for (size_t i = 0; i < nelem; ++i) out[i] = std::pow(a[i], b[i]);
+      // x^2 is most of the powers a program writes, and pow() costs about
+      // ten multiplications: when every exponent is 2, multiply. x * x is the
+      // correctly rounded square, which is what pow(x, 2) returns.
+      bool squares = nelem > 0;
+      for (size_t i = 0; i < nelem && squares; ++i) squares = (b[i] == 2.0);
+      for_chunks(nelem, nelem, [&](size_t lo, size_t hi) {
+        if (squares) {
+          for (size_t i = lo; i < hi; ++i) out[i] = a[i] * a[i];
+        } else {
+          for (size_t i = lo; i < hi; ++i) out[i] = std::pow(a[i], b[i]);
+        }
+      });
       break;
     }
     case OpKind::MaxElem: {
@@ -982,29 +994,62 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
 
 std::vector<std::vector<double>> eval_graph_internal(
     const IRGraph& g, const std::unordered_map<ValueId, const std::vector<double>*>& bindings) {
-  std::vector<std::vector<double>> scratch(g.nodes.size());
-  std::vector<const std::vector<double>*> ptrs(g.nodes.size(), nullptr);
+  const size_t N = g.nodes.size();
+  std::vector<std::vector<double>> scratch(N);
+  std::vector<const std::vector<double>*> ptrs(N, nullptr);
 
   OpProfile* prof = op_profile();
   const std::vector<char> unwritten = unwritten_transposes(g);
   BufferPool& pool = buffer_pool();
-  for (size_t idx = 0; idx < g.nodes.size(); ++idx) {
+
+  // A node's values are dropped once the last node that reads them has run,
+  // so memory follows what is still needed and not the length of the graph
+  // (a 200-step recurrence written out is 100,000 nodes). holder[i] is the
+  // node whose buffer i's values sit in: i itself, or, for a node that only
+  // renames its operand (and a transpose left unwritten), that operand's.
+  std::vector<size_t> holder(N), last_read(N, 0);
+  std::vector<char> is_read(N, 0);
+  for (size_t idx = 0; idx < N; ++idx) {
+    const IRNode& n = g.nodes[idx];
+    const bool renames = n.op == OpKind::Reshape || n.op == OpKind::StopGrad || unwritten[idx];
+    holder[idx] = renames ? holder[static_cast<size_t>(n.inputs[0])] : idx;
+    for (ValueId in : n.inputs) {
+      const size_t h = holder[static_cast<size_t>(in)];
+      last_read[h] = idx;
+      is_read[h] = 1;
+    }
+  }
+  for (ValueId oid : g.outputs) last_read[holder[static_cast<size_t>(oid)]] = N;   // kept to the end
+
+  for (size_t idx = 0; idx < N; ++idx) {
     if (unwritten[idx]) continue;       // ptrs[idx] stays null: its products read through it
-    if (writes_every_element(g.nodes[idx].op)) {
-      pool.take(scratch[idx], static_cast<size_t>(shape_numel(g.nodes[idx].shape)));
+    const IRNode& n = g.nodes[idx];
+    if (writes_every_element(n.op)) {
+      pool.take(scratch[idx], static_cast<size_t>(shape_numel(n.shape)));
     }
     if (!prof) {
-      eval_single_node(g, g.nodes[idx], ptrs, bindings, scratch[idx], ptrs[idx]);
-      continue;
+      eval_single_node(g, n, ptrs, bindings, scratch[idx], ptrs[idx]);
+    } else {
+      const auto t0 = std::chrono::steady_clock::now();
+      eval_single_node(g, n, ptrs, bindings, scratch[idx], ptrs[idx]);
+      const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      auto& row = prof->rows[op_kind_name(n.op)];
+      row.seconds += dt;
+      row.calls += 1;
+      // what the node wrote, as against what it only renamed
+      if (!scratch[idx].empty()) row.elements += static_cast<double>(scratch[idx].size());
     }
-    const auto t0 = std::chrono::steady_clock::now();
-    eval_single_node(g, g.nodes[idx], ptrs, bindings, scratch[idx], ptrs[idx]);
-    const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    auto& row = prof->rows[op_kind_name(g.nodes[idx].op)];
-    row.seconds += dt;
-    row.calls += 1;
-    // what the node wrote, as against what it only renamed
-    if (!scratch[idx].empty()) row.elements += static_cast<double>(scratch[idx].size());
+    if (!g_cpu_free_early) continue;
+    auto drop = [&](size_t h) {
+      if (scratch[h].empty()) return;
+      pool.give(std::move(scratch[h]));
+      std::vector<double>().swap(scratch[h]);
+    };
+    for (ValueId in : n.inputs) {
+      const size_t h = holder[static_cast<size_t>(in)];
+      if (last_read[h] == idx) drop(h);
+    }
+    if (!is_read[idx] && last_read[idx] != N) drop(idx);   // nothing reads it
   }
 
   std::vector<std::vector<double>> results;
@@ -1050,6 +1095,13 @@ void fold_constants(IRGraph& g) {
       continue;
     }
     if (shape_numel(n.shape) > 32000000) continue;
+    // One number spread over an array is cheaper to fill in when it is read
+    // than to keep: a program with 50,000 of them over 21,600 rays would hold
+    // 9 GB of copies of single numbers.
+    if (n.op == OpKind::Broadcast && shape_numel(n.shape) >= 4096 &&
+        shape_numel(g.nodes[static_cast<size_t>(n.inputs[0])].shape) == 1) {
+      continue;
+    }
     bool all_c = true;
     for (ValueId in_id : n.inputs) {
       if (!is_const[static_cast<size_t>(in_id)]) {
@@ -1165,6 +1217,7 @@ void fold_constants(IRGraph& g) {
 }
 
 void set_cpu_parallel(bool on) { g_cpu_parallel = on; }
+void set_cpu_free_early(bool on) { g_cpu_free_early = on; }
 
 std::vector<std::vector<double>> execute_ir_cpu(const IRGraph& g, const ExecutionInputs& in) {
   std::unordered_map<ValueId, const std::vector<double>*> bindings;
