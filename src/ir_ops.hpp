@@ -5,23 +5,32 @@
 
 namespace sel2metal {
 
-inline ValueId ir_zeros(IRGraph& g, Shape s) {
-  int64_t n = shape_numel(s);
-  return g.add_const(s, std::vector<double>(static_cast<size_t>(n), 0.0));
-}
+inline ValueId ir_broadcast(IRGraph& g, ValueId x, Shape target);
+inline ValueId ir_full(IRGraph& g, Shape s, double val);
 
-inline ValueId ir_ones(IRGraph& g, Shape s) {
-  int64_t n = shape_numel(s);
-  return g.add_const(s, std::vector<double>(static_cast<size_t>(n), 1.0));
-}
+inline ValueId ir_zeros(IRGraph& g, Shape s) { return ir_full(g, std::move(s), 0.0); }
+
+inline ValueId ir_ones(IRGraph& g, Shape s) { return ir_full(g, std::move(s), 1.0); }
+
+// One number over a whole shape. A small one is stored written out; from
+// kLazyFullNumel values up it is the number and a Broadcast of it, so a graph
+// with thousands of them over a large array does not hold thousands of copies
+// (a 200-step ray march over 21,600 rays held 9 GB of them).
+constexpr int64_t kLazyFullNumel = 4096;
 
 inline ValueId ir_full(IRGraph& g, Shape s, double val) {
   int64_t n = shape_numel(s);
+  if (n >= kLazyFullNumel) return ir_broadcast(g, g.add_const({}, {val}), std::move(s));
   return g.add_const(s, std::vector<double>(static_cast<size_t>(n), val));
 }
 
 inline bool ir_is_all_const(const IRGraph& g, ValueId v, double target) {
   const auto& n = g.node(v);
+  if (n.op == OpKind::Broadcast && n.inputs.size() == 1) {   // what ir_full makes of a large one
+    const IRNode* x = &g.node(n.inputs[0]);
+    if (x->op == OpKind::Reshape && x->inputs.size() == 1) x = &g.node(x->inputs[0]);
+    if (x->op == OpKind::Const && x->const_data.size() == 1) return x->const_data[0] == target;
+  }
   if (n.op != OpKind::Const || n.const_data.empty()) return false;
   for (double x : n.const_data) {
     if (x != target) return false;

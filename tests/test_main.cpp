@@ -1917,6 +1917,63 @@ f via newton start x: [0.1]
   CHECK_NEAR(many[2].value[0], row0, 1e-10);
 }
 
+// A march of 60 steps over 20,000 rays, written the way sel's teapot is: the
+// compiled graph must not hold a full-size copy of each single number in it
+// (it held 9 GB of them for the teapot), intermediate results must be freed
+// once read, x^2 must be a multiplication, and the answer must be right.
+void test_a_long_march_over_many_rays_stays_small() {
+  const char* src = R"(
+far(p) = sqrt(p^2 + 1.0) - 0.5 + 0.0 * (2.0 * p + 3.0)^2
+T[0] = 0.05 + 0.0 * d
+T[k: 0..60] = T[k-1] + 0.5 * (far(T[k-1] * d) - 0.5)
+out = T[60]
+)";
+  const size_t n = 20000;
+  DataMap data;
+  std::vector<double> d(n);
+  for (size_t i = 0; i < n; ++i) d[i] = 0.2 + 0.6 * static_cast<double>(i) / static_cast<double>(n);
+  data["d"] = TensorData{{static_cast<int64_t>(n)}, d};
+  LowerOptions lo;
+  lo.target_name = "out";
+
+  CompiledProgram prog = compile_sel_source(src, data, lo);
+  CHECK(prog.targets.size() == 1);
+  size_t stored = 0;
+  std::function<void(const IRGraph&)> count = [&](const IRGraph& g) {
+    for (const auto& node : g.nodes) {
+      stored += node.const_data.size();
+      if (node.scan_sub && node.scan_sub->graph) count(*node.scan_sub->graph);
+    }
+  };
+  count(prog.targets[0].forward_graph);
+  std::cout << "    constants stored in the graph: " << stored << " values for " << n << " rays\n";
+  CHECK(stored < 4 * n);   // a few arrays of data at most, not one per number in the program
+
+  auto run = [&](bool free_early) {
+    set_cpu_free_early(free_early);
+    auto res = execute_sel_program(src, data, lo, cpu_run_opts());
+    set_cpu_free_early(true);
+    return res;
+  };
+  auto freed = run(true), kept = run(false);
+  CHECK(freed.size() == 1 && kept.size() == 1);
+  CHECK(freed[0].value.size() == n);
+  CHECK(freed[0].value == kept[0].value);   // the same bits
+  // the same march in plain C++
+  double worst = 0.0;
+  for (size_t i = 0; i < n; i += 997) {
+    double t = 0.05 + 0.0 * d[i];
+    for (int k = 0; k < 60; ++k) {
+      const double p = t * d[i];
+      const double q = 2.0 * p + 3.0;
+      t = t + 0.5 * ((std::sqrt(p * p + 1.0) - 0.5 + 0.0 * (q * q)) - 0.5);
+    }
+    worst = std::max(worst, std::abs(freed[0].value[i] - t));
+  }
+  std::cout << "    worst difference from the same march in C++: " << worst << "\n";
+  CHECK(worst <= 1e-12);
+}
+
 void test_metal_first_order_device_resident_parity() {
   const std::string mb_prog = R"(
 X = [[0.2, -0.5, 0.8],
@@ -2112,6 +2169,8 @@ int main() {
              test_ill_conditioned_quadratic_reaches_its_minimum);
     run_test("via lbfgs finishes an ill-conditioned quadratic (conjugate gradients)",
              test_lbfgs_finishes_an_ill_conditioned_quadratic);
+    run_test("CPU executor: a long march over many rays stays small",
+             test_a_long_march_over_many_rays_stays_small);
     run_test("CPU executor: threads give the same bits as one thread",
              test_cpu_threads_give_the_same_bits);
     run_test("Metal device-resident Adam & SGD: F32/DF64 parity, bounds, aliasing, chunked resume",
