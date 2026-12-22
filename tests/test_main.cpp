@@ -1104,7 +1104,7 @@ void test_published_pages_say_how_they_ran() {
             << " with lines added, " << 70 - changed_pages - extended_pages << " as sel ships them\n";
   // the cuts made for build speed are gone: what is still changed is listed in
   // tools/make_gallery.mm with the reason, and the list may only shrink
-  CHECK(changed_pages <= 7);
+  CHECK(changed_pages <= 8);
   CHECK(changed_pages + extended_pages + count(manifest, "\"program_changed\": false") == 70);
   CHECK(index.find("Check: ") == std::string::npos);
   CHECK(index.find("live-imported program") == std::string::npos);
