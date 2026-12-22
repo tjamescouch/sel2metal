@@ -71,6 +71,11 @@ struct TargetResult {
 // Executes or solves a single CompiledTarget and returns its certified witness / tensor output.
 TargetResult run_target(const CompiledTarget& target, const RunOptions& opts = {});
 
+// Is a gradient of this 2-norm, at this objective, small enough to call the
+// point stationary? sel's rule and sel's numbers, so that sel and sel2metal
+// say the same of the same point.
+bool sel_gradient_test(double grad_2norm, double objective, bool f32 = false);
+
 // Executes or solves all pre-compiled targets in a CompiledProgram.
 std::vector<TargetResult> run_program(const CompiledProgram& prog, const RunOptions& opts = {});
 
