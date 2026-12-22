@@ -1839,6 +1839,42 @@ g via newton
   CHECK(re[0].eval_calls < 200);
 }
 
+// `via lbfgs` on an unconstrained quadratic finishes. Until 2026-12-22 the
+// L-BFGS stage took unit steps to a 1e-12 gradient with no other way to
+// stop: on this optical-flow problem (18,432 unknowns, smooth images, so
+// most of it is held only by the smoothness term) it used all 2,500 steps and
+// reported `converged` at objective 3.857966e-4. sel (scipy's L-BFGS-B)
+// reaches 3.857960650e-4 in 1,062. video.sel in the benchmark is this
+// problem at 73,728 unknowns, and took ten times sel's time.
+void test_lbfgs_finishes_an_ill_conditioned_quadratic() {
+  const char* src = R"(
+n = 96
+lam = 0.02
+blob(i, j, a, b) = exp(-((i - a)^2 + (j - b)^2) / 60.0)
+Ix[i: 0..n-1, j: 0..n-1] = blob(i, j, 30, 40) * sin(0.7 j) + 0.3 blob(i, j, 70, 60) * cos(0.5 i)
+Iy[i: 0..n-1, j: 0..n-1] = blob(i, j, 30, 40) * cos(0.6 i) - 0.3 blob(i, j, 70, 60) * sin(0.4 j)
+It[i: 0..n-1, j: 0..n-1] = 0.5 blob(i, j, 32, 41) - 0.2 blob(i, j, 68, 62)
+
+flow = @[u: [n, n], v: [n, n]]
+         mean((Ix * u + Iy * v - It)^2)
+         + lam * (mean(dr(u)^2) + mean(dc(u)^2) + mean(dr(v)^2) + mean(dc(v)^2))
+  where dr(W)[i: 0..n-1, j: 0..n-1] = W[min(i + 1, n - 1), j] - W[i, j]
+        dc(W)[i: 0..n-1, j: 0..n-1] = W[i, min(j + 1, n - 1)] - W[i, j]
+
+flow via lbfgs
+)";
+  auto res = execute_sel_program(src, {}, target_opts("flow"), cpu_run_opts());
+  std::cout << "    optical flow, 18,432 unknowns: objective " << std::setprecision(10)
+            << res[0].objective << ", ||grad|| " << res[0].grad_inf_norm << ", "
+            << res[0].iterations << " steps, " << res[0].status << "\n";
+  // sel's answer is 3.857960650e-4 with a gradient of 1e-10; the minimum
+  // itself is 3.857960642e-4
+  CHECK_NEAR(res[0].objective, 3.857960642e-4, 2e-12);
+  CHECK(res[0].grad_inf_norm < 1e-11);
+  CHECK(res[0].status == "stationary");
+  CHECK(res[0].iterations < 2500);
+}
+
 void test_metal_first_order_device_resident_parity() {
   const std::string mb_prog = R"(
 X = [[0.2, -0.5, 0.8],
@@ -2032,6 +2068,8 @@ int main() {
              test_a_boundary_condition_covers_its_whole_face);
     run_test("An ill-conditioned quadratic reaches its minimum (dense solve when CG runs out)",
              test_ill_conditioned_quadratic_reaches_its_minimum);
+    run_test("via lbfgs finishes an ill-conditioned quadratic (conjugate gradients)",
+             test_lbfgs_finishes_an_ill_conditioned_quadratic);
     run_test("Metal device-resident Adam & SGD: F32/DF64 parity, bounds, aliasing, chunked resume",
              test_metal_first_order_device_resident_parity);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
