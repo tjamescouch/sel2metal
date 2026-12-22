@@ -39,6 +39,25 @@ Links only macOS system frameworks (`Foundation`, `Metal`, `Accelerate`,
      safe IEEE math) shaders so smooth `lbfgs`, `newton`, and constrained solves
      converge to `< 1e-10` directly on the GPU.
 
+## sel's additions of 21 Dec 2026
+
+- **A domain in a function's type**: `u: 0..L -> R`, `u: (0..1, 0..2) -> R`.
+  It parses, prints and reads back, and it is the unknown's domain; with none
+  written the domain is read off the integrals, as before.
+- **`via root`** (`root`, `root(n)`): solves the equality constraints with
+  nothing to minimise, by damped Gauss-Newton with an SVD least-squares step,
+  on the host in float64. It reports `root` or `not a root` and says why in a
+  note (not isolated; the closest point; stopped early), in sel's words. It
+  refuses a non-constant objective and inequalities by name. A selection
+  solved `via root` inside another selection is refused, as every constrained
+  inner selection is.
+- **`acos`, `asin`** in the prelude.
+- A boundary condition is sampled over the axis its name is written on
+  (`u(0, y) = 0` over y's range), as in sel.
+- A short recurrence (64 steps or fewer) inside a derivative is written out
+  step by step, so a second derivative through it works; `convection/rolls.sel`
+  needs this.
+
 ## Build & Verify
 
 Requires macOS on Apple Silicon with Xcode Command Line Tools (`clang++` with
