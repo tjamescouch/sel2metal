@@ -5872,6 +5872,8 @@ Every solve reports one of these about itself. They are sel2metal's words, not s
 | `stationary` | The gradient test passed, the constraints hold to 1e-6, and a search around the answer found no lower feasible point. |
 | `refuted` | The gradient test passed, and a lower feasible point **was** found next to the answer. Not a minimum. |
 | `converged` | The solver stopped, and the gradient test did **not** pass (or the constraints do not hold). Not a claim about the answer. |
+| `not finite` | The objective, its gradient or a constraint is `nan` or infinite where the solver stopped. Nothing is claimed. |
+| `infeasible` | The bounds leave an unknown no value at all (`x >= 1` with `x <= -1`). Nothing was minimised. |
 | `saddle` | The solver found a saddle point where it was asked for one. |
 | `eigen` | A dense eigensolve. Exact to rounding; nothing iterative to converge. |
 | `evaluated` | Nothing was solved: the program only computes values. |

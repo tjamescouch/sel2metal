@@ -199,6 +199,7 @@ struct FlatParamLayout {
   std::vector<double> lo;
   std::vector<double> hi;
   bool any_bounds = false;
+  bool empty_box = false;      // some unknown's lower bound is above its upper bound
 
   explicit FlatParamLayout(const std::vector<ParamSpec>& params) {
     offsets.reserve(params.size());
@@ -211,6 +212,7 @@ struct FlatParamLayout {
       param_bounds.push_back(MetalParamBounds{p.lower_bound, p.upper_bound});
       total_dim += sz;
       if (p.has_bounds()) any_bounds = true;
+      if (p.lower_bound > p.upper_bound) empty_box = true;
     }
     if (any_bounds || total_dim == 1) {
       lo.resize(total_dim);
@@ -3177,6 +3179,19 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
         }
       }
     }
+    // An objective that is not a number where the solve starts gives a
+    // gradient method nothing to follow: say so, as sel does, and do not run.
+    if (!random_seed && !is_constrained && target.strategy.batch_size == 0) {
+      const ValGrad at_start = eval_val_grad(runner, layout, x);
+      if (!std::isfinite(at_start.raw_obj)) {
+        std::ostringstream why;
+        why << "the objective of '" << target.name << "' is " << at_start.raw_obj
+            << " at its starting point, so a gradient method cannot begin; it is probably "
+               "undefined there (a log or a division at zero, or an overflow): shift the "
+               "start or rewrite the objective";
+        throw RefuseError(why.str());
+      }
+    }
     ValGrad vg;
 
     bool seed_not_minimum = false;
@@ -3222,6 +3237,15 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
     res.opt_step = best_opt_state.step_offset;
   }
   res.status = (pg_inf <= std::max(1e-6, tol * 20.0) && c_viol <= 1e-6) ? "stationary" : "converged";
+  // Two things no test above may pass over: an objective or gradient that is
+  // not a number (the comparisons above are false for nan, and a zero
+  // gradient beside a nan objective read as stationary), and bounds that
+  // leave an unknown no value at all (x >= 1 with x <= -1).
+  if (!std::isfinite(best_vg.raw_obj) || !std::isfinite(pg_inf) || !std::isfinite(c_viol)) {
+    res.status = "not finite";
+  } else if (layout.empty_box) {
+    res.status = "infeasible";
+  }
   // The gradient test passed. Before saying so, look for a lower point next to
   // the answer: one is there when the tolerance does not suit the objective's
   // scale, and at an inflection. Not for stochastic objectives, whose value

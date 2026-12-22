@@ -89,10 +89,15 @@ std::string read_file_str(const fs::path& p) {
   return ss.str();
 }
 
+// SEL2METAL_TEST_ONLY=<text>: run only the tests whose name contains it. For
+// trying one test (a planted fault, say) without the whole suite's memory.
 void run_test(const std::string& name, const std::function<void()>& fn) {
+  if (const char* only = std::getenv("SEL2METAL_TEST_ONLY")) {
+    if (name.find(only) == std::string::npos) return;
+  }
   fn();
   ++g_passed;
-  std::cout << "  [PASS] " << name << "\n";
+  std::cout << "  [PASS] " << name << std::endl;
 }
 
 RunOptions cpu_run_opts() {
@@ -1990,6 +1995,42 @@ out = T[60]
   CHECK(grew < 5.0);   // 21 MB with the cycles left in
 }
 
+// A status never claims more than was found: not at a point where the
+// objective is not a number, not inside bounds that admit nothing, and not
+// where the objective has no minimum. Each of these said `stationary` or ran
+// on before (found by adversarial programs, 22 Dec 2026).
+void test_a_status_does_not_claim_what_was_not_found() {
+  auto status_of = [](const char* src) {
+    LowerOptions lo;
+    lo.target_name = "f";
+    return execute_sel_program(src, {}, lo, cpu_run_opts()).at(0).status;
+  };
+  auto refuses = [](const char* src) {
+    LowerOptions lo;
+    lo.target_name = "f";
+    try {
+      (void)execute_sel_program(src, {}, lo, cpu_run_opts());
+    } catch (const RefuseError&) {
+      return true;
+    }
+    return false;
+  };
+  // a constant that is not a number, and an overflow at the start: refused
+  CHECK(refuses("z = 0 / 0\nf = @[x: R] (x - z)^2\n"));
+  CHECK(refuses("f = @[x: R] exp(40 x) + exp(0 - 40 x)\nf via newton start x: 20.0\n"));
+  // bounds with nothing between them
+  CHECK(status_of("f = @[x: R] x^2 st x >= 1, x <= 0 - 1\n") == "infeasible");
+  // no minimum: the solver stops somewhere, and does not call it one
+  const std::string down = status_of("f = @[x: R] x\n");
+  const std::string cliff = status_of("f = @[x: R] 0 - exp(x)\n");
+  std::cout << "    f = x: " << down << "; f = -exp(x): " << cliff << "\n";
+  CHECK(down != "stationary" && cliff != "stationary");
+  // equalities that cannot both hold
+  CHECK(status_of("f = @[x: R] x^2 st x = 0, x = 1\n") != "stationary");
+  // and an ordinary problem still is one
+  CHECK(status_of("f = @[x: R] (x - 3)^2\n") == "stationary");
+}
+
 void test_metal_first_order_device_resident_parity() {
   const std::string mb_prog = R"(
 X = [[0.2, -0.5, 0.8],
@@ -2394,6 +2435,8 @@ int main() {
              test_lbfgs_finishes_an_ill_conditioned_quadratic);
     run_test("CPU executor: a long march over many rays stays small",
              test_a_long_march_over_many_rays_stays_small);
+    run_test("A status does not claim what was not found",
+             test_a_status_does_not_claim_what_was_not_found);
     run_test("CPU executor: threads give the same bits as one thread",
              test_cpu_threads_give_the_same_bits);
     run_test("Metal device-resident Adam & SGD: F32/DF64 parity, bounds, aliasing, chunked resume",
