@@ -1804,6 +1804,41 @@ v = [T(3, 0.5), f1(0.5), f2(0.5), f3(0.5)]
 // verifies static F32/DF64 shader emission and, when Metal GPU is accessible, exact
 // numerical parity against CpuRef across minibatch Adam, chunked .npz resume, box bounds,
 // SGD, and parameter-gradient buffer aliasing (`f = x . y + ...`).
+// A quadratic that conjugate gradients cannot finish is solved directly.
+// Until 2026-12-22 the Newton stage gave CG min(D, 1200) steps and then 600
+// more and returned whatever it had. On this problem (600 unknowns, weights
+// from 1 to 1e8) that was objective 825.9 with a gradient of 1,700; sel's
+// answer is 265.2531397134919. maxwell.sel, 9,216 unknowns, missed sel's
+// tolerance in the benchmark for the same reason.
+void test_ill_conditioned_quadratic_reaches_its_minimum() {
+  const char* src = R"(
+w[i: 0..599] = 10^(8 i / 599)
+a[i: 0..599] = sin(i)
+f = @[x: [600]] (+[i: 0..599] w[i] (x[i] - a[i])^2) + (+[i: 0..598] (x[i + 1] - x[i])^2)
+f via newton
+)";
+  auto res = execute_sel_program(src, {}, target_opts("f"), cpu_run_opts());
+  std::cout << "    600 unknowns, weights 1 to 1e8: objective " << std::setprecision(13)
+            << res[0].objective << ", ||grad|| " << res[0].grad_inf_norm << ", "
+            << res[0].status << "\n";
+  CHECK_NEAR(res[0].objective, 265.2531397134919, 1e-8);
+  CHECK(res[0].grad_inf_norm < 1e-6);
+  CHECK(res[0].status == "stationary");
+
+  // a well-conditioned quadratic is still CG's: it finishes in a few steps
+  // and never builds the matrix (D + a handful of gradients would show it)
+  const char* easy = R"(
+a[i: 0..599] = sin(i)
+g = @[x: [600]] (+[i: 0..599] (x[i] - a[i])^2) + 0.1 (+[i: 0..598] (x[i + 1] - x[i])^2)
+g via newton
+)";
+  auto re = execute_sel_program(easy, {}, target_opts("g"), cpu_run_opts());
+  std::cout << "    the same without the weights: " << re[0].eval_calls << " evaluations, "
+            << re[0].status << "\n";
+  CHECK(re[0].status == "stationary");
+  CHECK(re[0].eval_calls < 200);
+}
+
 void test_metal_first_order_device_resident_parity() {
   const std::string mb_prog = R"(
 X = [[0.2, -0.5, 0.8],
@@ -1995,6 +2030,8 @@ int main() {
              test_second_derivative_through_a_recurrence);
     run_test("A boundary condition is sampled over the axis it is written on",
              test_a_boundary_condition_covers_its_whole_face);
+    run_test("An ill-conditioned quadratic reaches its minimum (dense solve when CG runs out)",
+             test_ill_conditioned_quadratic_reaches_its_minimum);
     run_test("Metal device-resident Adam & SGD: F32/DF64 parity, bounds, aliasing, chunked resume",
              test_metal_first_order_device_resident_parity);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",

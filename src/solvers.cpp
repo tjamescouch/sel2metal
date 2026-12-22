@@ -732,6 +732,93 @@ int run_lbfgs_stage(GraphRunner& runner,
 }
 
 // Matrix-free Truncated Conjugate Gradient Newton for D > 256
+// The most unknowns a quadratic is solved for directly: its Hessian is D x D
+// doubles, 1 GB at this size.
+constexpr size_t kDenseQuadraticMaxDim = 11585;
+
+// A quadratic objective that conjugate gradients did not finish (an
+// ill-conditioned least-squares problem: maxwell.sel's 9,216 Chebyshev
+// coefficients are still far from the minimum after 50,000 CG steps). Its
+// Hessian is constant, so build it from D gradients, factor it once, and
+// solve; each further round is one gradient and one back-substitution, and
+// removes what rounding left. Returns the rounds that moved x.
+int solve_quadratic_dense(GraphRunner& runner,
+                          const FlatParamLayout& layout,
+                          std::vector<double>& x,
+                          ValGrad& vg,
+                          double tol,
+                          const ALContext* al,
+                          bool has_eq,
+                          bool has_ineq) {
+  const size_t D = layout.total_dim;
+  std::vector<double> H(D * D);
+  {
+    std::vector<double> xp = x;
+    for (size_t i = 0; i < D; ++i) {
+      xp[i] = x[i] + 1.0;
+      ValGrad g = eval_full_dataset_val_grad(runner, layout, xp, al, has_eq, has_ineq);
+      xp[i] = x[i];
+      double* col = H.data() + i * D;
+      for (size_t j = 0; j < D; ++j) col[j] = g.grad[j] - vg.grad[j];
+    }
+  }
+  double max_diag = 0.0;
+  for (size_t i = 0; i < D; ++i) {
+    for (size_t j = i + 1; j < D; ++j) {
+      double m = 0.5 * (H[i * D + j] + H[j * D + i]);
+      H[i * D + j] = m;
+      H[j * D + i] = m;
+    }
+    if (!std::isfinite(H[i * D + i])) return 0;
+    max_diag = std::max(max_diag, std::abs(H[i * D + i]));
+  }
+  if (max_diag == 0.0) return 0;
+
+  // Cholesky reads and writes one triangle (column-major 'L': H[c * D + r]
+  // with r >= c). The other triangle and a copy of the diagonal still hold
+  // the matrix if it fails, which it does when the problem leaves a
+  // direction undetermined; then a ridge is added and it is tried again.
+  std::vector<double> diag(D);
+  for (size_t i = 0; i < D; ++i) diag[i] = H[i * D + i];
+  __LAPACK_int n = static_cast<__LAPACK_int>(D), info = 1, nrhs = 1;
+  char uplo = 'L';
+  for (int attempt = 0; attempt < 8 && info != 0; ++attempt) {
+    double ridge = attempt == 0 ? 0.0 : max_diag * 1e-14 * std::pow(100.0, attempt - 1);
+    if (attempt > 0) {
+      for (size_t c = 0; c < D; ++c) {
+        for (size_t r = c + 1; r < D; ++r) H[c * D + r] = H[r * D + c];
+      }
+    }
+    for (size_t i = 0; i < D; ++i) H[i * D + i] = diag[i] + ridge;
+    dpotrf_(&uplo, &n, H.data(), &n, &info);
+  }
+  if (info != 0) return 0;
+
+  int rounds = 0;
+  double pg = layout.projected_grad_inf(x, vg.grad);
+  for (int round = 0; round < 6 && pg > tol; ++round) {
+    std::vector<double> step(D);
+    for (size_t i = 0; i < D; ++i) step[i] = -vg.grad[i];
+    dpotrs_(&uplo, &n, &nrhs, H.data(), &n, step.data(), &n, &info);
+    if (info != 0) break;
+    std::vector<double> x_cand(D);
+    bool finite = true;
+    for (size_t i = 0; i < D; ++i) {
+      x_cand[i] = x[i] + step[i];
+      finite = finite && std::isfinite(x_cand[i]);
+    }
+    if (!finite) break;
+    ValGrad vg_cand = eval_full_dataset_val_grad(runner, layout, x_cand, al, has_eq, has_ineq);
+    double pg_cand = layout.projected_grad_inf(x_cand, vg_cand.grad);
+    if (!std::isfinite(vg_cand.loss) || !(pg_cand < pg)) break;
+    x = std::move(x_cand);
+    vg = std::move(vg_cand);
+    pg = pg_cand;
+    ++rounds;
+  }
+  return rounds;
+}
+
 int run_newton_cg_stage(GraphRunner& runner,
                         const FlatParamLayout& layout,
                         std::vector<double>& x,
@@ -804,9 +891,10 @@ int run_newton_cg_stage(GraphRunner& runner,
                      : static_cast<int>(std::min<size_t>(D, 60));
 
     std::vector<double> xp(D), xm(D);
+    bool cg_ran_out = true;
     for (int cg = 0; cg < max_cg; ++cg) {
       double pn = norm2_vec(p);
-      if (pn <= 1e-30) break;
+      if (pn <= 1e-30) { cg_ran_out = false; break; }
       std::vector<double> Hp(D, 0.0);
       if (is_quadratic) {
         double h = 1.0 / pn;
@@ -839,6 +927,7 @@ int run_newton_cg_stage(GraphRunner& runner,
       double pHp = dot_vec(p, Hp);
       if (pHp <= 1e-18 * pn * pn) {
         if (cg == 0) dir = r;
+        cg_ran_out = false;
         break;
       }
       double alpha = rr / pHp;
@@ -847,7 +936,7 @@ int run_newton_cg_stage(GraphRunner& runner,
         r[i] -= alpha * Hp[i];
       }
       double rr_new = dot_vec(r, r);
-      if (std::sqrt(rr_new) <= cg_tol) break;
+      if (std::sqrt(rr_new) <= cg_tol) { cg_ran_out = false; break; }
       double beta = rr_new / rr;
       for (size_t i = 0; i < D; ++i) p[i] = r[i] + beta * p[i];
       rr = rr_new;
@@ -888,6 +977,14 @@ int run_newton_cg_stage(GraphRunner& runner,
     if (!accepted) break;
     x = std::move(x_cand);
     vg = std::move(vg_cand);
+
+    // CG ran out of steps on a quadratic: more of them will not finish it
+    // (see solve_quadratic_dense), so solve it directly when it fits.
+    if (is_quadratic && cg_ran_out && D <= kDenseQuadraticMaxDim &&
+        layout.projected_grad_inf(x, vg.grad) > tol) {
+      iters_used += solve_quadratic_dense(runner, layout, x, vg, tol, al, has_eq, has_ineq);
+      break;
+    }
   }
   return iters_used;
 }
