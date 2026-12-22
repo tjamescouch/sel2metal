@@ -195,20 +195,31 @@ struct FlatParamLayout {
   size_t total_dim = 0;
   std::vector<size_t> offsets;
   std::vector<size_t> sizes;
+  std::vector<MetalParamBounds> param_bounds;
   std::vector<double> lo;
   std::vector<double> hi;
   bool any_bounds = false;
 
   explicit FlatParamLayout(const std::vector<ParamSpec>& params) {
+    offsets.reserve(params.size());
+    sizes.reserve(params.size());
+    param_bounds.reserve(params.size());
     for (const auto& p : params) {
       size_t sz = static_cast<size_t>(shape_numel(p.shape));
       offsets.push_back(total_dim);
       sizes.push_back(sz);
+      param_bounds.push_back(MetalParamBounds{p.lower_bound, p.upper_bound});
       total_dim += sz;
       if (p.has_bounds()) any_bounds = true;
-      for (size_t k = 0; k < sz; ++k) {
-        lo.push_back(p.lower_bound);
-        hi.push_back(p.upper_bound);
+    }
+    if (any_bounds || total_dim == 1) {
+      lo.resize(total_dim);
+      hi.resize(total_dim);
+      for (size_t p = 0; p < params.size(); ++p) {
+        std::fill_n(lo.begin() + static_cast<ptrdiff_t>(offsets[p]), sizes[p],
+                    params[p].lower_bound);
+        std::fill_n(hi.begin() + static_cast<ptrdiff_t>(offsets[p]), sizes[p],
+                    params[p].upper_bound);
       }
     }
   }
@@ -1058,10 +1069,15 @@ int run_first_order_stage(GraphRunner& runner,
                           bool has_ineq = false,
                           FirstOrderState* opt_state = nullptr) {
   const size_t D = layout.total_dim;
-  std::vector<double> m =
-      (opt_state != nullptr && opt_state->m.size() == D) ? opt_state->m : std::vector<double>(D, 0.0);
-  std::vector<double> v =
-      (opt_state != nullptr && opt_state->v.size() == D) ? opt_state->v : std::vector<double>(D, 0.0);
+  const bool is_adam = (method == "adam");
+  std::vector<double> m;
+  std::vector<double> v;
+  if (is_adam) {
+    m = (opt_state != nullptr && opt_state->m.size() == D) ? std::move(opt_state->m)
+                                                           : std::vector<double>(D, 0.0);
+    v = (opt_state != nullptr && opt_state->v.size() == D) ? std::move(opt_state->v)
+                                                           : std::vector<double>(D, 0.0);
+  }
   const int step_offset =
       (opt_state != nullptr) ? std::max(0, opt_state->step_offset) : std::max(0, strat.opt_step_offset);
   const int schedule_total =
@@ -1091,45 +1107,81 @@ int run_first_order_stage(GraphRunner& runner,
     }
   }
 
-  for (int t = 1; t <= steps; ++t) {
-    const int g_step = step_offset + t;
-    double lr = scheduled_lr(base_lr, g_step, schedule_total, strat.warmup_steps,
-                             strat.cosine_decay, strat.opt_min_lr_ratio);
-    std::unordered_map<std::string, std::vector<double>> mb_in;
-    for (const auto* spec : mb_specs) {
-      int64_t bsz = shape_numel(spec->shape);
-      std::uniform_int_distribution<int64_t> dist(0, spec->dataset_rows - 1);
-      std::vector<double> idx(static_cast<size_t>(bsz));
-      for (int64_t b = 0; b < bsz; ++b) {
-        idx[static_cast<size_t>(b)] = static_cast<double>(dist(rng));
-      }
-      mb_in[spec->name] = std::move(idx);
-    }
+  if (runner.metal_runner && D > 0 && steps > 0) {
+    std::unordered_map<std::string, std::vector<double>> static_in;
+    if (al && al->active) al->apply_to(static_in);
+    std::vector<std::string> dyn_names;
+    dyn_names.reserve(mb_specs.size());
+    for (const auto* spec : mb_specs) dyn_names.push_back(spec->name);
 
-    vg = eval_val_grad(runner, layout, x, mb_in, al, has_eq, has_ineq);
-    if (method == "adam") {
-      double bc1 = 1.0 - std::pow(beta1, static_cast<double>(g_step));
-      double bc2 = 1.0 - std::pow(beta2, static_cast<double>(g_step));
-      for (size_t i = 0; i < D; ++i) {
-        double gi = vg.grad[i];
-        m[i] = beta1 * m[i] + (1.0 - beta1) * gi;
-        v[i] = beta2 * v[i] + (1.0 - beta2) * (gi * gi);
-        double m_hat = m[i] / bc1;
-        double v_hat = v[i] / bc2;
-        x[i] -= lr * m_hat / (std::sqrt(v_hat) + eps);
+    runner.metal_runner->run_first_order_steps(
+        is_adam, steps, beta1, beta2, eps, layout.param_bounds, x.data(),
+        is_adam ? m.data() : nullptr, is_adam ? v.data() : nullptr, D, static_in, dyn_names,
+        [&](int step_zero_based, double& lr_out, double& bc1_out, double& bc2_out,
+            std::vector<std::vector<double>>& dyn_vals) {
+          const int g_step = step_offset + step_zero_based + 1;
+          lr_out = scheduled_lr(base_lr, g_step, schedule_total, strat.warmup_steps,
+                                strat.cosine_decay, strat.opt_min_lr_ratio);
+          if (is_adam) {
+            bc1_out = 1.0 - std::pow(beta1, static_cast<double>(g_step));
+            bc2_out = 1.0 - std::pow(beta2, static_cast<double>(g_step));
+          } else {
+            bc1_out = 1.0;
+            bc2_out = 1.0;
+          }
+          for (size_t k = 0; k < mb_specs.size(); ++k) {
+            const auto* spec = mb_specs[k];
+            int64_t bsz = shape_numel(spec->shape);
+            std::uniform_int_distribution<int64_t> dist(0, spec->dataset_rows - 1);
+            auto& idx = dyn_vals[k];
+            idx.resize(static_cast<size_t>(bsz));
+            for (int64_t b = 0; b < bsz; ++b) {
+              idx[static_cast<size_t>(b)] = static_cast<double>(dist(rng));
+            }
+          }
+        });
+    runner.calls += steps;
+  } else {
+    for (int t = 1; t <= steps; ++t) {
+      const int g_step = step_offset + t;
+      double lr = scheduled_lr(base_lr, g_step, schedule_total, strat.warmup_steps,
+                               strat.cosine_decay, strat.opt_min_lr_ratio);
+      std::unordered_map<std::string, std::vector<double>> mb_in;
+      for (const auto* spec : mb_specs) {
+        int64_t bsz = shape_numel(spec->shape);
+        std::uniform_int_distribution<int64_t> dist(0, spec->dataset_rows - 1);
+        std::vector<double> idx(static_cast<size_t>(bsz));
+        for (int64_t b = 0; b < bsz; ++b) {
+          idx[static_cast<size_t>(b)] = static_cast<double>(dist(rng));
+        }
+        mb_in[spec->name] = std::move(idx);
       }
-    } else {
-      for (size_t i = 0; i < D; ++i) {
-        x[i] -= lr * vg.grad[i];
+
+      vg = eval_val_grad(runner, layout, x, mb_in, al, has_eq, has_ineq);
+      if (is_adam) {
+        double bc1 = 1.0 - std::pow(beta1, static_cast<double>(g_step));
+        double bc2 = 1.0 - std::pow(beta2, static_cast<double>(g_step));
+        for (size_t i = 0; i < D; ++i) {
+          double gi = vg.grad[i];
+          m[i] = beta1 * m[i] + (1.0 - beta1) * gi;
+          v[i] = beta2 * v[i] + (1.0 - beta2) * (gi * gi);
+          double m_hat = m[i] / bc1;
+          double v_hat = v[i] / bc2;
+          x[i] -= lr * m_hat / (std::sqrt(v_hat) + eps);
+        }
+      } else {
+        for (size_t i = 0; i < D; ++i) {
+          x[i] -= lr * vg.grad[i];
+        }
       }
+      layout.project(x);
     }
-    layout.project(x);
   }
 
   if (opt_state != nullptr) {
     opt_state->active = true;
     opt_state->step_offset = step_offset + steps;
-    if (method == "adam") {
+    if (is_adam) {
       opt_state->has_adam_moments = true;
       opt_state->m = std::move(m);
       opt_state->v = std::move(v);

@@ -397,6 +397,41 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
         "  if (r > 0) v = s_add(v, old_adj[(r - 1) * D + j]);\n"
         "  new_adj[gid] = v;\n"
         "}\n\n";
+
+  // Device-resident first-order optimizer kernels (Adam and SGD with optional [lo, hi] box projection)
+  os << "kernel void k_util_adam_step(device Scalar* x [[buffer(0)]],\n"
+        "                             device const Scalar* g [[buffer(1)]],\n"
+        "                             device Scalar* m [[buffer(2)]],\n"
+        "                             device Scalar* v [[buffer(3)]],\n"
+        "                             constant Scalar* hp [[buffer(4)]],\n"
+        "                             constant uint3& meta [[buffer(5)]],\n"
+        "                             uint gid [[thread_position_in_grid]]) {\n"
+        "  if (gid >= meta.x) return;\n"
+        "  Scalar gi = g[gid];\n"
+        "  Scalar mi = s_add(s_mul(hp[1], m[gid]), s_mul(hp[2], gi));\n"
+        "  Scalar vi = s_add(s_mul(hp[3], v[gid]), s_mul(hp[4], s_mul(gi, gi)));\n"
+        "  m[gid] = mi;\n"
+        "  v[gid] = vi;\n"
+        "  Scalar m_hat = s_div(mi, hp[5]);\n"
+        "  Scalar v_hat = s_div(vi, hp[6]);\n"
+        "  Scalar upd = s_div(s_mul(hp[0], m_hat), s_add(s_sqrt(v_hat), hp[7]));\n"
+        "  Scalar xi = s_sub(x[gid], upd);\n"
+        "  if (meta.y != 0u) xi = s_max(xi, hp[8]);\n"
+        "  if (meta.z != 0u) xi = s_min(xi, hp[9]);\n"
+        "  x[gid] = xi;\n"
+        "}\n\n";
+
+  os << "kernel void k_util_sgd_step(device Scalar* x [[buffer(0)]],\n"
+        "                            device const Scalar* g [[buffer(1)]],\n"
+        "                            constant Scalar* hp [[buffer(2)]],\n"
+        "                            constant uint3& meta [[buffer(3)]],\n"
+        "                            uint gid [[thread_position_in_grid]]) {\n"
+        "  if (gid >= meta.x) return;\n"
+        "  Scalar xi = s_sub(x[gid], s_mul(hp[0], g[gid]));\n"
+        "  if (meta.y != 0u) xi = s_max(xi, hp[1]);\n"
+        "  if (meta.z != 0u) xi = s_min(xi, hp[2]);\n"
+        "  x[gid] = xi;\n"
+        "}\n\n";
 }
 
 // The value of an elementwise operation, in terms of x.
