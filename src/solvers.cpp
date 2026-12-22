@@ -439,6 +439,59 @@ double max_constraint_viol(const ValGrad& vg) {
 
 // ------------------------------------------------------------------ Inner Solvers
 
+// Is the objective quadratic (a constant Hessian: least squares, a PDE
+// energy)? Two more gradients along one direction say: the gradient's change
+// over two steps is twice its change over one.
+bool objective_is_quadratic(GraphRunner& runner,
+                            const FlatParamLayout& layout,
+                            const std::vector<double>& x,
+                            const ValGrad& vg,
+                            const ALContext* al,
+                            bool has_eq,
+                            bool has_ineq) {
+  const size_t D = layout.total_dim;
+  if (layout.any_bounds || has_ineq || runner.resolved == EvalBackend::MetalF32) return false;
+  std::vector<double> vp(D), x1(D), x2(D);
+  double vn2 = 0.0;
+  for (size_t i = 0; i < D; ++i) {
+    vp[i] = std::sin(0.73 * static_cast<double>(i + 1));
+    vn2 += vp[i] * vp[i];
+  }
+  double sc = 1.0 / std::max(1e-12, std::sqrt(vn2));
+  for (size_t i = 0; i < D; ++i) {
+    vp[i] *= sc;
+    x1[i] = x[i] + vp[i];
+    x2[i] = x[i] + 2.0 * vp[i];
+  }
+  ValGrad vg1 = eval_full_dataset_val_grad(runner, layout, x1, al, has_eq, has_ineq);
+  ValGrad vg2 = eval_full_dataset_val_grad(runner, layout, x2, al, has_eq, has_ineq);
+  double max_h1 = 0.0, max_diff = 0.0;
+  bool fin = true;
+  for (size_t i = 0; i < D; ++i) {
+    double h1 = vg1.grad[i] - vg.grad[i];
+    double h2 = 0.5 * (vg2.grad[i] - vg.grad[i]);
+    if (!std::isfinite(h1) || !std::isfinite(h2)) {
+      fin = false;
+      break;
+    }
+    max_h1 = std::max(max_h1, std::abs(h1));
+    max_diff = std::max(max_diff, std::abs(h1 - h2));
+  }
+  return fin && max_diff <= 1e-8 * (max_h1 + 1e-12);
+}
+
+int run_newton_cg_stage(GraphRunner& runner,
+                        const FlatParamLayout& layout,
+                        std::vector<double>& x,
+                        ValGrad& vg,
+                        int max_iters,
+                        double tol,
+                        const ALContext* al,
+                        bool has_eq,
+                        bool has_ineq,
+                        int quadratic_cg_budget = 0,
+                        int* cg_steps = nullptr);
+
 int run_lbfgs_stage(GraphRunner& runner,
                     const FlatParamLayout& layout,
                     std::vector<double>& x,
@@ -459,6 +512,30 @@ int run_lbfgs_stage(GraphRunner& runner,
 
   vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq);
   int iters_used = 0;
+
+  // Stop when a step no longer lowers the objective: by at most ftol times
+  // the objective's own size. sel hands scipy's L-BFGS-B the same number
+  // (sel/values.py, Precision.ftol), where it multiplies max(|f|, 1); the 1
+  // is left out here so that an objective scaled by 1e-9 stops where the
+  // unscaled one does (the certification fuzzer's "scaled" family). Without
+  // this rule the only stop was the gradient test, 1e-12 in float64, which
+  // rounding can put out of reach: video.sel's gradient settles near 1.6e-10
+  // and the stage ran all 2,500 steps where sel takes 305. Inside an
+  // augmented Lagrangian the loss changes meaning between rounds and the
+  // rule is not applied: two of the fuzzer's constrained problems stopped
+  // short with it.
+  const double ftol = runner.resolved == EvalBackend::MetalF32 ? 3e-8 : 1e-15;
+
+  // A quadratic with no constraints is conjugate gradients' problem: each CG
+  // step costs one gradient, as an L-BFGS step does, and no method that
+  // builds its steps from gradients does better on a quadratic. On
+  // video.sel (73,728 unknowns) this stage's own steps were still going
+  // after 2,500; scipy's L-BFGS-B, which sel uses, takes 305.
+  if (!al && objective_is_quadratic(runner, layout, x, vg, al, has_eq, has_ineq)) {
+    int steps = 0;
+    run_newton_cg_stage(runner, layout, x, vg, 2, tol, al, has_eq, has_ineq, max_iters, &steps);
+    return steps;
+  }
 
   for (int it = 0; it < max_iters; ++it) {
     double pg_inf = layout.projected_grad_inf(x, vg.grad);
@@ -717,6 +794,7 @@ int run_lbfgs_stage(GraphRunner& runner,
     double sn = std::sqrt(s_norm2);
     double yn = norm2_vec(y_vec);
 
+    const double f_before = vg.loss;
     x = std::move(x_cand);
     vg = std::move(vg_cand);
 
@@ -726,6 +804,7 @@ int run_lbfgs_stage(GraphRunner& runner,
     }
 
     if (sn <= 1e-15 * (1.0 + norm2_vec(x))) break;
+    if (!al && f_before - vg.loss <= ftol * std::max(std::abs(f_before), std::abs(vg.loss))) break;
   }
 
   return iters_used;
@@ -819,6 +898,9 @@ int solve_quadratic_dense(GraphRunner& runner,
   return rounds;
 }
 
+// quadratic_cg_budget: when positive and the objective is quadratic, the most
+// CG steps in all (the L-BFGS stage hands a quadratic here with its own step
+// limit); otherwise 1,200 in the first round and 600 in the second.
 int run_newton_cg_stage(GraphRunner& runner,
                         const FlatParamLayout& layout,
                         std::vector<double>& x,
@@ -827,45 +909,16 @@ int run_newton_cg_stage(GraphRunner& runner,
                         double tol,
                         const ALContext* al,
                         bool has_eq,
-                        bool has_ineq) {
+                        bool has_ineq,
+                        int quadratic_cg_budget,
+                        int* cg_steps) {
   const size_t D = layout.total_dim;
   vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq);
   int iters_used = 0;
   const double base_h = runner.fd_step_for_hessian();
 
-  // Probe whether objective Hessian is constant (quadratic least-squares / PDE energy)
-  bool is_quadratic = false;
-  if (!layout.any_bounds && !has_ineq && runner.resolved != EvalBackend::MetalF32) {
-    std::vector<double> vp(D), x1(D), x2(D);
-    double vn2 = 0.0;
-    for (size_t i = 0; i < D; ++i) {
-      vp[i] = std::sin(0.73 * static_cast<double>(i + 1));
-      vn2 += vp[i] * vp[i];
-    }
-    double sc = 1.0 / std::max(1e-12, std::sqrt(vn2));
-    for (size_t i = 0; i < D; ++i) {
-      vp[i] *= sc;
-      x1[i] = x[i] + vp[i];
-      x2[i] = x[i] + 2.0 * vp[i];
-    }
-    ValGrad vg1 = eval_full_dataset_val_grad(runner, layout, x1, al, has_eq, has_ineq);
-    ValGrad vg2 = eval_full_dataset_val_grad(runner, layout, x2, al, has_eq, has_ineq);
-    double max_h1 = 0.0, max_diff = 0.0;
-    bool fin = true;
-    for (size_t i = 0; i < D; ++i) {
-      double h1 = vg1.grad[i] - vg.grad[i];
-      double h2 = 0.5 * (vg2.grad[i] - vg.grad[i]);
-      if (!std::isfinite(h1) || !std::isfinite(h2)) {
-        fin = false;
-        break;
-      }
-      max_h1 = std::max(max_h1, std::abs(h1));
-      max_diff = std::max(max_diff, std::abs(h1 - h2));
-    }
-    if (fin && max_diff <= 1e-8 * (max_h1 + 1e-12)) {
-      is_quadratic = true;
-    }
-  }
+  const bool is_quadratic =
+      objective_is_quadratic(runner, layout, x, vg, al, has_eq, has_ineq);
 
   int eff_max_iters = is_quadratic ? std::min(max_iters, 2) : max_iters;
   for (int it = 0; it < eff_max_iters; ++it) {
@@ -889,6 +942,11 @@ int run_newton_cg_stage(GraphRunner& runner,
     int max_cg = is_quadratic
                      ? static_cast<int>(std::min<size_t>(D, (it == 0) ? 1200 : 600))
                      : static_cast<int>(std::min<size_t>(D, 60));
+    if (is_quadratic && quadratic_cg_budget > 0) {
+      max_cg = static_cast<int>(std::min<size_t>(
+          D, static_cast<size_t>(std::max(1, it == 0 ? (2 * quadratic_cg_budget) / 3
+                                                     : quadratic_cg_budget / 3))));
+    }
 
     std::vector<double> xp(D), xm(D);
     bool cg_ran_out = true;
@@ -936,6 +994,7 @@ int run_newton_cg_stage(GraphRunner& runner,
         r[i] -= alpha * Hp[i];
       }
       double rr_new = dot_vec(r, r);
+      if (cg_steps) ++*cg_steps;
       if (std::sqrt(rr_new) <= cg_tol) { cg_ran_out = false; break; }
       double beta = rr_new / rr;
       for (size_t i = 0; i < D; ++i) p[i] = r[i] + beta * p[i];
