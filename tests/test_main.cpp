@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <mach/mach.h>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -1972,6 +1973,21 @@ out = T[60]
   }
   std::cout << "    worst difference from the same march in C++: " << worst << "\n";
   CHECK(worst <= 1e-12);
+
+  // compiling a program leaves nothing behind: the lowering environments used
+  // to hold each other alive, about 0.1 MB a compile of this program
+  auto footprint = [] {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count);
+    return static_cast<double>(info.phys_footprint) / 1e6;
+  };
+  for (int i = 0; i < 3; ++i) (void)compile_sel_source(src, data, lo);   // warm the allocator
+  const double before = footprint();
+  for (int i = 0; i < 200; ++i) (void)compile_sel_source(src, data, lo);
+  const double grew = footprint() - before;
+  std::cout << "    memory kept by 200 more compiles: " << grew << " MB\n";
+  CHECK(grew < 5.0);   // 21 MB with the cycles left in
 }
 
 void test_metal_first_order_device_resident_parity() {
