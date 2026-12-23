@@ -44,6 +44,9 @@ compile_one() {
 
 compile_one ols_w_ols   examples/ols.sel        w_ols
 compile_one ols_w_nnls  examples/ols.sel        w_nnls
+# every target of the file in one .cu: the preamble once, each target's kernels
+# under their own names
+compile_one ols_all     examples/ols.sel        ""
 compile_one attn        examples/attn.sel       attn
 compile_one recurrence  examples/recurrence.sel opt_u
 compile_one kmeans      examples/kmeans.sel     centers

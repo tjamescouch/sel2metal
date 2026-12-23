@@ -47,6 +47,7 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "__device__ __forceinline__ Scalar s_half() { return 0.5; }\n"
           "__device__ __forceinline__ Scalar s_pos_inf() { return INFINITY; }\n"
           "__device__ __forceinline__ Scalar s_neg_inf() { return -INFINITY; }\n"
+          "__device__ __forceinline__ bool s_finite(Scalar a) { return isfinite(a); }\n"
           "__device__ __forceinline__ Scalar s_from_f32(float x) { return static_cast<double>(x); }\n"
           "__device__ __forceinline__ Scalar s_from_u32(uint32_t x) { return static_cast<double>(x); }\n"
           "__device__ __forceinline__ double s_to_f64(Scalar x) { return x; }\n"
@@ -117,6 +118,7 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "__device__ __forceinline__ Scalar s_half() { return 0.5f; }\n"
           "__device__ __forceinline__ Scalar s_pos_inf() { return INFINITY; }\n"
           "__device__ __forceinline__ Scalar s_neg_inf() { return -INFINITY; }\n"
+          "__device__ __forceinline__ bool s_finite(Scalar a) { return isfinite(a); }\n"
           "__device__ __forceinline__ Scalar s_from_f32(float x) { return x; }\n"
           "__device__ __forceinline__ Scalar s_from_u32(uint32_t x) { return static_cast<float>(x); }\n"
           "__device__ __forceinline__ int s_to_int(Scalar x) { return static_cast<int>(rintf(x)); }\n"
@@ -191,6 +193,7 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "__device__ __forceinline__ df64 s_half() { return df64{0.5f, 0.0f}; }\n"
           "__device__ __forceinline__ df64 s_pos_inf() { return df64{INFINITY, 0.0f}; }\n"
           "__device__ __forceinline__ df64 s_neg_inf() { return df64{-INFINITY, 0.0f}; }\n"
+          "__device__ __forceinline__ bool s_finite(df64 a) { return isfinite(a.hi); }\n"
           "__device__ __forceinline__ df64 s_from_f32(float x) { return df64{x, 0.0f}; }\n"
           "__device__ __forceinline__ df64 s_from_u32(uint32_t x) { return df64{static_cast<float>(x), 0.0f}; }\n"
           "__device__ __forceinline__ int s_to_int(df64 a) { return static_cast<int>(rintf(a.hi + a.lo)); }\n\n"
@@ -322,6 +325,9 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "__device__ __forceinline__ df64 s_sin(df64 a) { return df_trig_dispatch(a, 0); }\n"
           "__device__ __forceinline__ df64 s_cos(df64 a) { return df_trig_dispatch(a, 1); }\n"
           "__device__ __forceinline__ df64 s_tanh(df64 a) {\n"
+          // decided on a itself: doubling an infinity makes a NaN low word
+          "  if (isnan(a.hi)) return df64{NAN, 0.0f};\n"
+          "  if (fabsf(a.hi) > 40.0f) return a.hi > 0.0f ? s_one() : df64{-1.0f, 0.0f};\n"
           "  df64 two_x = df_mul(df64{2.0f, 0.0f}, df64{fabsf(a.hi), (a.hi >= 0.0f ? a.lo : -a.lo)});\n"
           "  if (two_x.hi > 80.0f) return a.hi >= 0.0f ? s_one() : df64{-1.0f, 0.0f};\n"
           "  df64 e2 = s_exp(df_neg(two_x));\n"
@@ -410,7 +416,14 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "  if (b.hi == 0.0f && b.lo == 0.0f) return s_one();\n"
           "  if (b.hi == -1.0f && b.lo == 0.0f) return df_div(s_one(), a);\n"
           "  if (b.hi == 3.0f && b.lo == 0.0f) return df_mul(df_mul(a, a), a);\n"
-          "  return s_exp(df_mul(b, s_log(s_abs(a))));\n"
+          "  df64 r = s_exp(df_mul(b, s_log(s_abs(a))));\n"
+          "  if (!(a.hi < 0.0f || (a.hi == 0.0f && a.lo < 0.0f))) return r;\n"
+          // a negative base: a whole exponent keeps or flips the sign, any
+          // other has no real answer. Above 2^24 the high word is even, and
+          // the low word carries the parity.
+          "  if (floorf(b.hi) != b.hi || floorf(b.lo) != b.lo) return df64{NAN, 0.0f};\n"
+          "  float par = (b.lo != 0.0f) ? b.lo : b.hi;\n"
+          "  return (fmodf(fabsf(par), 2.0f) == 1.0f) ? df_neg(r) : r;\n"
           "}\n"
           "__device__ __forceinline__ bool s_eq(df64 a, df64 b) { return a.hi == b.hi && a.lo == b.lo; }\n"
           "__device__ __forceinline__ bool s_ne(df64 a, df64 b) { return !s_eq(a, b); }\n"
@@ -459,6 +472,7 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
         "  new_adj[gid] = v;\n"
         "}\n\n";
 
+  os << "// launch with 256-thread blocks: the reduction below reads sh[lid + stride], stride up to 128\n";
   os << "extern \"C\" __global__ void k_util_chunk_sum_sq(const Scalar* g, Scalar* partial_sq,\n"
         "                                               uint32_t n, uint32_t out_off, uint32_t stride_all) {\n"
         "  __shared__ Scalar sh[256];\n"
@@ -477,6 +491,7 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
         "  if (lid == 0u) partial_sq[out_off + blockIdx.x] = sh[0];\n"
         "}\n\n";
 
+  os << "// launch with 256-thread blocks: the reduction below reads sh[lid + stride], stride up to 128\n";
   os << "extern \"C\" __global__ void k_util_finalize_clip_scale(const Scalar* partial_sq,\n"
         "                                                      Scalar* clip_scale_out,\n"
         "                                                      const Scalar* clip_hp,\n"
@@ -679,7 +694,7 @@ class CudaGraphEmitter {
 
   CudaGraphPlan emit_graph(const IRGraph& g) {
     CudaGraphPlan plan;
-    plan.prefix = "g" + std::to_string(next_graph_idx++);
+    plan.prefix = opts.kernel_scope + "g" + std::to_string(next_graph_idx++);
 
     auto alloc_buf = [&](int64_t numel, const std::string& dbg, bool is_const = false,
                          std::vector<double> cvals = {}) -> int {
@@ -1346,6 +1361,8 @@ class CudaGraphEmitter {
               os << "  Scalar mx = s_neg_inf();\n"
                  << "  for (uint32_t d = lane; d < " << dim << "u; d += 32u) mx = s_max(mx, x[base + d]);\n"
                  << "  mx = warp_max(mx);\n"
+                 // as the CPU reference: a maximum that is not finite is the answer
+                 << "  if (!s_finite(mx)) { if (lane == 0u) out[row] = mx; return; }\n"
                  << "  Scalar sum_e = s_zero();\n"
                  << "  for (uint32_t d = lane; d < " << dim << "u; d += 32u) {\n"
                  << "    sum_e = s_add(sum_e, s_exp(s_sub(x[base + d], mx)));\n"
@@ -1397,6 +1414,8 @@ class CudaGraphEmitter {
                  << "  for (uint32_t d = 0u; d < " << dim << "u; ++d) {\n"
                  << "    mx = s_max(mx, x[(o * " << dim << "u + d) * " << inner << "u + i]);\n"
                  << "  }\n"
+                 // as the CPU reference: a maximum that is not finite is the answer
+                 << "  if (!s_finite(mx)) { out[gid] = mx; return; }\n"
                  << "  Scalar sum_e = s_zero();\n"
                  << "  for (uint32_t d = 0u; d < " << dim << "u; ++d) {\n"
                  << "    sum_e = s_add(sum_e, s_exp(s_sub(x[(o * " << dim << "u + d) * " << inner
@@ -1635,6 +1654,7 @@ CompiledCUDA compile_cuda(const IRGraph& g, const CodegenOptions& raw_opts) {
   out.reuse_buffers = opts.reuse_buffers;
   std::ostringstream os;
   emit_preamble(os, opts.precision);
+  out.preamble_size = static_cast<size_t>(os.tellp());
   CudaGraphEmitter emitter(os, opts);
   out.root_plan = emitter.emit_graph(g);
   out.cuda_source = os.str();
@@ -1682,6 +1702,35 @@ void validate_cuda_static(const CompiledCUDA& compiled) {
   }
 
   validate_cuda_plan_recursive(compiled.root_plan, s);
+}
+
+std::string emit_targets_source(const std::vector<const IRGraph*>& graphs,
+                                const std::vector<std::string>& names, bool cuda,
+                                const CodegenOptions& opts) {
+  std::string all;
+  for (size_t i = 0; i < graphs.size(); ++i) {
+    CodegenOptions cg = opts;
+    if (graphs.size() > 1) cg.kernel_scope = "t" + std::to_string(i);
+    std::string src;
+    size_t preamble = 0;
+    if (cuda) {
+      CompiledCUDA cu = compile_cuda(*graphs[i], cg);
+      validate_cuda_static(cu);
+      src = std::move(cu.cuda_source);
+      preamble = cu.preamble_size;
+    } else {
+      CompiledMSL msl = compile_msl(*graphs[i], cg);
+      validate_msl_static(msl);
+      src = std::move(msl.msl_source);
+      preamble = msl.preamble_size;
+    }
+    if (i == 0) {
+      all += src.substr(0, preamble);
+    }
+    if (graphs.size() > 1) all += "\n// ==== Target: " + names[i] + " ====\n";
+    all += src.substr(preamble);
+  }
+  return all;
 }
 
 }  // namespace sel2metal

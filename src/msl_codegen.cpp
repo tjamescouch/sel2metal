@@ -44,6 +44,7 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
     os << "inline Scalar s_half() { return 0.5f; }\n";
     os << "inline Scalar s_pos_inf() { return INFINITY; }\n";
     os << "inline Scalar s_neg_inf() { return -INFINITY; }\n";
+    os << "inline bool s_finite(Scalar a) { return isfinite(a); }\n";
     os << "inline Scalar s_from_f32(float x) { return x; }\n";
     os << "inline float  s_to_f32(Scalar x) { return x; }\n";
     os << "inline Scalar s_neg(Scalar a) { return -a; }\n";
@@ -117,6 +118,7 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "inline df64 s_half() { return df64{0.5f, 0.0f}; }\n"
           "inline df64 s_pos_inf() { return df64{INFINITY, 0.0f}; }\n"
           "inline df64 s_neg_inf() { return df64{-INFINITY, 0.0f}; }\n"
+          "inline bool s_finite(df64 a) { return isfinite(a.hi); }\n"
           "inline df64 s_from_f32(float x) { return df64{x, 0.0f}; }\n"
           "inline float s_to_f32(df64 a) { return a.hi + a.lo; }\n\n"
           "inline df64 two_sum(float a, float b) {\n"
@@ -248,6 +250,9 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "inline df64 s_sin(df64 a) { return df_trig_dispatch(a, 0); }\n"
           "inline df64 s_cos(df64 a) { return df_trig_dispatch(a, 1); }\n"
           "inline df64 s_tanh(df64 a) {\n"
+          // decided on a itself: doubling an infinity makes a NaN low word
+          "  if (isnan(a.hi)) return df64{NAN, 0.0f};\n"
+          "  if (fabs(a.hi) > 40.0f) return a.hi > 0.0f ? s_one() : df64{-1.0f, 0.0f};\n"
           "  df64 two_x = df_mul(df64{2.0f, 0.0f}, df64{fabs(a.hi), (a.hi >= 0.0f ? a.lo : -a.lo)});\n"
           "  if (two_x.hi > 80.0f) return a.hi >= 0.0f ? s_one() : df64{-1.0f, 0.0f};\n"
           "  df64 e2 = s_exp(df_neg(two_x));\n"
@@ -344,7 +349,14 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "  if (b.hi == 0.0f && b.lo == 0.0f) return s_one();\n"
           "  if (b.hi == -1.0f && b.lo == 0.0f) return df_div(s_one(), a);\n"
           "  if (b.hi == 3.0f && b.lo == 0.0f) return df_mul(df_mul(a, a), a);\n"
-          "  return s_exp(df_mul(b, s_log(s_abs(a))));\n"
+          "  df64 r = s_exp(df_mul(b, s_log(s_abs(a))));\n"
+          "  if (!(a.hi < 0.0f || (a.hi == 0.0f && a.lo < 0.0f))) return r;\n"
+          // a negative base: a whole exponent keeps or flips the sign, any
+          // other has no real answer. Above 2^24 the high word is even, and
+          // the low word carries the parity.
+          "  if (floor(b.hi) != b.hi || floor(b.lo) != b.lo) return df64{NAN, 0.0f};\n"
+          "  float par = (b.lo != 0.0f) ? b.lo : b.hi;\n"
+          "  return (fmod(fabs(par), 2.0f) == 1.0f) ? df_neg(r) : r;\n"
           "}\n"
           "inline bool s_eq(df64 a, df64 b) { return a.hi == b.hi && a.lo == b.lo; }\n"
           "inline bool s_ne(df64 a, df64 b) { return !s_eq(a, b); }\n"
@@ -655,7 +667,7 @@ class GraphEmitter {
 
   MetalGraphPlan emit_graph(const IRGraph& g) {
     MetalGraphPlan plan;
-    plan.prefix = "g" + std::to_string(next_graph_idx++);
+    plan.prefix = opts.kernel_scope + "g" + std::to_string(next_graph_idx++);
 
     auto alloc_buf = [&](int64_t numel, const std::string& dbg, bool is_const = false,
                          std::vector<double> cvals = {}) -> int {
@@ -1809,6 +1821,8 @@ class GraphEmitter {
               os << "  float mx = -INFINITY;\n"
                  << "  for (uint d = lane; d < " << dim << "u; d += 32u) mx = max(mx, x[base + d]);\n"
                  << "  mx = simd_max(mx);\n"
+                 // as the CPU reference: a maximum that is not finite is the answer
+                 << "  if (!isfinite(mx)) { if (lane == 0u) out[row] = mx; return; }\n"
                  << "  float sum_e = 0.0f;\n"
                  << "  for (uint d = lane; d < " << dim << "u; d += 32u) {\n"
                  << "    sum_e += precise::exp(x[base + d] - mx);\n"
@@ -1860,6 +1874,8 @@ class GraphEmitter {
                  << "  for (uint d = 0u; d < " << dim << "u; ++d) {\n"
                  << "    mx = s_max(mx, x[(o * " << dim << "u + d) * " << inner << "u + i]);\n"
                  << "  }\n"
+                 // as the CPU reference: a maximum that is not finite is the answer
+                 << "  if (!s_finite(mx)) { out[gid] = mx; return; }\n"
                  << "  Scalar sum_e = s_zero();\n"
                  << "  for (uint d = 0u; d < " << dim << "u; ++d) {\n"
                  << "    sum_e = s_add(sum_e, s_exp(s_sub(x[(o * " << dim << "u + d) * " << inner
@@ -2108,6 +2124,7 @@ CompiledMSL compile_msl(const IRGraph& g, const CodegenOptions& raw_opts) {
   out.reuse_buffers = opts.reuse_buffers;
   std::ostringstream os;
   emit_preamble(os, opts.precision);
+  out.preamble_size = static_cast<size_t>(os.tellp());
   GraphEmitter emitter(os, opts);
   out.root_plan = emitter.emit_graph(g);
   out.msl_source = os.str();
