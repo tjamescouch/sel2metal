@@ -1,9 +1,15 @@
 #include "data_loader.hpp"
 #include "ast.hpp"
 
+// Image files are decoded by Apple's ImageIO. A portable build (make
+// PORTABLE=1, the default on Linux) compiles this file as plain C++ and has
+// everything here but that: text, CSV and paths are standard C++.
+#if defined(__APPLE__) && !defined(SEL2METAL_PORTABLE)
+#define SEL2METAL_IMAGEIO 1
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
+#endif
 
 #include <pwd.h>
 #include <unistd.h>
@@ -370,6 +376,13 @@ std::pair<TensorData, TensorData> load_images_dataset(const std::string& dir_pat
     throw RefuseError("images(\"" + dir_path + "\"): no images found");
   }
 
+#ifndef SEL2METAL_IMAGEIO
+  (void)target_w;
+  (void)target_h;
+  (void)mode;
+  throw RefuseError("images(\"" + dir_path + "\"): this build decodes no image files "
+                    "(it was made with PORTABLE=1, without Apple's ImageIO)");
+#else
   @autoreleasepool {
     std::vector<CGImageRef> cg_imgs;
     cg_imgs.reserve(files.size());
@@ -487,6 +500,7 @@ std::pair<TensorData, TensorData> load_images_dataset(const std::string& dir_pat
       throw;
     }
   }
+#endif
 }
 
 }  // namespace sel2metal

@@ -110,6 +110,33 @@ make FORCE_GPU=1 gallery
 synthesize all gitignored `.npz`, text, and PNG example fixtures into
 `build/sel_data/` using `CoreGraphics` + `ImageIO` + `libz` with zero Python.
 
+### Without a Mac: the CPU reference on Linux
+
+`make PORTABLE=1` builds the same sources with no Apple framework in them, and
+it is the default on Linux. What you get is the CPU reference backend: the
+whole language, every solver and the witness, in float64, with no GPU.
+
+```sh
+sudo apt-get install -y libopenblas-dev liblapack-dev zlib1g-dev
+SEL_REPO=/path/to/sel make -j4 portable-check   # build, conformance suite, witness fuzzer
+./build-portable/sel2metal run program.sel
+```
+
+- Metal is a stub that reports no GPU (`src/metal_stub.cpp`); asking for
+  `--backend metal-f32` or `metal-df64` is refused. `emit` still writes the
+  shaders.
+- `Accelerate` and `dispatch` are the stand-ins in `portable/`: BLAS and
+  LAPACK come from OpenBLAS, and the elementwise loops the Mac build splits
+  across cores run on one thread, so it is slower than the Mac's CPU
+  reference.
+- The witness names the BLAS: `backend: "cpu-openblas-f64"`.
+- `images(...)` is refused: image files are decoded by Apple's ImageIO.
+- `make test`, the gallery and the benchmark need Metal and are Mac only.
+
+CI builds this on Ubuntu and runs sel's conformance suite and the witness
+fuzzer on it. On a Mac, `make PORTABLE=1 portable-check` checks the same
+sources against Accelerate.
+
 ## [`examples/`](examples/README.md): Side-by-Side Visual & Performance Comparison vs `sel`
 
 Modeled after `sellab/examples`, [`examples/README.md`](examples/README.md)

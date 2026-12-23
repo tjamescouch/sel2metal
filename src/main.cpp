@@ -132,7 +132,11 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (cmd == "info" || cmd == "--version" || cmd == "version") {
+#ifdef SEL2METAL_PORTABLE
+    std::cout << "sel2metal 0.2.0 (C++20, portable build: CPU reference only, no Metal)\n";
+#else
     std::cout << "sel2metal 0.2.0 (C++20 / Objective-C++ / Metal.framework + Accelerate.framework)\n";
+#endif
     std::cout << "Metal GPU available: " << (metal_gpu_available() ? "yes" : "no") << " ("
               << metal_device_name() << ")\n";
     std::string sel_repo = discover_sel_repo();

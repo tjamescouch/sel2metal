@@ -20,3 +20,23 @@ jobs:
           else
             make test
           fi
+
+  # The same sources with no Apple framework: the CPU reference on Linux,
+  # linked with OpenBLAS and LAPACK. No Metal, so no GPU check here.
+  portable:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone sel for its conformance suite
+        run: git clone --depth 1 https://github.com/tjamescouch/sel ../sel
+      - name: BLAS, LAPACK and zlib
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev liblapack-dev zlib1g-dev
+      - name: Build, conformance suite, witness fuzzer
+        run: SEL_REPO="$PWD/../sel" make -j4 portable-check
+      - name: The backend says which BLAS it is
+        run: |
+          printf 'f = @[x: [2]] (x[0] - 1)^2 + (x[1] + 2)^2 + x[0] * x[1]\nf via newton\n' > /tmp/q.sel
+          ./build-portable/sel2metal run /tmp/q.sel | tee /tmp/q.out
+          grep -q 'backend: "cpu-openblas-f64"' /tmp/q.out
+          grep -q 'status: stationary' /tmp/q.out
+
