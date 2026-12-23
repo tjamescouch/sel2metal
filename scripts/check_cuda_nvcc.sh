@@ -51,11 +51,11 @@ compile_one mlp_xor     examples/mlp_xor.sel    fit
 
 if [ -n "${SEL_REPO:-}" ] && [ -d "$SEL_REPO/examples/files" ]; then
   printf '%s' 'abacabadabacabaeabacabadabacabafabacabadabacabaeabacabadabacabagabacabadabacabaeabacabadabacabah' > "$TMPDIR_CU/markov2.txt"
-  compile_one sel_catenary    "$SEL_REPO/examples/files/curves/catenary.sel"         ""
-  compile_one sel_transformer "$SEL_REPO/examples/files/transformer/transformer.sel" "" "--data-dir $TMPDIR_CU"
-  compile_one sel_pendulum    "$SEL_REPO/examples/files/pendulum/pendulum.sel"       ""
-  compile_one sel_rolls       "$SEL_REPO/examples/files/convection/rolls.sel"        ""
-  compile_one sel_transport   "$SEL_REPO/examples/files/transport/transport.sel"     ""
+  compile_one sel_catenary        "$SEL_REPO/examples/files/curves/catenary.sel"         ""
+  compile_one sel_brachistochrone "$SEL_REPO/examples/files/curves/brachistochrone.sel"  ""
+  compile_one sel_transformer     "$SEL_REPO/examples/files/transformer/transformer.sel" "" "--data-dir $TMPDIR_CU"
+  compile_one sel_pendulum        "$SEL_REPO/examples/files/pendulum/pendulum.sel"       ""
+  compile_one sel_rolls           "$SEL_REPO/examples/files/convection/rolls.sel"        ""
 fi
 
 echo "check_cuda_nvcc: PASS ($count .cu -> .ptx compilations verified with $NVCC -arch=$CUDA_ARCH)"
