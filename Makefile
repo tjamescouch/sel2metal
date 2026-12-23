@@ -37,6 +37,7 @@ CORE_CPP := \
 	src/lower.cpp \
 	src/autodiff.cpp \
 	src/msl_codegen.cpp \
+	src/cuda_codegen.cpp \
 	src/exec_cpu.cpp \
 	src/solvers.cpp
 

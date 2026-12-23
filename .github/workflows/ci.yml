@@ -39,6 +39,17 @@ jobs:
           ./build-portable/sel2metal run /tmp/q.sel | tee /tmp/q.out
           grep -q 'backend: "cpu-openblas-f64"' /tmp/q.out
           grep -q 'status: stationary' /tmp/q.out
+      - name: Verify Metal and CUDA shader emission on Linux
+        run: |
+          for p in f64 f32 df64; do
+            ./build-portable/sel2metal emit examples/ols.sel w_ols --target cuda --precision "$p" -o "/tmp/ols_${p}.cu"
+            grep -q '__global__ void ' "/tmp/ols_${p}.cu"
+          done
+          ./build-portable/sel2metal emit examples/ols.sel w_ols --target metal --precision df64 -o /tmp/ols_df64.metal
+          grep -q 'kernel void ' /tmp/ols_df64.metal
+          if ./build-portable/sel2metal emit examples/ols.sel w_ols --target metal --precision f64 >/dev/null 2>&1; then
+            echo "ERROR: metal --precision f64 should be refused"; exit 1
+          fi
 
       - name: Keep the fuzzer's outcomes, to compare with a Mac's
         if: always()

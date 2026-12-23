@@ -11,6 +11,7 @@ namespace sel2metal {
 enum class Precision {
   F32,   // Native IEEE-754 float32 (`float`)
   DF64,  // Double-float (`struct df64 { float hi; float lo; };`) ~48-bit mantissa via hardware FMA
+  F64,   // Native IEEE-754 float64 (`double`) — supported by CUDA target (refused by Metal)
 };
 
 struct MetalBufferSpec {
