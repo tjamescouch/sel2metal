@@ -6,6 +6,20 @@ LDFLAGS  := -framework Foundation -framework Metal -framework Accelerate -framew
 
 BUILD    := build
 
+# make PORTABLE=1 <target>: a build with no Apple framework in it, for a machine
+# that has none (it is the default on Linux). The CPU reference is all there
+# is: Metal is a stub that reports no GPU (src/metal_stub.cpp), Accelerate and
+# dispatch are the stand-ins in portable/, and image files are not decoded.
+# BLAS and LAPACK come from OpenBLAS and LAPACK on Linux (libopenblas-dev,
+# liblapack-dev, zlib1g-dev) and from Accelerate on a Mac, where PORTABLE=1 is
+# only a way to check this build without a Linux machine. Its targets are
+# sel2metal, conformance and fuzz; `make PORTABLE=1 portable-check` runs them.
+# It builds in build-portable/, which `make clean` does not know about.
+UNAME := $(shell uname -s)
+ifneq ($(UNAME),Darwin)
+PORTABLE := 1
+endif
+
 # make FORCE_GPU=1 <target>: a build in which no graph is ever sent to the CPU
 # (see built_to_force_gpu in src/solvers.hpp). It has its own build directory,
 # and its bench and gallery write to examples-gpu/, not over examples/.
@@ -30,6 +44,26 @@ CORE_MM  := \
 	src/data_loader.mm \
 	src/metal_runtime.mm
 
+ifeq ($(PORTABLE),1)
+BUILD       := build-portable
+CXXFLAGS    := $(filter-out -DACCELERATE_NEW_LAPACK,$(CXXFLAGS)) -DSEL2METAL_PORTABLE -Iportable
+CORE_CPP    += src/metal_stub.cpp
+CORE_MM     := src/data_loader.mm
+ifeq ($(UNAME),Darwin)
+LDFLAGS     := -framework Accelerate -lz
+else
+CXX         := c++
+CXXFLAGS    += -DSEL2METAL_CPU_LABEL='"cpu-openblas-f64"'
+LDFLAGS     := -lopenblas -llapack -lz -lpthread
+endif
+# .mm files are plain C++ here
+OBJCXX      := $(CXX)
+OBJCXXFLAGS := $(CXXFLAGS) -x c++
+LINK        := $(CXX) $(CXXFLAGS)
+else
+LINK        := $(OBJCXX) $(OBJCXXFLAGS)
+endif
+
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(CORE_CPP)) \
              $(patsubst src/%.mm,$(BUILD)/%.mm.o,$(CORE_MM))
 
@@ -38,7 +72,7 @@ TEST_BIN    := $(BUILD)/test_sel2metal
 GEN_BIN     := $(BUILD)/gen_example_data
 GALLERY_BIN := $(BUILD)/make_gallery
 
-.PHONY: step all data test gallery bench check-closed clean clean-all fuzz conformance
+.PHONY: step all data test gallery bench check-closed clean clean-all fuzz conformance portable-check
 
 all: $(BIN)
 
@@ -52,7 +86,7 @@ $(BUILD)/%.mm.o: src/%.mm | $(BUILD)
 	$(OBJCXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
 
 $(BIN): $(CORE_OBJS) $(BUILD)/main.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $^ $(LDFLAGS) -o $@
 
 $(BUILD)/gen_example_data.mm.o: tools/gen_example_data.mm | $(BUILD)
 	$(OBJCXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
@@ -72,7 +106,7 @@ $(BUILD)/certfuzz_main.o: tools/certfuzz_main.cpp tools/certfuzz.hpp tools/numpy
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(FUZZ_BIN): $(CORE_OBJS) $(BUILD)/certfuzz_main.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $^ $(LDFLAGS) -o $@
 
 # make fuzz FIRST=1000 N=200: N seeds of every family, one JSON line a case
 fuzz: $(FUZZ_BIN)
@@ -99,7 +133,7 @@ $(BUILD)/conformance.o: tests/conformance.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(CONF_BIN): $(CORE_OBJS) $(BUILD)/conformance.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $^ $(LDFLAGS) -o $@
 
 conformance: $(CONF_BIN)
 	./$(CONF_BIN) $(ONLY)
@@ -114,6 +148,14 @@ test: $(BIN) $(TEST_BIN) $(CONF_BIN) data check-closed
 	./$(TEST_BIN)
 	./$(CONF_BIN)
 endif
+
+# make PORTABLE=1 portable-check: what a portable build can be held to. The
+# closed-language check, sel's conformance suite on the CPU reference
+# (SEL_REPO), and the witness fuzzer's first 40 seeds of every family.
+portable-check: $(BIN) $(CONF_BIN) $(FUZZ_BIN) check-closed
+	./$(CONF_BIN)
+	./$(FUZZ_BIN) 0 40 > $(BUILD)/certfuzz.jsonl
+	@echo "certfuzz: $$(wc -l < $(BUILD)/certfuzz.jsonl) lines written to $(BUILD)/certfuzz.jsonl"
 
 gallery: $(GALLERY_BIN) data check-closed
 	BUILD=$(BUILD) FORCE_GPU=$(FORCE_GPU) sh scripts/make_gallery.sh
