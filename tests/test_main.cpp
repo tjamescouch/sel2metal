@@ -2063,13 +2063,30 @@ void test_a_status_does_not_claim_what_was_not_found() {
   CHECK(refuses("f = @[x: R] exp(40 x) + exp(0 - 40 x)\nf via newton start x: 20.0\n"));
   // bounds with nothing between them
   CHECK(status_of("f = @[x: R] x^2 st x >= 1, x <= 0 - 1\n") == "infeasible");
-  // no minimum: the solver stops somewhere, and does not call it one
+  // no minimum: the solver stops somewhere, and reports not converged
   const std::string down = status_of("f = @[x: R] x\n");
   const std::string cliff = status_of("f = @[x: R] 0 - exp(x)\n");
-  std::cout << "    f = x: " << down << "; f = -exp(x): " << cliff << "\n";
-  CHECK(down != "stationary" && cliff != "stationary");
+  const std::string slow = status_of(
+      "f = @[x: R] exp(40 x) + exp(0 - 40 x)\nf via newton start x: 17.0\n");
+  std::cout << "    f = x: " << down << "; f = -exp(x): " << cliff
+            << "; exp(40x)+exp(-40x): " << slow << "\n";
+  CHECK(down == "not converged" && cliff == "not converged" && slow == "not converged");
   // equalities that cannot both hold
-  CHECK(status_of("f = @[x: R] x^2 st x = 0, x = 1\n") != "stationary");
+  CHECK(status_of("f = @[x: R] x^2 st x = 0, x = 1\n") == "infeasible");
+  // started on a maximum, saddle, or tiny-scale objective: refuted
+  CHECK(status_of("f = @[x: R] x^4 / 4 - x^2\nf via lbfgs start x: 0.0\n") == "refuted");
+  CHECK(status_of("f = @[x: [2]] x[0]^2 - x[1]^2 + x[1]^4 / 4\nf via newton start x: [0.0, 0.0]\n") ==
+        "refuted");
+  CHECK(status_of("f = @[x: R] 1e-20 (x - 3)^2\n") == "refuted");
+  // long-chain quadratic: sel2metal solves it by CG to near-zero objective
+  {
+    LowerOptions lo;
+    lo.target_name = "f";
+    const auto r = execute_sel_program(
+        "n = 2000\nf = @[x: [n]] (x[0] - 1)^2 + (+[i: 0..n-2] (x[i + 1] - x[i])^2)\nf via lbfgs\n",
+        {}, lo, cpu_run_opts()).at(0);
+    CHECK(r.status == "stationary" && std::abs(r.objective) < 1e-9);
+  }
   // and an ordinary problem still is one
   CHECK(status_of("f = @[x: R] (x - 3)^2\n") == "stationary");
 }
@@ -2132,7 +2149,7 @@ void test_a_point_at_float64_resolution_is_stationary_as_in_sel() {
   std::cout << "    stopped on the way down: " << stalled.status << ", gradient "
             << stalled.grad_inf_norm << "\n";
   CHECK(stalled.grad_inf_norm < 1e-4);             // inside the loose tolerance
-  CHECK(stalled.status == "converged" && !stalled.resolution_certified);
+  CHECK(stalled.status == "not converged" && !stalled.resolution_certified);
 }
 
 // Newton started a hair off a saddle leaves it, as sel's does. Shifting the

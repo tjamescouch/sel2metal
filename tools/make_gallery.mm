@@ -5857,9 +5857,9 @@ Every solve reports one of these about itself. They are sel2metal's words, not s
 |---|---|
 | `stationary` | The gradient test passed, the constraints hold to 1e-6, and a search around the answer found no lower feasible point. |
 | `refuted` | The gradient test passed, and a lower feasible point **was** found next to the answer. Not a minimum. |
-| `converged` | The solver stopped, and the gradient test did **not** pass (or the constraints do not hold). Not a claim about the answer. |
+| `not converged` | The solver stopped, and the gradient test did **not** pass. Not a claim about the answer. |
 | `not finite` | The objective, its gradient or a constraint is `nan` or infinite where the solver stopped. Nothing is claimed. |
-| `infeasible` | The bounds leave an unknown no value at all (`x >= 1` with `x <= -1`). Nothing was minimised. |
+| `infeasible` | The bounds leave an unknown no value at all (`x >= 1` with `x <= -1`), or the constraints still fail by more than 1e-6 where the solver stopped. Nothing is claimed. |
 | `saddle` | The solver found a saddle point where it was asked for one. |
 | `eigen` | A dense eigensolve. Exact to rounding; nothing iterative to converge. |
 | `evaluated` | Nothing was solved: the program only computes values. |
@@ -5895,7 +5895,7 @@ measures what is left, on random small problems with a known structure
 The 2 left are objectives in very small units (variables of size 1e-4, or an
 objective of size 1e-8) where the answer sits in a basin narrower than the
 search's steps. In the same run 892 answers broke a constraint by more than
-1e-6 and were reported `converged`: most of the constrained problems.
+1e-6 and were not called `stationary` (reported `infeasible`): most of the constrained problems.
 
 )MD";
 
@@ -6078,9 +6078,10 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
           << "| time | " << fmt_sec(it.solve_ms / 1000.0) << " to solve and draw |\n\n";
       if (it.status == "max_iter") {
         pmd << "> The solver stopped at its iteration limit. The figure is of where it stopped.\n\n";
-      } else if (it.status == "converged") {
-        pmd << "> `converged` is weaker than `stationary`: the solver stopped, and the gradient "
-               "or constraint test did not pass.\n\n";
+      } else if (it.status == "not converged") {
+        pmd << "> The solver stopped without passing the gradient test. The figure is of where it stopped.\n\n";
+      } else if (it.status == "infeasible") {
+        pmd << "> The constraints were not satisfied where the solver stopped (or the bounds admit no point). Nothing is claimed.\n\n";
       } else if (it.status == "refuted") {
         pmd << "> The gradient test passed, and a lower feasible point was found next to the "
                "answer. The figure is of a point that is not a minimum.\n\n";
@@ -6736,7 +6737,7 @@ struct CellRunResult {
   bool agreed = false;
   std::string verify_source;
   std::string convergence;   // what each solve said of itself
-  std::string statuses;      // the distinct statuses, e.g. "stationary" or "stationary, converged"
+  std::string statuses;      // the distinct statuses, e.g. "stationary" or "stationary, not converged"
   int warm_reps = 0;
 };
 

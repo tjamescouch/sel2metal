@@ -73,7 +73,7 @@ TEST_BIN    := $(BUILD)/test_sel2metal
 GEN_BIN     := $(BUILD)/gen_example_data
 GALLERY_BIN := $(BUILD)/make_gallery
 
-.PHONY: step all data test gallery bench check-closed clean clean-all fuzz conformance portable-check
+.PHONY: step all data test gallery bench check-closed clean clean-all fuzz conformance adversarial portable-check
 
 all: $(BIN)
 
@@ -139,8 +139,11 @@ $(CONF_BIN): $(CORE_OBJS) $(BUILD)/conformance.o
 conformance: $(CONF_BIN)
 	./$(CONF_BIN) $(ONLY)
 
-# The conformance suite asks for the CPU reference, which a FORCE_GPU build
-# does not have, so it runs in the ordinary build only.
+adversarial: $(CONF_BIN)
+	./$(CONF_BIN) --suite adversarial $(ONLY)
+
+# The conformance and adversarial suites ask for the CPU reference, which a
+# FORCE_GPU build does not have, so they run in the ordinary build only.
 ifeq ($(FORCE_GPU),1)
 test: $(BIN) $(TEST_BIN) data check-closed
 	./$(TEST_BIN)
@@ -148,13 +151,15 @@ else
 test: $(BIN) $(TEST_BIN) $(CONF_BIN) data check-closed
 	./$(TEST_BIN)
 	./$(CONF_BIN)
+	./$(CONF_BIN) --suite adversarial
 endif
 
 # make PORTABLE=1 portable-check: what a portable build can be held to. The
-# closed-language check, sel's conformance suite on the CPU reference
-# (SEL_REPO), and the witness fuzzer's first 40 seeds of every family.
+# closed-language check, sel's conformance and adversarial suites on the CPU
+# reference (SEL_REPO), and the witness fuzzer's first 40 seeds of every family.
 portable-check: $(BIN) $(CONF_BIN) $(FUZZ_BIN) check-closed
 	./$(CONF_BIN)
+	./$(CONF_BIN) --suite adversarial
 	./$(FUZZ_BIN) 0 40 > $(BUILD)/certfuzz.jsonl
 	@echo "certfuzz: $$(wc -l < $(BUILD)/certfuzz.jsonl) lines written to $(BUILD)/certfuzz.jsonl"
 

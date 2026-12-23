@@ -58,17 +58,22 @@ Links only macOS system frameworks (`Foundation`, `Metal`, `Accelerate`,
   step by step, so a second derivative through it works; `convection/rolls.sel`
   needs this.
 
-## Held to sel's conformance suite
+## Held to sel's conformance and adversarial suites
 
-sel publishes [`conformance/suite.json`](https://github.com/tjamescouch/sel/tree/main/conformance):
-104 small programs, each with what must be true of it (a value within a
-tolerance, a verdict, a refusal, a syntax error). `make test` runs every one
-through this compiler on the CPU reference, after the unit tests; `make
-conformance ONLY=root/` runs the ones that match. 101 pass. The three that do
-not are in [`tests/conformance_gaps.txt`](tests/conformance_gaps.txt), each
-refused by name: `sort`, `logdet`, and a selection through a `via root`. A
-case that fails and is not on that list fails the build, and so does a listed
-case that starts passing.
+sel publishes [`conformance/suite.json`](https://github.com/tjamescouch/sel/tree/main/conformance)
+and [`adversarial/suite.json`](https://github.com/tjamescouch/sel/tree/main/adversarial):
+small programs, each with what must be true of it (a value within a tolerance,
+a verdict, a refusal, a syntax error). `make test` runs both suites through
+this compiler on the CPU reference, after the unit tests; `make conformance
+ONLY=root/` or `make adversarial ONLY=infeasible` runs matching cases. On the
+conformance suite, the three gaps are in
+[`tests/conformance_gaps.txt`](tests/conformance_gaps.txt), each refused by
+name (`sort`, `logdet`, and a selection through a `via root`). On the 34
+adversarial programs, 33 match sel's expectations and the one entry in
+[`tests/adversarial_gaps.txt`](tests/adversarial_gaps.txt) is `long-chain`,
+where sel's `via lbfgs` hits its iteration limit while sel2metal recognises the
+quadratic and solves it by conjugate gradients. A case that fails and is not on
+its list fails the build, and so does a listed case that starts passing.
 
 ## Build & Verify
 

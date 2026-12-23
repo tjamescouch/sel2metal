@@ -3467,11 +3467,11 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   // The gradient test is sel's, so that the two say the same of the same point.
   const double pg_2 = layout.projected_grad_2norm(best_x, best_vg.grad);
   res.status = (runner.sel_gradient_test(pg_2, best_vg.raw_obj) && c_viol <= 1e-6)
-                   ? "stationary" : "converged";
+                   ? "stationary" : "not converged";
   // sel's second way to pass, where sel offers it: a deterministic L-BFGS
   // solve with no bounds or constraints, in float64, stopped within its
   // objective's own noise of a minimum.
-  if (res.status == "converged" && !is_constrained && !layout.any_bounds &&
+  if (res.status == "not converged" && !is_constrained && !layout.any_bounds &&
       target.strategy.batch_size == 0 && !target.strategy.has_seeds && !stages.empty() &&
       (stages.back().method == "lbfgs" || stages.back().method == "auto") &&
       runner.resolved != EvalBackend::MetalF32) {
@@ -3484,13 +3484,14 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
       // a point that cannot be probed earns no certificate
     }
   }
-  // Two things no test above may pass over: an objective or gradient that is
+  // Checks no test above may pass over: an objective or gradient that is
   // not a number (the comparisons above are false for nan, and a zero
-  // gradient beside a nan objective read as stationary), and bounds that
-  // leave an unknown no value at all (x >= 1 with x <= -1).
+  // gradient beside a nan objective read as stationary), bounds that leave
+  // an unknown no value at all (x >= 1 with x <= -1), and constraints that
+  // still fail where the solver stopped (x = 0 with x = 1).
   if (!std::isfinite(best_vg.raw_obj) || !std::isfinite(pg_inf) || !std::isfinite(c_viol)) {
     res.status = "not finite";
-  } else if (layout.empty_box) {
+  } else if (layout.empty_box || c_viol > 1e-6) {
     res.status = "infeasible";
   }
   // The gradient test passed. Before saying so, look for a lower point next to
@@ -3501,7 +3502,7 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   if (res.status == "stationary" && opts.probe_lower_point && target.strategy.batch_size == 0) {
     Probe found = probe_around(runner, target, layout, best_x, best_vg, pg_inf);
     if (found == Probe::lower_point) res.status = "refuted";
-    if (found == Probe::gradient_not_small) res.status = "converged";
+    if (found == Probe::gradient_not_small) res.status = "not converged";
   }
 
   auto unflat = layout.unflatten(best_x);
