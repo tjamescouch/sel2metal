@@ -503,6 +503,9 @@ struct ThunkEntry {
   uint64_t cached_epoch = 0;
   size_t cached_min_nodes = 0;
   std::optional<LVal> graph_cached = std::nullopt;
+  // The body of a plain definition (`u = ...`, `u[k: 0..4] = ...`), kept so
+  // that a subscript can be asked whether it is a whole number.
+  ExprPtr def_body = nullptr;
   explicit ThunkEntry(std::function<LVal()> fn) : compute(std::move(fn)) {}
 };
 
@@ -1470,6 +1473,9 @@ class Lowerer {
             }
             return eval_single_def(gdefs[0], env);
           }});
+      if (gdefs.size() == 1 && !gdefs[0].params.has_value()) {
+        env->thunks[name]->def_body = gdefs[0].body;
+      }
     }
   }
 
@@ -4683,6 +4689,84 @@ class Lowerer {
     return eval_arith(node.op, left, right);
   }
 
+  // Is this subscript a whole number? sel keeps whole numbers and reals
+  // apart and refuses a real subscript; everything here is a double, so the
+  // answer is read from how the subscript is written. `no` is sure: a
+  // literal with a point, a division, an unknown, a definition that is one of
+  // those, a constant with a fractional value. `yes` is a whole literal, an
+  // index, floor(...), and sums, differences, products and powers of those.
+  // Anything else is `unknown`, and is let through as before.
+  enum class Whole { yes, no, unknown };
+
+  static Whole both_whole(Whole a, Whole b) {
+    if (a == Whole::no || b == Whole::no) return Whole::no;
+    return (a == Whole::yes && b == Whole::yes) ? Whole::yes : Whole::unknown;
+  }
+
+  Whole whole_value(const LVal& v) {
+    if (std::holds_alternative<SlotRefVal>(v.v) || std::holds_alternative<UninitVal>(v.v)) {
+      return Whole::no;                                     // an unknown is real
+    }
+    if (std::holds_alternative<ProbeVal>(v.v)) return Whole::yes;   // an index, being ranged
+    if (auto* bt = std::get_if<BatchedTensor>(&v.v)) {
+      if (bt->pure_axis_id >= 0) return Whole::yes;         // an index
+      auto is_whole = [](double x) { return std::isfinite(x) && x == std::floor(x); };
+      if (bt->scalar_const.has_value()) return is_whole(*bt->scalar_const) ? Whole::yes : Whole::no;
+      if (bt->host_const.has_value()) {
+        for (double x : *bt->host_const) {
+          if (!is_whole(x)) return Whole::no;
+        }
+        return Whole::yes;
+      }
+      if (bt->val >= 0 && g->node(bt->val).op == OpKind::Param) return Whole::no;
+    }
+    return Whole::unknown;
+  }
+
+  Whole wholeness(const ExprPtr& e, LEnv* env, int depth = 0) {
+    if (!e || depth > 16) return Whole::unknown;
+    if (auto* n = std::get_if<ENum>(&e->v)) {
+      return n->text.find_first_not_of("0123456789") == std::string::npos ? Whole::yes : Whole::no;
+    }
+    if (auto* n = std::get_if<ENeg>(&e->v)) return wholeness(n->expr, env, depth + 1);
+    if (auto* b = std::get_if<EBinOp>(&e->v)) {
+      if (b->op == "/") return Whole::no;
+      if (b->op == "+" || b->op == "-" || b->op == "*" || b->op == "^") {
+        return both_whole(wholeness(b->left, env, depth + 1), wholeness(b->right, env, depth + 1));
+      }
+      return Whole::unknown;
+    }
+    if (auto* a = std::get_if<EApp>(&e->v)) {               // 2 floor(x): a product
+      if (std::holds_alternative<ENum>(a->fn->v)) {
+        return both_whole(wholeness(a->fn, env, depth + 1), wholeness(a->arg, env, depth + 1));
+      }
+      return Whole::unknown;
+    }
+    if (auto* c = std::get_if<ECall>(&e->v)) {
+      if (auto* fn = std::get_if<EName>(&c->fn->v)) {
+        if (fn->id == "floor") return Whole::yes;
+        if (fn->id == "mod" && c->args.size() == 2) {
+          return both_whole(wholeness(c->args[0], env, depth + 1),
+                            wholeness(c->args[1], env, depth + 1));
+        }
+      }
+      return Whole::unknown;
+    }
+    if (auto* ix = std::get_if<EIndex>(&e->v)) return wholeness(ix->base, env, depth + 1);
+    if (auto* nm = std::get_if<EName>(&e->v)) {
+      for (LEnv* cur = env; cur; cur = cur->parent.get()) {
+        auto vit = cur->vars.find(nm->id);
+        if (vit != cur->vars.end()) return whole_value(vit->second);
+        auto tit = cur->thunks.find(nm->id);
+        if (tit != cur->thunks.end()) {
+          if (tit->second->def_body) return wholeness(tit->second->def_body, cur, depth + 1);
+          return Whole::unknown;
+        }
+      }
+    }
+    return Whole::unknown;
+  }
+
   LVal eval_index(const EIndex& node, const LEnvPtr& env) {
     LVal base_raw = eval(node.base, env);
     if (auto* rv = std::get_if<RecViewVal>(&base_raw.v)) {
@@ -4747,6 +4831,14 @@ class Lowerer {
         continue;
       }
 
+      if (!std::holds_alternative<EBinOp>(node.args[k]->v) ||
+          std::get<EBinOp>(node.args[k]->v).op != "..") {
+        if (wholeness(node.args[k], env.get()) == Whole::no) {
+          const std::string what = to_ascii(node.args[k]);
+          throw RefuseError(to_ascii(node.base) + "[...]: a subscript must be a whole number, and " +
+                            what + " is real; write floor(" + what + ") to round it down");
+        }
+      }
       LVal iv = eval(node.args[k], env);
       if (auto* pv = std::get_if<ProbeVal>(&iv.v)) {
         pv->rec->record(axis_len, pv->offset);
