@@ -49,7 +49,7 @@ struct TargetResult {
   std::string sel_kind = "argmin";
   std::string active_backend;
   std::string solver_chain;
-  std::string status; // "evaluated", "stationary", "refuted", "converged", "eigen", "saddle", "root", "not a root"
+  std::string status; // "evaluated", "stationary", "refuted", "not converged", "infeasible", "not finite", "eigen", "saddle", "root", "not a root"
   // `stationary` by sel's float64-resolution certificate, not by the gradient test
   bool resolution_certified = false;
 

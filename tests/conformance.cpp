@@ -1,23 +1,26 @@
-// sel's conformance suite, run by sel2metal.
+// sel's conformance and adversarial suites, run by sel2metal.
 //
-// $SEL_REPO/conformance/suite.json is written by sel: small programs, each
+// $SEL_REPO/<suite>/suite.json is written by sel: small programs, each
 // with what must be true of it (a value within a tolerance, a verdict, a
 // refusal, a syntax error). This runs every case on the CPU reference in
-// float64 and holds sel2metal to the same file sel and sel2rtl are held to.
+// float64 and holds sel2metal to the same files sel and sel2rtl are held to.
 //
 // A case either passes every expectation, or is listed in
-// tests/conformance_gaps.txt with what sel2metal does instead:
+// tests/<suite>_gaps.txt with what sel2metal does instead:
 //
 //   <case id> | refuses | <why>     sel2metal raises RefuseError; sel answers
 //   <case id> | differs | <why>     a known bug: a wrong value, a wrong verdict,
 //                                   or an error that is not a refusal
+//   <case id> | solves  | <why>     sel expects not converged (known weakness);
+//                                   sel2metal solves it cleanly
 //
 // Anything else fails the run: a case that fails and is not listed, a listed
-// case that now passes (take it off the list), a "refuses" case that fails some
-// other way. Lengthening the list is a change to review on its own.
+// case that now passes (take it off the list), a "refuses" or "solves" case
+// that fails some other way. Lengthening the list is a change to review on its own.
 //
-//   build/conformance            every case, one line each
-//   build/conformance root/      only the cases whose id contains "root/"
+//   build/conformance                         every conformance case, one line each
+//   build/conformance root/                   only conformance cases matching "root/"
+//   build/conformance --suite adversarial     every adversarial case, one line each
 #include "ast.hpp"
 #include "data_loader.hpp"
 #include "lower.hpp"
@@ -241,7 +244,7 @@ std::string read_text(const fs::path& p) {
 
 // ---------------------------------------------------------------- the gap list
 struct Gap {
-  std::string how;  // "refuses" or "differs"
+  std::string how;  // "refuses", "differs", or "solves"
   std::string why;
 };
 
@@ -268,9 +271,9 @@ std::map<std::string, Gap> read_gaps(const fs::path& p) {
       throw std::runtime_error(p.string() + ":" + std::to_string(n) + ": expected 'id | how | why'");
     }
     Gap g{trim(line.substr(a + 1, b - a - 1)), trim(line.substr(b + 1))};
-    if ((g.how != "refuses" && g.how != "differs") || g.why.empty()) {
+    if ((g.how != "refuses" && g.how != "differs" && g.how != "solves") || g.why.empty()) {
       throw std::runtime_error(p.string() + ":" + std::to_string(n) +
-                               ": how is 'refuses' or 'differs', and a reason is required");
+                               ": how is 'refuses', 'differs', or 'solves', and a reason is required");
     }
     if (!gaps.emplace(trim(line.substr(0, a)), g).second) {
       throw std::runtime_error(p.string() + ":" + std::to_string(n) + ": listed twice");
@@ -282,14 +285,17 @@ std::map<std::string, Gap> read_gaps(const fs::path& p) {
 // ---------------------------------------------------------------- running a case
 struct Outcome {
   bool pass = true;
-  bool refused = false;        // the first failure was a RefuseError
-  std::string detail;          // the first failure, in words
+  bool refused = false;                // the first failure was a RefuseError
+  bool solved_known_weakness = false;  // only mismatch: sel expected not converged, sel2metal solved it
+  std::string detail;                  // the first failure, in words
 };
 
-void fail(Outcome& o, const std::string& detail, bool refused = false) {
+void fail(Outcome& o, const std::string& detail, bool refused = false, bool solved_weakness = false) {
+  if (!solved_weakness) o.solved_known_weakness = false;
   if (!o.pass) return;
   o.pass = false;
   o.refused = refused;
+  o.solved_known_weakness = solved_weakness;
   o.detail = detail;
 }
 
@@ -375,13 +381,15 @@ Outcome run_case(const Json& c) {
     const TargetResult& r = it->second;
     if (kind == "converged") {
       // sel's verdict is one boolean. Here it is the status word: these are the
-      // ones that claim something. `converged` is not among them: it says the
-      // solver stopped without passing its test.
+      // ones that claim an answer. `not converged`, `infeasible`, `refuted`,
+      // `not finite`, and `not a root` claim none.
       static const std::set<std::string> yes = {"stationary", "eigen", "saddle", "root"};
       bool conv = yes.count(r.status) > 0;
       if (conv != k.at("value").b) {
-        fail(o, name + ": status is \"" + r.status + "\", sel says converged is " +
-                    (k.at("value").b ? "true" : "false"));
+        fail(o,
+             name + ": status is \"" + r.status + "\", sel says converged is " +
+                 (k.at("value").b ? "true" : "false"),
+             false, conv && !k.at("value").b);
       }
       continue;
     }
@@ -428,17 +436,30 @@ Outcome run_case(const Json& c) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const std::string only = argc > 1 ? argv[1] : "";
+  std::string suite_name = "conformance";
+  std::string gaps_path;
+  std::string only;
+  for (int i = 1; i < argc; ++i) {
+    std::string arg = argv[i];
+    if (arg == "--suite" && i + 1 < argc) {
+      suite_name = argv[++i];
+    } else if (arg == "--gaps" && i + 1 < argc) {
+      gaps_path = argv[++i];
+    } else {
+      only = arg;
+    }
+  }
+  if (gaps_path.empty()) gaps_path = "tests/" + suite_name + "_gaps.txt";
   std::string repo = discover_sel_repo();
-  fs::path suite_path = fs::path(repo) / "conformance" / "suite.json";
+  fs::path suite_path = fs::path(repo) / suite_name / "suite.json";
   if (repo.empty() || !fs::exists(suite_path)) {
-    std::cerr << "conformance: no conformance/suite.json in the sel checkout ("
+    std::cerr << suite_name << ": no " << suite_name << "/suite.json in the sel checkout ("
               << (repo.empty() ? "none found" : repo) << "); set SEL_REPO\n";
     return 1;
   }
   std::string text = read_text(suite_path);
   Json suite = JsonReader(text).read();
-  auto gaps = read_gaps("tests/conformance_gaps.txt");
+  auto gaps = read_gaps(gaps_path);
 
   int passed = 0, known = 0, bad = 0, ran = 0;
   std::set<std::string> seen;
@@ -459,29 +480,34 @@ int main(int argc, char** argv) {
       std::cout << "  pass     " << id << "\n";
     } else if (o.pass) {
       ++bad;
-      std::cout << "  FIXED    " << id << ": passes now; take it off tests/conformance_gaps.txt\n";
+      std::cout << "  FIXED    " << id << ": passes now; take it off " << gaps_path << "\n";
     } else if (g == gaps.end()) {
       ++bad;
       std::cout << "  FAIL     " << id << ": " << o.detail << "\n";
     } else if (g->second.how == "refuses" && !o.refused) {
       ++bad;
       std::cout << "  FAIL     " << id << ": listed as refused, but: " << o.detail << "\n";
+    } else if (g->second.how == "solves" && !o.solved_known_weakness) {
+      ++bad;
+      std::cout << "  FAIL     " << id << ": listed as solves, but: " << o.detail << "\n";
     } else {
       ++known;
-      std::cout << "  " << (g->second.how == "refuses" ? "refuses  " : "differs  ") << id << ": "
-                << o.detail << "\n";
+      const char* tag = g->second.how == "refuses" ? "refuses  "
+                        : g->second.how == "solves" ? "solves   "
+                                                    : "differs  ";
+      std::cout << "  " << tag << id << ": " << o.detail << "\n";
     }
   }
   if (only.empty()) {
     for (const auto& g : gaps) {
       if (!seen.count(g.first)) {
         ++bad;
-        std::cout << "  FAIL     " << g.first
-                  << ": on tests/conformance_gaps.txt and not in the suite\n";
+        std::cout << "  FAIL     " << g.first << ": on " << gaps_path
+                  << " and not in the suite\n";
       }
     }
   }
-  std::cout << "conformance (language " << static_cast<int>(suite.at("language").num) << ", "
+  std::cout << suite_name << " (language " << static_cast<int>(suite.at("language").num) << ", "
             << suite_path.string() << "): " << ran << " cases, " << passed << " pass, " << known
             << " known gaps, " << bad << " wrong\n";
   return bad == 0 ? 0 : 1;

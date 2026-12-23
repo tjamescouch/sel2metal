@@ -1,0 +1,3 @@
+# Cases of sel's adversarial suite where sel2metal's verdict differs from sel's.
+# id | refuses, differs, or solves | why. See tests/conformance.cpp.
+long-chain | solves | sel's via lbfgs hits its 5,000-iteration limit (KNOWN WEAKNESS); sel2metal recognises the quadratic and solves it by conjugate gradients
