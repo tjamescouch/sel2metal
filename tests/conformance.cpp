@@ -24,6 +24,7 @@
 #include "parser.hpp"
 #include "solvers.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
