@@ -131,6 +131,10 @@ SEL_REPO=/path/to/sel make -j4 portable-check   # build, conformance suite, witn
   reference.
 - The witness names the BLAS: `backend: "cpu-openblas-f64"`.
 - `images(...)` is refused: image files are decoded by Apple's ImageIO.
+- Answers are not bit-for-bit a Mac's: the compiler, the maths library and
+  the BLAS differ. Over the fuzzer's 200 programs the objectives agree to
+  1.5e-9; where a problem has a flat set of minima (the bilinear families),
+  the two builds can stop at different points of it.
 - `make test`, the gallery and the benchmark need Metal and are Mac only.
 
 CI builds this on Ubuntu and runs sel's conformance suite and the witness
