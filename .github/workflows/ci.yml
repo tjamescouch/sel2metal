@@ -40,3 +40,9 @@ jobs:
           grep -q 'backend: "cpu-openblas-f64"' /tmp/q.out
           grep -q 'status: stationary' /tmp/q.out
 
+      - name: Keep the fuzzer's outcomes, to compare with a Mac's
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: certfuzz-ubuntu
+          path: build-portable/certfuzz.jsonl
