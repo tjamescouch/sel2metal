@@ -1,5 +1,5 @@
 #include "exec_cpu.hpp"
-#include <Accelerate/Accelerate.h>
+#include "blas_lapack.hpp"
 #include <dispatch/dispatch.h>
 #include <algorithm>
 #include <chrono>

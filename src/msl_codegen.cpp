@@ -1,4 +1,5 @@
 #include "msl_codegen.hpp"
+#include "ast.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -2092,6 +2093,10 @@ void validate_plan_recursive(const MetalGraphPlan& plan, const std::string& src)
 
 CompiledMSL compile_msl(const IRGraph& g, const CodegenOptions& raw_opts) {
   CodegenOptions opts = raw_opts;
+  if (opts.precision == Precision::F64) {
+    throw RefuseError(
+        "Metal Shading Language does not support native fp64 (--precision f64); use --precision df64 or --precision f32, or --target cuda");
+  }
   if (const char* e = std::getenv("SEL2METAL_NO_SIMDGROUP")) {
     if (std::string(e) == "1") opts.use_simdgroup_matmul = false;
   }

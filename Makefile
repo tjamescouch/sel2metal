@@ -1,17 +1,32 @@
+UNAME_S  := $(shell uname -s)
+
+BUILD    := build
+
+ifeq ($(UNAME_S),Darwin)
 CXX      := clang++
 CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter -DACCELERATE_NEW_LAPACK -Isrc
 OBJCXX   := clang++
 OBJCXXFLAGS := $(CXXFLAGS) -fobjc-arc
+LINK     := $(OBJCXX)
+LINKFLAGS := $(OBJCXXFLAGS)
 LDFLAGS  := -framework Foundation -framework Metal -framework Accelerate -framework ImageIO -framework CoreGraphics -framework CoreText -lz
-
-BUILD    := build
+else
+CXX      ?= c++
+CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter -Isrc
+LINK     := $(CXX)
+LINKFLAGS := $(CXXFLAGS)
+LDFLAGS  := -lopenblas -llapack -lz -lpthread
+endif
 
 # make FORCE_GPU=1 <target>: a build in which no graph is ever sent to the CPU
 # (see built_to_force_gpu in src/solvers.hpp). It has its own build directory,
 # and its bench and gallery write to examples-gpu/, not over examples/.
 ifeq ($(FORCE_GPU),1)
 CXXFLAGS    += -DFORCE_GPU_COMPUTATION
+ifeq ($(UNAME_S),Darwin)
 OBJCXXFLAGS += -DFORCE_GPU_COMPUTATION
+LINKFLAGS   += -DFORCE_GPU_COMPUTATION
+endif
 BUILD       := build-gpu
 endif
 
@@ -20,15 +35,24 @@ CORE_CPP := \
 	src/parser.cpp \
 	src/printer.cpp \
 	src/npz.cpp \
+	src/data_loader.cpp \
 	src/lower.cpp \
 	src/autodiff.cpp \
 	src/msl_codegen.cpp \
+	src/cuda_codegen.cpp \
 	src/exec_cpu.cpp \
 	src/solvers.cpp
 
+ifeq ($(UNAME_S),Darwin)
 CORE_MM  := \
-	src/data_loader.mm \
+	src/data_loader_images_apple.mm \
 	src/metal_runtime.mm
+else
+CORE_CPP += \
+	src/data_loader_images_linux.cpp \
+	src/metal_runtime_stub.cpp
+CORE_MM  :=
+endif
 
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(CORE_CPP)) \
              $(patsubst src/%.mm,$(BUILD)/%.mm.o,$(CORE_MM))
@@ -37,6 +61,8 @@ BIN         := $(BUILD)/sel2metal
 TEST_BIN    := $(BUILD)/test_sel2metal
 GEN_BIN     := $(BUILD)/gen_example_data
 GALLERY_BIN := $(BUILD)/make_gallery
+FUZZ_BIN    := $(BUILD)/certfuzz
+CONF_BIN    := $(BUILD)/conformance
 
 .PHONY: step all data test gallery bench check-closed clean clean-all fuzz conformance
 
@@ -48,16 +74,19 @@ $(BUILD):
 $(BUILD)/%.o: src/%.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
+ifeq ($(UNAME_S),Darwin)
 $(BUILD)/%.mm.o: src/%.mm | $(BUILD)
 	$(OBJCXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
+endif
 
 $(BIN): $(CORE_OBJS) $(BUILD)/main.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $(LINKFLAGS) $^ $(LDFLAGS) -o $@
 
+ifeq ($(UNAME_S),Darwin)
 $(BUILD)/gen_example_data.mm.o: tools/gen_example_data.mm | $(BUILD)
 	$(OBJCXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
 
-$(GEN_BIN): $(BUILD)/npz.o $(BUILD)/data_loader.mm.o $(BUILD)/gen_example_data.mm.o
+$(GEN_BIN): $(BUILD)/npz.o $(BUILD)/data_loader.o $(BUILD)/data_loader_images_apple.mm.o $(BUILD)/gen_example_data.mm.o
 	$(OBJCXX) $(OBJCXXFLAGS) $^ -framework Foundation -framework ImageIO -framework CoreGraphics -framework CoreText -lz -o $@
 
 $(BUILD)/make_gallery.mm.o: tools/make_gallery.mm | $(BUILD)
@@ -66,26 +95,28 @@ $(BUILD)/make_gallery.mm.o: tools/make_gallery.mm | $(BUILD)
 $(GALLERY_BIN): $(CORE_OBJS) $(BUILD)/make_gallery.mm.o
 	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
 
-FUZZ_BIN    := $(BUILD)/certfuzz
+data: $(GEN_BIN)
+	./$(GEN_BIN)
+else
+data:
+	@echo "note: synthetic image fixture generator (tools/gen_example_data.mm) requires macOS CoreGraphics/CoreText; skipping on $(UNAME_S)"
+endif
 
 $(BUILD)/certfuzz_main.o: tools/certfuzz_main.cpp tools/certfuzz.hpp tools/numpy_pcg64.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(FUZZ_BIN): $(CORE_OBJS) $(BUILD)/certfuzz_main.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $(LINKFLAGS) $^ $(LDFLAGS) -o $@
 
 # make fuzz FIRST=1000 N=200: N seeds of every family, one JSON line a case
 fuzz: $(FUZZ_BIN)
 	./$(FUZZ_BIN) $(or $(FIRST),0) $(or $(N),40)
 
-data: $(GEN_BIN)
-	./$(GEN_BIN)
-
 $(BUILD)/test_main.o: tests/test_main.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(TEST_BIN): $(CORE_OBJS) $(BUILD)/test_main.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $(LINKFLAGS) $^ $(LDFLAGS) -o $@
 
 check-closed:
 	sh scripts/check_closed.sh
@@ -93,13 +124,11 @@ check-closed:
 # make conformance: sel's conformance suite ($$SEL_REPO/conformance/suite.json),
 # every case on the CPU reference. tests/conformance_gaps.txt lists what
 # sel2metal does not do. make conformance ONLY=root/ runs the cases that match.
-CONF_BIN := $(BUILD)/conformance
-
 $(BUILD)/conformance.o: tests/conformance.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(CONF_BIN): $(CORE_OBJS) $(BUILD)/conformance.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $(LINKFLAGS) $^ $(LDFLAGS) -o $@
 
 conformance: $(CONF_BIN)
 	./$(CONF_BIN) $(ONLY)
@@ -132,7 +161,10 @@ clean:
 clean-all: clean
 	rm -rf examples/files examples/manifest.json examples/benchmark.json
 
--include $(CORE_OBJS:.o=.d) $(BUILD)/main.d $(BUILD)/test_main.d $(BUILD)/gen_example_data.mm.d $(BUILD)/make_gallery.mm.d
+-include $(CORE_OBJS:.o=.d) $(BUILD)/main.d $(BUILD)/test_main.d $(BUILD)/conformance.d $(BUILD)/certfuzz_main.d
+ifeq ($(UNAME_S),Darwin)
+-include $(BUILD)/gen_example_data.mm.d $(BUILD)/make_gallery.mm.d
+endif
 
 # The compiler writes each object's header dependencies beside it (-MMD). Read
 # them, so a changed header rebuilds what includes it.

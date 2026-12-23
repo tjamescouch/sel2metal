@@ -20,3 +20,16 @@ jobs:
           else
             make test
           fi
+
+  verify-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenBLAS, LAPACK, and zlib
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev liblapack-dev zlib1g-dev
+      - name: Clone sibling sel corpus for round-trip, CUDA/MSL emit, and conformance checks
+        run: git clone --depth 1 https://github.com/tjamescouch/sel ../selection-calculus/sel
+      - name: Build & verify on Linux CPU (no GPU)
+        run: |
+          make -j4
+          make test

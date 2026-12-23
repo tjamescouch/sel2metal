@@ -1,6 +1,6 @@
 #include "solvers.hpp"
 #include "ast.hpp"
-#include <Accelerate/Accelerate.h>
+#include "blas_lapack.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>

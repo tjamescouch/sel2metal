@@ -1,5 +1,7 @@
 #include "ast.hpp"
 #include "autodiff.hpp"
+#include "blas_lapack.hpp"
+#include "cuda_codegen.hpp"
 #include "data_loader.hpp"
 #include "exec_cpu.hpp"
 #include "ir.hpp"
@@ -14,14 +16,17 @@
 #include "printer.hpp"
 #include "solvers.hpp"
 
-#include <Accelerate/Accelerate.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#if defined(__APPLE__) && !defined(SEL2METAL_NO_APPLE_FRAMEWORKS)
 #include <mach/mach.h>
+#else
+#include <unistd.h>
+#endif
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -751,24 +756,41 @@ void test_local_and_imported_sel_corpus() {
       lopts.target_name = "green";
     }
 
-    CompiledProgram prog = compile_sel_source(src, data, lopts);
+    CompiledProgram prog;
+    try {
+      prog = compile_sel_source(src, data, lopts);
+    } catch (const RefuseError&) {
+#ifndef __APPLE__
+      if (!fs::exists("build/sel_data")) continue;
+#endif
+      throw;
+    }
     CHECK(!prog.targets.empty());
     for (const auto& t : prog.targets) {
       const IRGraph& g = (t.kind == TaskKind::Evaluate) ? t.forward_graph : t.val_grad_graph;
       validate_msl_static(compile_msl(g, CodegenOptions{Precision::F32, 0.0}));
       validate_msl_static(compile_msl(g, CodegenOptions{Precision::DF64, 0.0}));
+      validate_cuda_static(compile_cuda(g, CodegenOptions{Precision::F64, 0.0}));
+      validate_cuda_static(compile_cuda(g, CodegenOptions{Precision::F32, 0.0}));
+      validate_cuda_static(compile_cuda(g, CodegenOptions{Precision::DF64, 0.0}));
       for (const auto& rg : t.rule_step_graphs) {
         validate_msl_static(compile_msl(rg, CodegenOptions{Precision::F32, 0.0}));
         validate_msl_static(compile_msl(rg, CodegenOptions{Precision::DF64, 0.0}));
+        validate_cuda_static(compile_cuda(rg, CodegenOptions{Precision::F64, 0.0}));
+        validate_cuda_static(compile_cuda(rg, CodegenOptions{Precision::F32, 0.0}));
       }
     }
     ++runnable_count;
   }
   if (imported_count > 0) {
+#ifdef __APPLE__
     CHECK(runnable_count == static_cast<int>(5 + imported_count - 1));
+#else
+    CHECK(runnable_count >= 5);
+#endif
     std::cout << "    (verified 5 local + " << imported_count
               << " imported sel .sel files: AST + " << runnable_count
-              << " F32 & DF64 MSL compilations)\n";
+              << " F32/DF64 MSL & F64/F32/DF64 CUDA compilations)\n";
   } else {
     CHECK(runnable_count == 5);
   }
@@ -857,7 +879,7 @@ eq = @[x: [2]] ^[y: [2]] (0.5 * ||x - a||^2 + (x . (M y)) - 0.5 * ||y - b||^2)
 
   // 5. Nested bilevel inner selection + Scan BPTT (imported live from $SEL_REPO/examples/files/bilevel/oscillator.sel)
   std::string sel_repo = discover_sel_repo();
-  if (!sel_repo.empty()) {
+  if (!sel_repo.empty() && fs::exists("build/sel_data/bilevel/data.npz")) {
     fs::path osc_sel = fs::path(sel_repo) / "examples" / "files" / "bilevel" / "oscillator.sel";
     DataMap osc_data = load_data_file("build/sel_data/bilevel/data.npz");
     LowerOptions osc_lopts;
@@ -1993,10 +2015,19 @@ out = T[60]
   // compiling a program leaves nothing behind: the lowering environments used
   // to hold each other alive, about 0.1 MB a compile of this program
   auto footprint = [] {
+#if defined(__APPLE__) && !defined(SEL2METAL_NO_APPLE_FRAMEWORKS)
     task_vm_info_data_t info;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count);
     return static_cast<double>(info.phys_footprint) / 1e6;
+#else
+    std::ifstream ifs("/proc/self/statm");
+    long pages = 0, rss = 0;
+    if (ifs >> pages >> rss) {
+      return static_cast<double>(rss) * static_cast<double>(sysconf(_SC_PAGESIZE)) / 1e6;
+    }
+    return 0.0;
+#endif
   };
   for (int i = 0; i < 3; ++i) (void)compile_sel_source(src, data, lo);   // warm the allocator
   const double before = footprint();
@@ -2499,6 +2530,57 @@ p3[s, c, r] = P3[s, r, c]
   }
 }
 
+void test_cuda_codegen_and_precision_refusal() {
+  // 1. Metal must refuse native F64 by name (Apple GPUs lack fp64 ALUs)
+  auto p_ols = compile_sel_source(read_file_str("examples/ols.sel"));
+  CHECK(!p_ols.targets.empty());
+  const IRGraph& g_ols = p_ols.targets[0].val_grad_graph;
+  CHECK_THROWS(RefuseError, compile_msl(g_ols, CodegenOptions{Precision::F64, 0.0}));
+
+  // 2. CUDA emits and statically validates F64, F32, and DF64 across local targets
+  for (const char* path : {"examples/ols.sel", "examples/attn.sel", "examples/recurrence.sel",
+                           "examples/kmeans.sel", "examples/mlp_xor.sel"}) {
+    LowerOptions lo;
+    lo.base_dir = "examples";
+    lo.fallback_dir = "build/sel_data";
+    DataMap dm;
+    fs::path stem_npz = fs::path("build/sel_data") / (fs::path(path).stem().string() + ".npz");
+    if (fs::exists(stem_npz)) dm = load_data_file(stem_npz.string());
+    CompiledProgram prog = compile_sel_source(read_file_str(path), dm, lo);
+    CHECK(!prog.targets.empty());
+    for (const auto& t : prog.targets) {
+      const IRGraph& g = (t.kind == TaskKind::Evaluate) ? t.forward_graph : t.val_grad_graph;
+      for (Precision prec : {Precision::F64, Precision::F32, Precision::DF64}) {
+        CodegenOptions on{prec, 0.0};
+        on.fuse_elementwise = true;
+        CompiledCUDA cu_fused = compile_cuda(g, on);
+        validate_cuda_static(cu_fused);
+
+        CodegenOptions off = on;
+        off.fuse_elementwise = false;
+        CompiledCUDA cu_plain = compile_cuda(g, off);
+        validate_cuda_static(cu_plain);
+        CHECK(cu_fused.root_plan.steps.size() <= cu_plain.root_plan.steps.size());
+      }
+    }
+  }
+
+  // 3. Planted-bug const bias affects CUDA constant buffers just like MSL
+  auto cu_clean = compile_cuda(g_ols, CodegenOptions{Precision::F64, 0.0});
+  auto cu_bug = compile_cuda(g_ols, CodegenOptions{Precision::F64, 0.25});
+  bool found_diff = false;
+  for (size_t i = 0; i < cu_clean.root_plan.buffers.size(); ++i) {
+    const auto& b0 = cu_clean.root_plan.buffers[i];
+    const auto& b1 = cu_bug.root_plan.buffers[i];
+    if (b0.is_const && !b0.const_values.empty() &&
+        std::abs(b1.const_values[0] - b0.const_values[0] - 0.25) < 1e-12) {
+      found_diff = true;
+      break;
+    }
+  }
+  CHECK(found_diff);
+}
+
 int main() {
 #ifdef FORCE_GPU_COMPUTATION
   // The rest of the suite asks for the CPU reference by name throughout, which
@@ -2539,8 +2621,10 @@ int main() {
              test_frontend_grammar_and_roundtrip);
     run_test("T1: sibling sel corpus (90 .sel files) 100% AST round-trip",
              test_sibling_sel_corpus_90_files);
-    run_test("T1/T3: 5 local + 90 live-imported sel .sel files AST + F32/DF64 MSL compilation",
+    run_test("T1/T3: 5 local + 90 live-imported sel .sel files AST + MSL & CUDA compilation",
              test_local_and_imported_sel_corpus);
+    run_test("T3: CUDA C++ emitter (F64/F32/DF64, fusion, Scan/MatMul) & Metal F64 refusal",
+             test_cuda_codegen_and_precision_refusal);
     run_test("Native .npy / .npz tensor archive round-trip & evaluation",
              test_npz_roundtrip);
     run_test("T2: analytical reverse-mode AD (VJP + ScanBwd BPTT) vs finite differences (<1e-8)",

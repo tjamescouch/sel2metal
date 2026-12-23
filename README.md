@@ -72,12 +72,13 @@ case that starts passing.
 
 ## Build & Verify
 
-Requires macOS on Apple Silicon with Xcode Command Line Tools (`clang++` with
-C++20, `Metal.framework`, `Accelerate.framework`).
+- **macOS (Apple Silicon)**: Xcode Command Line Tools (`clang++` with C++20, `Metal.framework`, `Accelerate.framework`).
+- **Linux (CPU + Metal/CUDA codegen)**: C++20 compiler (`g++` or `clang++`) plus OpenBLAS, LAPACK, and `zlib` (`libopenblas-dev liblapack-dev zlib1g-dev`). Runs all CPU solves, conformance checks, and both Metal (`.metal`) and CUDA (`.cu`) shader emission with no GPU required.
 
 ```sh
 make -j8
-SEL2METAL_REQUIRE_GPU=1 make -j8 test
+SEL2METAL_REQUIRE_GPU=1 make -j8 test   # macOS with Metal GPU
+make -j8 test                           # Linux CPU (or macOS without GPU)
 ```
 
 ### Benchmarking the GPU alone: `FORCE_GPU_COMPUTATION`
@@ -149,9 +150,10 @@ make gallery
 ./build/sel2metal run ../selection-calculus/sel/examples/files/schrodinger/schrodinger.sel
 ./build/sel2metal run examples/attn.sel attn --out build/attn_out.npz
 
-# Emit standalone Metal Shading Language (.metal) compute shaders
-./build/sel2metal emit examples/ols.sel w_ols --precision df64 -o build/ols_df64.metal
-./build/sel2metal emit examples/attn.sel attn --precision f32 -o build/attn_f32.metal
+# Emit standalone Metal (.metal) or CUDA (.cu) compute shaders
+./build/sel2metal emit examples/ols.sel w_ols --target metal --precision df64 -o build/ols_df64.metal
+./build/sel2metal emit examples/ols.sel w_ols --target cuda --precision f64 -o build/ols_f64.cu
+./build/sel2metal emit examples/attn.sel attn --target cuda --precision f32 -o build/attn_f32.cu
 
 # Inspect pruned Ranked Tensor SSA IR (forward + analytical VJP backward graph)
 ./build/sel2metal ir examples/ols.sel w_ols

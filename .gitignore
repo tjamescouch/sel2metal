@@ -8,6 +8,8 @@ out/
 *.air
 *.metallib
 *.metal
+*.cu
+*.ptx
 *.dSYM/
 
 # Cache, editors, and OS metadata
