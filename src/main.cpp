@@ -301,25 +301,17 @@ int main(int argc, char** argv) {
       CodegenOptions cg;
       std::string eff_prec = prec_str.empty() ? (emit_target == "cuda" ? "f64" : "df64") : prec_str;
       cg.precision = parse_precision(eff_prec);
-      std::ostringstream all_src;
-      for (size_t i = 0; i < prog.targets.size(); ++i) {
-        const auto& t = prog.targets[i];
-        const IRGraph& g = (t.kind == TaskKind::Evaluate) ? t.forward_graph : t.val_grad_graph;
-        if (i > 0) all_src << "\n// ==== Target: " << t.name << " ====\n";
-        if (emit_target == "cuda") {
-          CompiledCUDA cu = compile_cuda(g, cg);
-          validate_cuda_static(cu);
-          all_src << cu.cuda_source;
-        } else {
-          CompiledMSL msl = compile_msl(g, cg);
-          validate_msl_static(msl);
-          all_src << msl.msl_source;
-        }
+      std::vector<const IRGraph*> graphs;
+      std::vector<std::string> names;
+      for (const auto& t : prog.targets) {
+        graphs.push_back(t.kind == TaskKind::Evaluate ? &t.forward_graph : &t.val_grad_graph);
+        names.push_back(t.name);
       }
+      const std::string all_src = emit_targets_source(graphs, names, emit_target == "cuda", cg);
       if (!out_path.empty()) {
-        write_text_file(out_path, all_src.str());
+        write_text_file(out_path, all_src);
       } else {
-        std::cout << all_src.str();
+        std::cout << all_src;
       }
       return 0;
     }

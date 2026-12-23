@@ -78,6 +78,10 @@ struct CompiledMSL {
   Precision precision = Precision::F32;
   bool reuse_buffers = true;
   std::string msl_source;
+  // msl_source begins with this many characters that are the same for every
+  // graph at this precision: the header, the scalar helpers and the k_util_*
+  // kernels. A file of several graphs holds them once (emit_targets_source).
+  size_t preamble_size = 0;
   MetalGraphPlan root_plan;
 };
 
@@ -92,6 +96,10 @@ struct CodegenOptions {
   bool reuse_buffers = true;
   // Emit hardware simdgroup_matrix<float, 8, 8> register-tiled GEMM / BatchedMatMul in F32.
   bool use_simdgroup_matmul = true;
+  // Goes in front of every graph prefix in a kernel's name: with "t1" the
+  // kernels are k_t1g0_n7, not k_g0_n7. Empty by default. It keeps the names
+  // of several graphs apart when they share one source file.
+  std::string kernel_scope = "";
 };
 
 CompiledMSL compile_msl(const IRGraph& g, const CodegenOptions& opts = {});

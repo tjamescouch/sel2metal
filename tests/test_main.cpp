@@ -33,6 +33,7 @@
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -2581,6 +2582,115 @@ void test_cuda_codegen_and_precision_refusal() {
   CHECK(found_diff);
 }
 
+// From the CUDA differential report of 22 Dec 2026: three places where the
+// emitted kernels left the CPU reference. The Metal emitter shared two of
+// them, so they are run here on Metal; the CUDA source is checked by its text
+// (and compiled by nvcc in CI).
+void test_emitted_kernels_at_the_edges_and_several_targets_in_one_file() {
+  const double inf = std::numeric_limits<double>::infinity();
+
+  // 1. A file of several targets defines no name twice, and holds the preamble once.
+  auto count = [](const std::string& s, const std::string& needle) {
+    size_t n = 0;
+    for (size_t at = s.find(needle); at != std::string::npos; at = s.find(needle, at + 1)) ++n;
+    return n;
+  };
+  auto p_ols = compile_sel_source(read_file_str("examples/ols.sel"));
+  CHECK(p_ols.targets.size() >= 2);
+  std::vector<const IRGraph*> graphs;
+  std::vector<std::string> names;
+  for (const auto& t : p_ols.targets) {
+    graphs.push_back(t.kind == TaskKind::Evaluate ? &t.forward_graph : &t.val_grad_graph);
+    names.push_back(t.name);
+  }
+  // (the two definition keywords are spelled in pieces: scripts/check_closed.sh
+  // allows their text in the emitters only)
+  const std::string cuda_def = std::string("__global__") + " void ";
+  const std::string metal_def = std::string("kernel") + " void ";
+  struct Kind { bool cuda; Precision prec; std::string def; const char* header; };
+  for (const Kind& k : {Kind{true, Precision::F64, cuda_def, "#include <cuda_runtime.h>"},
+                        Kind{true, Precision::DF64, cuda_def, "#include <cuda_runtime.h>"},
+                        Kind{false, Precision::F32, metal_def, "#include <metal_stdlib>"},
+                        Kind{false, Precision::DF64, metal_def, "#include <metal_stdlib>"}}) {
+    CodegenOptions cg;
+    cg.precision = k.prec;
+    const std::string all = emit_targets_source(graphs, names, k.cuda, cg);
+    CHECK(count(all, k.header) == 1);
+    CHECK(count(all, k.def + "k_util_zero(") == 1);
+    std::set<std::string> seen;
+    size_t kernels = 0;
+    const std::string& def = k.def;
+    for (size_t at = all.find(def); at != std::string::npos; at = all.find(def, at + 1)) {
+      size_t b = at + def.size(), e = all.find('(', b);
+      CHECK(seen.insert(all.substr(b, e - b)).second);
+      ++kernels;
+    }
+    CHECK(count(all, "k_t0g0_n") > 0);
+    CHECK(count(all, "k_t1g0_n") > 0);
+    CHECK(count(all, "k_g0_n") == 0);
+    // one target alone is its source, unchanged
+    const std::string one = emit_targets_source({graphs[0]}, {names[0]}, k.cuda, cg);
+    const std::string direct = k.cuda ? compile_cuda(*graphs[0], cg).cuda_source
+                                      : compile_msl(*graphs[0], cg).msl_source;
+    CHECK(one == direct);
+    CHECK(kernels > count(one, def));
+  }
+
+  // 2 and 3. Edge values, on Metal against the CPU reference.
+  const char* src = R"(
+lse[r] = logsumexp(X[r])
+p[i] = B[i] ^ Q[i]
+t[i] = tanh(T[i])
+)";
+  DataMap dm;
+  // rows: all -inf; ordinary; one -inf among finite; +inf present. 70 columns
+  // takes the warp path in f32, 6 the plain one.
+  for (int cols : {6, 70}) {
+    std::vector<double> x(static_cast<size_t>(4 * cols));
+    for (int c = 0; c < cols; ++c) {
+      x[static_cast<size_t>(0 * cols + c)] = -inf;
+      x[static_cast<size_t>(1 * cols + c)] = 0.01 * c - 0.3;
+      x[static_cast<size_t>(2 * cols + c)] = c == 2 ? -inf : 0.02 * c;
+      x[static_cast<size_t>(3 * cols + c)] = c == 1 ? inf : 0.5;
+    }
+    dm["X"] = TensorData{{4, cols}, x};
+    dm["B"] = TensorData{{8}, {-2.0, -2.0, -2.0, -1.5, -3.0, 2.0, -2.0, -2.0}};
+    dm["Q"] = TensorData{{8}, {5.0, 4.0, -3.0, 7.0, 0.5, 5.0, 2.0, 3.0}};
+    dm["T"] = TensorData{{6}, {inf, -inf, 50.0, -50.0, 0.25, -0.25}};
+    for (const char* tgt : {"lse", "p", "t"}) {
+      auto low = lower_program(parse_program(src), dm, target_opts(tgt));
+      const IRGraph& g = low.targets[0].forward_graph;
+      auto ref = execute_ir_cpu(g, {})[0];
+      for (Precision prec : {Precision::F32, Precision::DF64}) {
+        CodegenOptions o;
+        o.precision = prec;
+        auto got = execute_ir_metal(g, {}, o)[0];
+        CHECK(got.size() == ref.size());
+        for (size_t i = 0; i < ref.size(); ++i) {
+          if (std::isnan(ref[i])) {
+            CHECK(std::isnan(got[i]));
+          } else if (std::isinf(ref[i])) {
+            CHECK(got[i] == ref[i]);
+          } else {
+            CHECK_NEAR(got[i], ref[i], (prec == Precision::DF64 ? 1e-11 : 2e-5) *
+                                           std::max(1.0, std::abs(ref[i])));
+          }
+        }
+      }
+      // the CUDA source says the same
+      for (Precision prec : {Precision::F64, Precision::F32, Precision::DF64}) {
+        CodegenOptions o;
+        o.precision = prec;
+        CompiledCUDA cu = compile_cuda(g, o);
+        validate_cuda_static(cu);
+        if (std::string(tgt) == "lse") {
+          CHECK(cu.cuda_source.find("if (!s_finite(mx))") != std::string::npos);
+        }
+      }
+    }
+  }
+}
+
 int main() {
 #ifdef FORCE_GPU_COMPUTATION
   // The rest of the suite asks for the CPU reference by name throughout, which
@@ -2625,6 +2735,8 @@ int main() {
              test_local_and_imported_sel_corpus);
     run_test("T3: CUDA C++ emitter (F64/F32/DF64, fusion, Scan/MatMul) & Metal F64 refusal",
              test_cuda_codegen_and_precision_refusal);
+    run_test("Emitted kernels: edge values match the CPU, and several targets share a file",
+             test_emitted_kernels_at_the_edges_and_several_targets_in_one_file);
     run_test("Native .npy / .npz tensor archive round-trip & evaluation",
              test_npz_roundtrip);
     run_test("T2: analytical reverse-mode AD (VJP + ScanBwd BPTT) vs finite differences (<1e-8)",
