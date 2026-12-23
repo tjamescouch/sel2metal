@@ -77,13 +77,13 @@ std::string discover_companion_npz(const std::string& sel_file, const std::strin
     return "";
   };
 
+  if (std::string found = try_dir(dir.empty() ? fs::path(".") : dir); !found.empty()) {
+    return found;
+  }
   if (!fallback_dir.empty()) {
     if (std::string found = try_dir(fs::path(fallback_dir)); !found.empty()) {
       return found;
     }
-  }
-  if (std::string found = try_dir(dir.empty() ? fs::path(".") : dir); !found.empty()) {
-    return found;
   }
   return "";
 }
