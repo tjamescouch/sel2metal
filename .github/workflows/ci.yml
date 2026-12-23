@@ -57,3 +57,18 @@ jobs:
         with:
           name: certfuzz-ubuntu
           path: build-portable/certfuzz.jsonl
+
+  # Compile emitted CUDA (.cu) shaders across local + sibling sel programs to
+  # real PTX with NVIDIA's nvcc (runs on CPU-only Ubuntu runner; no GPU needed).
+  cuda-nvcc:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone sel corpus
+        run: git clone --depth 1 https://github.com/tjamescouch/sel ../sel
+      - name: Install OpenBLAS, LAPACK, zlib, and CUDA toolkit (nvcc)
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev liblapack-dev zlib1g-dev nvidia-cuda-toolkit
+      - name: Build portable sel2metal
+        run: make -j4
+      - name: Compile emitted CUDA kernels (f64, f32, df64) to PTX with nvcc
+        run: SEL_REPO="$PWD/../sel" BIN=./build-portable/sel2metal sh scripts/check_cuda_nvcc.sh
