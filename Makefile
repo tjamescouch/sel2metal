@@ -1,21 +1,23 @@
-UNAME_S  := $(shell uname -s)
-
-BUILD    := build
-
-ifeq ($(UNAME_S),Darwin)
 CXX      := clang++
 CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter -DACCELERATE_NEW_LAPACK -Isrc
 OBJCXX   := clang++
 OBJCXXFLAGS := $(CXXFLAGS) -fobjc-arc
-LINK     := $(OBJCXX)
-LINKFLAGS := $(OBJCXXFLAGS)
 LDFLAGS  := -framework Foundation -framework Metal -framework Accelerate -framework ImageIO -framework CoreGraphics -framework CoreText -lz
-else
-CXX      ?= c++
-CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter -Isrc
-LINK     := $(CXX)
-LINKFLAGS := $(CXXFLAGS)
-LDFLAGS  := -lopenblas -llapack -lz -lpthread
+
+BUILD    := build
+
+# make PORTABLE=1 <target>: a build with no Apple framework in it, for a machine
+# that has none (it is the default on Linux). The CPU reference is all there
+# is: Metal is a stub that reports no GPU (src/metal_stub.cpp), Accelerate and
+# dispatch are the stand-ins in portable/, and image files are not decoded.
+# BLAS and LAPACK come from OpenBLAS and LAPACK on Linux (libopenblas-dev,
+# liblapack-dev, zlib1g-dev) and from Accelerate on a Mac, where PORTABLE=1 is
+# only a way to check this build without a Linux machine. Its targets are
+# sel2metal, conformance and fuzz; `make PORTABLE=1 portable-check` runs them.
+# It builds in build-portable/, which `make clean` does not know about.
+UNAME := $(shell uname -s)
+ifneq ($(UNAME),Darwin)
+PORTABLE := 1
 endif
 
 # make FORCE_GPU=1 <target>: a build in which no graph is ever sent to the CPU
@@ -23,10 +25,7 @@ endif
 # and its bench and gallery write to examples-gpu/, not over examples/.
 ifeq ($(FORCE_GPU),1)
 CXXFLAGS    += -DFORCE_GPU_COMPUTATION
-ifeq ($(UNAME_S),Darwin)
 OBJCXXFLAGS += -DFORCE_GPU_COMPUTATION
-LINKFLAGS   += -DFORCE_GPU_COMPUTATION
-endif
 BUILD       := build-gpu
 endif
 
@@ -35,7 +34,6 @@ CORE_CPP := \
 	src/parser.cpp \
 	src/printer.cpp \
 	src/npz.cpp \
-	src/data_loader.cpp \
 	src/lower.cpp \
 	src/autodiff.cpp \
 	src/msl_codegen.cpp \
@@ -43,15 +41,28 @@ CORE_CPP := \
 	src/exec_cpu.cpp \
 	src/solvers.cpp
 
-ifeq ($(UNAME_S),Darwin)
 CORE_MM  := \
-	src/data_loader_images_apple.mm \
+	src/data_loader.mm \
 	src/metal_runtime.mm
+
+ifeq ($(PORTABLE),1)
+BUILD       := build-portable
+CXXFLAGS    := $(filter-out -DACCELERATE_NEW_LAPACK,$(CXXFLAGS)) -DSEL2METAL_PORTABLE -Iportable
+CORE_CPP    += src/metal_stub.cpp
+CORE_MM     := src/data_loader.mm
+ifeq ($(UNAME),Darwin)
+LDFLAGS     := -framework Accelerate -lz
 else
-CORE_CPP += \
-	src/data_loader_images_linux.cpp \
-	src/metal_runtime_stub.cpp
-CORE_MM  :=
+CXX         := c++
+CXXFLAGS    += -DSEL2METAL_CPU_LABEL='"cpu-openblas-f64"'
+LDFLAGS     := -lopenblas -llapack -lz -lpthread
+endif
+# .mm files are plain C++ here
+OBJCXX      := $(CXX)
+OBJCXXFLAGS := $(CXXFLAGS) -x c++
+LINK        := $(CXX) $(CXXFLAGS)
+else
+LINK        := $(OBJCXX) $(OBJCXXFLAGS)
 endif
 
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(CORE_CPP)) \
@@ -61,10 +72,8 @@ BIN         := $(BUILD)/sel2metal
 TEST_BIN    := $(BUILD)/test_sel2metal
 GEN_BIN     := $(BUILD)/gen_example_data
 GALLERY_BIN := $(BUILD)/make_gallery
-FUZZ_BIN    := $(BUILD)/certfuzz
-CONF_BIN    := $(BUILD)/conformance
 
-.PHONY: step all data test gallery bench check-closed clean clean-all fuzz conformance
+.PHONY: step all data test gallery bench check-closed clean clean-all fuzz conformance portable-check
 
 all: $(BIN)
 
@@ -74,19 +83,16 @@ $(BUILD):
 $(BUILD)/%.o: src/%.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-ifeq ($(UNAME_S),Darwin)
 $(BUILD)/%.mm.o: src/%.mm | $(BUILD)
 	$(OBJCXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
-endif
 
 $(BIN): $(CORE_OBJS) $(BUILD)/main.o
-	$(LINK) $(LINKFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $^ $(LDFLAGS) -o $@
 
-ifeq ($(UNAME_S),Darwin)
 $(BUILD)/gen_example_data.mm.o: tools/gen_example_data.mm | $(BUILD)
 	$(OBJCXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
 
-$(GEN_BIN): $(BUILD)/npz.o $(BUILD)/data_loader.o $(BUILD)/data_loader_images_apple.mm.o $(BUILD)/gen_example_data.mm.o
+$(GEN_BIN): $(BUILD)/npz.o $(BUILD)/data_loader.mm.o $(BUILD)/gen_example_data.mm.o
 	$(OBJCXX) $(OBJCXXFLAGS) $^ -framework Foundation -framework ImageIO -framework CoreGraphics -framework CoreText -lz -o $@
 
 $(BUILD)/make_gallery.mm.o: tools/make_gallery.mm | $(BUILD)
@@ -95,28 +101,26 @@ $(BUILD)/make_gallery.mm.o: tools/make_gallery.mm | $(BUILD)
 $(GALLERY_BIN): $(CORE_OBJS) $(BUILD)/make_gallery.mm.o
 	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
 
-data: $(GEN_BIN)
-	./$(GEN_BIN)
-else
-data:
-	@echo "note: synthetic image fixture generator (tools/gen_example_data.mm) requires macOS CoreGraphics/CoreText; skipping on $(UNAME_S)"
-endif
+FUZZ_BIN    := $(BUILD)/certfuzz
 
 $(BUILD)/certfuzz_main.o: tools/certfuzz_main.cpp tools/certfuzz.hpp tools/numpy_pcg64.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(FUZZ_BIN): $(CORE_OBJS) $(BUILD)/certfuzz_main.o
-	$(LINK) $(LINKFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $^ $(LDFLAGS) -o $@
 
 # make fuzz FIRST=1000 N=200: N seeds of every family, one JSON line a case
 fuzz: $(FUZZ_BIN)
 	./$(FUZZ_BIN) $(or $(FIRST),0) $(or $(N),40)
 
+data: $(GEN_BIN)
+	./$(GEN_BIN)
+
 $(BUILD)/test_main.o: tests/test_main.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(TEST_BIN): $(CORE_OBJS) $(BUILD)/test_main.o
-	$(LINK) $(LINKFLAGS) $^ $(LDFLAGS) -o $@
+	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
 
 check-closed:
 	sh scripts/check_closed.sh
@@ -124,11 +128,13 @@ check-closed:
 # make conformance: sel's conformance suite ($$SEL_REPO/conformance/suite.json),
 # every case on the CPU reference. tests/conformance_gaps.txt lists what
 # sel2metal does not do. make conformance ONLY=root/ runs the cases that match.
+CONF_BIN := $(BUILD)/conformance
+
 $(BUILD)/conformance.o: tests/conformance.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(CONF_BIN): $(CORE_OBJS) $(BUILD)/conformance.o
-	$(LINK) $(LINKFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $^ $(LDFLAGS) -o $@
 
 conformance: $(CONF_BIN)
 	./$(CONF_BIN) $(ONLY)
@@ -143,6 +149,14 @@ test: $(BIN) $(TEST_BIN) $(CONF_BIN) data check-closed
 	./$(TEST_BIN)
 	./$(CONF_BIN)
 endif
+
+# make PORTABLE=1 portable-check: what a portable build can be held to. The
+# closed-language check, sel's conformance suite on the CPU reference
+# (SEL_REPO), and the witness fuzzer's first 40 seeds of every family.
+portable-check: $(BIN) $(CONF_BIN) $(FUZZ_BIN) check-closed
+	./$(CONF_BIN)
+	./$(FUZZ_BIN) 0 40 > $(BUILD)/certfuzz.jsonl
+	@echo "certfuzz: $$(wc -l < $(BUILD)/certfuzz.jsonl) lines written to $(BUILD)/certfuzz.jsonl"
 
 gallery: $(GALLERY_BIN) data check-closed
 	BUILD=$(BUILD) FORCE_GPU=$(FORCE_GPU) sh scripts/make_gallery.sh
@@ -161,10 +175,7 @@ clean:
 clean-all: clean
 	rm -rf examples/files examples/manifest.json examples/benchmark.json
 
--include $(CORE_OBJS:.o=.d) $(BUILD)/main.d $(BUILD)/test_main.d $(BUILD)/conformance.d $(BUILD)/certfuzz_main.d
-ifeq ($(UNAME_S),Darwin)
--include $(BUILD)/gen_example_data.mm.d $(BUILD)/make_gallery.mm.d
-endif
+-include $(CORE_OBJS:.o=.d) $(BUILD)/main.d $(BUILD)/test_main.d $(BUILD)/gen_example_data.mm.d $(BUILD)/make_gallery.mm.d
 
 # The compiler writes each object's header dependencies beside it (-MMD). Read
 # them, so a changed header rebuilds what includes it.

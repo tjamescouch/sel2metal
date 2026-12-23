@@ -1,6 +1,6 @@
 #include "solvers.hpp"
 #include "ast.hpp"
-#include "blas_lapack.hpp"
+#include <Accelerate/Accelerate.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -15,12 +15,18 @@
 
 namespace sel2metal {
 
+// The CPU reference, named for the BLAS it is linked with: Accelerate on a
+// Mac, and whatever a portable build was given (the Makefile says which).
+#ifndef SEL2METAL_CPU_LABEL
+#define SEL2METAL_CPU_LABEL "cpu-accelerate-f64"
+#endif
+
 std::string backend_name(EvalBackend b) {
   switch (b) {
     case EvalBackend::Auto: return "auto";
     case EvalBackend::MetalDF64: return "metal-df64";
     case EvalBackend::MetalF32: return "metal-f32";
-    case EvalBackend::CpuRef: return "cpu-accelerate-f64";
+    case EvalBackend::CpuRef: return SEL2METAL_CPU_LABEL;
   }
   return "unknown";
 }
@@ -166,7 +172,7 @@ class GraphRunner {
     if (resolved == EvalBackend::MetalF32) {
       return "metal-f32 (" + metal_device_name() + ")";
     }
-    return "cpu-accelerate-f64";
+    return SEL2METAL_CPU_LABEL;
   }
 
   double fd_step_for_hessian() const {

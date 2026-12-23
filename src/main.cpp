@@ -134,10 +134,10 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (cmd == "info" || cmd == "--version" || cmd == "version") {
-#ifdef __APPLE__
-    std::cout << "sel2metal 0.2.0 (C++20 / Objective-C++ / Metal.framework + Accelerate.framework)\n";
+#ifdef SEL2METAL_PORTABLE
+    std::cout << "sel2metal 0.2.0 (C++20, portable build: CPU reference only, no Metal)\n";
 #else
-    std::cout << "sel2metal 0.2.0 (C++20 / Linux CPU BLAS+LAPACK / Metal + CUDA codegen)\n";
+    std::cout << "sel2metal 0.2.0 (C++20 / Objective-C++ / Metal.framework + Accelerate.framework)\n";
 #endif
     std::cout << "Codegen targets: metal (df64, f32), cuda (f64, f32, df64)\n";
     std::cout << "Metal GPU available: " << (metal_gpu_available() ? "yes" : "no") << " ("

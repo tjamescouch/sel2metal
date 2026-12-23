@@ -1,6 +1,5 @@
 #include "ast.hpp"
 #include "autodiff.hpp"
-#include "blas_lapack.hpp"
 #include "cuda_codegen.hpp"
 #include "data_loader.hpp"
 #include "exec_cpu.hpp"
@@ -16,13 +15,14 @@
 #include "printer.hpp"
 #include "solvers.hpp"
 
+#include <Accelerate/Accelerate.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#if defined(__APPLE__) && !defined(SEL2METAL_NO_APPLE_FRAMEWORKS)
+#if defined(__APPLE__) && !defined(SEL2METAL_PORTABLE)
 #include <mach/mach.h>
 #else
 #include <unistd.h>
@@ -2015,7 +2015,7 @@ out = T[60]
   // compiling a program leaves nothing behind: the lowering environments used
   // to hold each other alive, about 0.1 MB a compile of this program
   auto footprint = [] {
-#if defined(__APPLE__) && !defined(SEL2METAL_NO_APPLE_FRAMEWORKS)
+#if defined(__APPLE__) && !defined(SEL2METAL_PORTABLE)
     task_vm_info_data_t info;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count);

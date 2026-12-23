@@ -1,11 +1,6 @@
 #include "exec_cpu.hpp"
-#include "blas_lapack.hpp"
-#if defined(__APPLE__) && !defined(SEL2METAL_NO_APPLE_FRAMEWORKS)
+#include <Accelerate/Accelerate.h>
 #include <dispatch/dispatch.h>
-#else
-#include <thread>
-#include <vector>
-#endif
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -41,7 +36,6 @@ void for_chunks(size_t n, size_t work, F&& f) {
     f(size_t{0}, n);
     return;
   }
-#if defined(__APPLE__) && !defined(SEL2METAL_NO_APPLE_FRAMEWORKS)
   struct Ctx {
     std::remove_reference_t<F>* f;
     size_t n;
@@ -51,17 +45,6 @@ void for_chunks(size_t n, size_t work, F&& f) {
                      auto* x = static_cast<Ctx*>(p);
                      (*x->f)(x->n * c / kParallelChunks, x->n * (c + 1) / kParallelChunks);
                    });
-#else
-  std::vector<std::thread> workers;
-  workers.reserve(kParallelChunks - 1);
-  for (size_t c = 1; c < kParallelChunks; ++c) {
-    workers.emplace_back([&f, n, c]() {
-      f(n * c / kParallelChunks, n * (c + 1) / kParallelChunks);
-    });
-  }
-  f(size_t{0}, n / kParallelChunks);
-  for (auto& w : workers) w.join();
-#endif
 }
 
 std::vector<int64_t> compute_strides(const Shape& s) {

@@ -72,13 +72,11 @@ case that starts passing.
 
 ## Build & Verify
 
-- **macOS (Apple Silicon)**: Xcode Command Line Tools (`clang++` with C++20, `Metal.framework`, `Accelerate.framework`).
-- **Linux (CPU + Metal/CUDA codegen)**: C++20 compiler (`g++` or `clang++`) plus OpenBLAS, LAPACK, and `zlib` (`libopenblas-dev liblapack-dev zlib1g-dev`). Runs all CPU solves, conformance checks, and both Metal (`.metal`) and CUDA (`.cu`) shader emission with no GPU required.
+Requires macOS with Xcode Command Line Tools (`clang++` with C++20, `Metal.framework`, `Accelerate.framework`) for Metal execution; see [Without a Mac](#without-a-mac-the-cpu-reference-on-linux) below for Linux CPU builds.
 
 ```sh
 make -j8
-SEL2METAL_REQUIRE_GPU=1 make -j8 test   # macOS with Metal GPU
-make -j8 test                           # Linux CPU (or macOS without GPU)
+SEL2METAL_REQUIRE_GPU=1 make -j8 test   # runs check-closed + 37 test suites + conformance
 ```
 
 ### Benchmarking the GPU alone: `FORCE_GPU_COMPUTATION`
@@ -110,6 +108,37 @@ make FORCE_GPU=1 gallery
 `make gallery`) builds and runs `tools/gen_example_data.mm` to deterministically
 synthesize all gitignored `.npz`, text, and PNG example fixtures into
 `build/sel_data/` using `CoreGraphics` + `ImageIO` + `libz` with zero Python.
+
+### Without a Mac: the CPU reference on Linux
+
+`make PORTABLE=1` builds the same sources with no Apple framework in them, and
+it is the default on Linux. What you get is the CPU reference backend: the
+whole language, every solver and the witness, in float64, with no GPU.
+
+```sh
+sudo apt-get install -y libopenblas-dev liblapack-dev zlib1g-dev
+SEL_REPO=/path/to/sel make -j4 portable-check   # build, conformance suite, witness fuzzer
+./build-portable/sel2metal run program.sel
+```
+
+- Metal is a stub that reports no GPU (`src/metal_stub.cpp`); asking for
+  `--backend metal-f32` or `metal-df64` is refused. `emit` still writes the
+  shaders.
+- `Accelerate` and `dispatch` are the stand-ins in `portable/`: BLAS and
+  LAPACK come from OpenBLAS, and the elementwise loops the Mac build splits
+  across cores run on one thread, so it is slower than the Mac's CPU
+  reference.
+- The witness names the BLAS: `backend: "cpu-openblas-f64"`.
+- `images(...)` is refused: image files are decoded by Apple's ImageIO.
+- Answers are not bit-for-bit a Mac's: the compiler, the maths library and
+  the BLAS differ. Over the fuzzer's 200 programs the objectives agree to
+  1.5e-9; where a problem has a flat set of minima (the bilinear families),
+  the two builds can stop at different points of it.
+- `make test`, the gallery and the benchmark need Metal and are Mac only.
+
+CI builds this on Ubuntu and runs sel's conformance suite and the witness
+fuzzer on it. On a Mac, `make PORTABLE=1 portable-check` checks the same
+sources against Accelerate.
 
 ## [`examples/`](examples/README.md): Side-by-Side Visual & Performance Comparison vs `sel`
 
@@ -171,6 +200,7 @@ make gallery
 | **Tensor SSA & Lowering** | `src/ir.hpp`, `src/ir_ops.hpp`, `src/lower.*` | Multi-pass `?param` shape discovery, Chebyshev `disc` bases (1D/2D/3D + exact spectral derivatives), `vmap` batch-axis lifting, multi-axis `MatMul`/`BatchedMatMul` contraction fusion, Gauss-Legendre quadrature, transitive outer-thunk capture across `Scan` recurrences, and unrolled inner bilevel solves. |
 | **Analytical AD (VJP + JVP)** | `src/autodiff.*` | Tensor-level reverse-mode VJP across all 51 IR ops, 1D-separability-preserving forward-mode `build_jvp` for scalar derivatives, `ScanBwd` BPTT across arbitrary lag $K$, unified Augmented-Lagrangian & equality-Jacobian VJP graphs, dead-node pruning, and alias-safe constant folding. |
 | **MSL Codegen** | `src/msl_codegen.*` | Sole closed `.metal` emitter (`f32` and `df64`), 16x16 shared-memory tiled GEMM & Batched GEMM, 256-thread parallel reductions, race-free `ScatterAdd`, and on-GPU `Scan`/`ScanBwd` utility kernels. |
+| **CUDA Codegen** | `src/cuda_codegen.*` | Sole closed `.cu` emitter (`f64`, `f32`, and `df64`), covering all 51 IR ops, elementwise fusion, tiled GEMM & Batched GEMM, warp-compacted `ScatterAdd`, warp-shuffled `Softmax`/reductions, and `Scan`/`ScanBwd` utility kernels. |
 | **Runtimes, Solvers & Examples** | `src/metal_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, `Accelerate` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, `adam`/`sgd`, custom `via rule(step)`, native 70-figure `:dark` comparison generator, and 29-case benchmark runner. |
 
 See [`THESIS.md`](THESIS.md) for the verification criteria, planted-bug
