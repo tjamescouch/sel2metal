@@ -21,13 +21,16 @@ compile_one() {
   label="$1"
   file="$2"
   target="$3"
+  extra_args="${4:-}"
   for prec in f64 f32 df64; do
     cu="$TMPDIR_CU/${label}_${prec}.cu"
     ptx="$TMPDIR_CU/${label}_${prec}.ptx"
     if [ -n "$target" ]; then
-      "$BIN" emit "$file" "$target" --target cuda --precision "$prec" -o "$cu"
+      # shellcheck disable=SC2086
+      "$BIN" emit "$file" "$target" --target cuda --precision "$prec" $extra_args -o "$cu"
     else
-      "$BIN" emit "$file" --target cuda --precision "$prec" -o "$cu"
+      # shellcheck disable=SC2086
+      "$BIN" emit "$file" --target cuda --precision "$prec" $extra_args -o "$cu"
     fi
     "$NVCC" --ptx -arch="$CUDA_ARCH" -std=c++17 -allow-unsupported-compiler -o "$ptx" "$cu"
     if ! grep -q '\.visible \.entry ' "$ptx"; then
@@ -47,8 +50,9 @@ compile_one kmeans      examples/kmeans.sel     centers
 compile_one mlp_xor     examples/mlp_xor.sel    fit
 
 if [ -n "${SEL_REPO:-}" ] && [ -d "$SEL_REPO/examples/files" ]; then
+  printf '%s' 'abacabadabacabaeabacabadabacabafabacabadabacabaeabacabadabacabagabacabadabacabaeabacabadabacabah' > "$TMPDIR_CU/markov2.txt"
   compile_one sel_catenary    "$SEL_REPO/examples/files/curves/catenary.sel"         ""
-  compile_one sel_transformer "$SEL_REPO/examples/files/transformer/transformer.sel" ""
+  compile_one sel_transformer "$SEL_REPO/examples/files/transformer/transformer.sel" "" "--data-dir $TMPDIR_CU"
   compile_one sel_pendulum    "$SEL_REPO/examples/files/pendulum/pendulum.sel"       ""
   compile_one sel_rolls       "$SEL_REPO/examples/files/convection/rolls.sel"        ""
   compile_one sel_transport   "$SEL_REPO/examples/files/transport/transport.sel"     ""
