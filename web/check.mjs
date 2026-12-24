@@ -213,7 +213,8 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
   ].join("\n");
   check("the unknowns and the where-helpers of each selection are found",
         JSON.stringify([...unknownsOf(program)]) === '[["a",["u"]],["b",["u"]],["g",["v"]]]' &&
-        JSON.stringify(helpersOf(program).get("g").names) === '["r"]');
+        JSON.stringify(helpersOf(program).get("g").names) === '["r"]' &&
+        JSON.stringify(helpersOf("s = @[v: R -> R] int[t: 0..1] p(t)^2\n  st q(0) = 0\n  where\n    p(t) = v(t) - t\n    q(t) = 2 p(t)\ns via newton").get("s").names) === '["p","q"]');
   const draw = async (script) => {
     const session = new Session();
     session.addProgram(program);
