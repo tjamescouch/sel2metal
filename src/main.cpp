@@ -1,5 +1,6 @@
 #include "ast.hpp"
 #include "cuda_codegen.hpp"
+#include "cuda_runtime.hpp"
 #include "data_loader.hpp"
 #include "ir.hpp"
 #include "lower.hpp"
@@ -95,7 +96,7 @@ void print_usage(std::ostream& os) {
      << (sel2metal::built_to_force_gpu()
              ? "  (built with FORCE_GPU_COMPUTATION: every graph runs on Metal; --backend cpu is an error)\n"
              : "")
-     << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cpu] [--out out.npz]\n"
+     << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cuda-f64|cuda-df64|cuda-f32|cpu] [--out out.npz]\n"
      << "  sel2metal emit  <file.sel> [target] [-o out.metal|out.cu] [--target metal|cuda] [--precision df64|f64|f32] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal ir    <file.sel> [target] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal parse <file.sel> [--unicode]\n"
@@ -106,9 +107,12 @@ sel2metal::EvalBackend parse_backend(const std::string& s) {
   if (s == "auto") return sel2metal::EvalBackend::Auto;
   if (s == "metal-df64" || s == "df64" || s == "metal") return sel2metal::EvalBackend::MetalDF64;
   if (s == "metal-f32" || s == "f32") return sel2metal::EvalBackend::MetalF32;
+  if (s == "cuda-f64" || s == "cuda") return sel2metal::EvalBackend::CudaF64;
+  if (s == "cuda-df64") return sel2metal::EvalBackend::CudaDF64;
+  if (s == "cuda-f32") return sel2metal::EvalBackend::CudaF32;
   if (s == "cpu" || s == "accelerate") return sel2metal::EvalBackend::CpuRef;
   throw std::runtime_error("unknown --backend '" + s +
-                           "' (expected auto, metal-df64, metal-f32, or cpu)");
+                           "' (expected auto, metal-df64, metal-f32, cuda-f64, cuda-df64, cuda-f32, or cpu)");
 }
 
 sel2metal::Precision parse_precision(const std::string& s) {
@@ -135,13 +139,19 @@ int main(int argc, char** argv) {
   }
   if (cmd == "info" || cmd == "--version" || cmd == "version") {
 #ifdef SEL2METAL_PORTABLE
-    std::cout << "sel2metal 0.2.0 (C++20, portable build: CPU reference only, no Metal)\n";
+    if (cuda_device_name().rfind("none:", 0) == 0) {
+      std::cout << "sel2metal 0.2.0 (C++20, portable build: CPU reference only, no Metal/CUDA)\n";
+    } else {
+      std::cout << "sel2metal 0.2.0 (C++20, portable CUDA Driver/NVRTC + OpenBLAS build)\n";
+    }
 #else
     std::cout << "sel2metal 0.2.0 (C++20 / Objective-C++ / Metal.framework + Accelerate.framework)\n";
 #endif
     std::cout << "Codegen targets: metal (df64, f32), cuda (f64, f32, df64)\n";
     std::cout << "Metal GPU available: " << (metal_gpu_available() ? "yes" : "no") << " ("
               << metal_device_name() << ")\n";
+    std::cout << "CUDA GPU available:  " << (cuda_gpu_available() ? "yes" : "no") << " ("
+              << cuda_device_name() << ")\n";
     std::string sel_repo = discover_sel_repo();
     std::cout << "Discovered sel repo: " << (sel_repo.empty() ? "(not found)" : sel_repo) << "\n";
     return 0;

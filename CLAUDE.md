@@ -7,9 +7,10 @@
    (`Foundation`, `Metal`, `Accelerate`, `ImageIO`, `CoreGraphics`) and `libz`.
    No `.py` scripts, no Python subprocesses, no XLA, no `MPSGraph` black-box
    autodiff.
-2. **One closed Metal emitter (`THESIS.md` T3).** Only `src/msl_codegen.cpp`
-   emits Metal Shading Language (`kernel void `) source. Enforced on every build
-   by `scripts/check_closed.sh`.
+2. **One closed Metal emitter and one closed CUDA emitter (`THESIS.md` T3).**
+   Only `src/msl_codegen.cpp` emits Metal Shading Language (`kernel` definitions)
+   and only `src/cuda_codegen.cpp` emits CUDA C++ (`__global__` definitions).
+   Enforced on every build by `scripts/check_closed.sh`.
 3. **Refuse unsupported constructs by name.** Never drop constraints, options,
    or unhandled AST nodes silently; throw `RefuseError` naming the construct.
 4. **Git hygiene.** Generated binaries (`build/`, `out/`), emitted shaders

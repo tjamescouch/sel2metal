@@ -66,9 +66,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Clone sel corpus
         run: git clone --depth 1 https://github.com/tjamescouch/sel ../sel
-      - name: Install OpenBLAS, LAPACK, zlib, and CUDA toolkit (nvcc)
+      - name: Install OpenBLAS, LAPACK, zlib, and CUDA toolkit (nvcc + NVRTC + Driver stub)
         run: sudo apt-get update && sudo apt-get install -y libopenblas-dev liblapack-dev zlib1g-dev nvidia-cuda-toolkit
-      - name: Build portable sel2metal
-        run: make -j4
+      - name: Build portable & CUDA=1 sel2metal targets (Driver API + NVRTC compile/link check)
+        run: |
+          make -j4
+          make CUDA=1 -j4 build-cuda/sel2metal build-cuda/test_sel2metal build-cuda/conformance build-cuda/certfuzz
+          make CUDA=1 FORCE_GPU=1 -j4 build-cuda-gpu/sel2metal build-cuda-gpu/test_sel2metal
       - name: Compile emitted CUDA kernels (f64, f32, df64) to PTX with nvcc
         run: SEL_REPO="$PWD/../sel" BIN=./build-portable/sel2metal sh scripts/check_cuda_nvcc.sh

@@ -114,16 +114,30 @@ make FORCE_GPU=1 gallery
 synthesize all gitignored `.npz`, text, and PNG example fixtures into
 `build/sel_data/` using `CoreGraphics` + `ImageIO` + `libz` with zero Python.
 
-### Without a Mac: the CPU reference on Linux
+### Without a Mac: Linux CPU reference (`PORTABLE=1`) and NVIDIA CUDA (`CUDA=1`)
 
 `make PORTABLE=1` builds the same sources with no Apple framework in them, and
-it is the default on Linux. What you get is the CPU reference backend: the
-whole language, every solver and the witness, in float64, with no GPU.
+it is the default on Linux. Without `CUDA=1`, what you get is the CPU reference
+backend: the whole language, every solver and the witness, in float64.
+
+With an NVIDIA GPU and the CUDA toolkit (`libcuda` + `libnvrtc`), `make CUDA=1`
+compiles and links the closed C++20 NVRTC + CUDA Driver API runtime
+(`src/cuda_runtime.cpp`), enabling live GPU execution across `--backend cuda-f64`
+(native IEEE-754 `double`), `--backend cuda-df64` (hardware-FMA double-float),
+and `--backend cuda-f32` (native `float`), including live-range buffer arena
+reuse and device-resident `adam`/`sgd` updates:
 
 ```sh
 sudo apt-get install -y libopenblas-dev liblapack-dev zlib1g-dev
-SEL_REPO=/path/to/sel make -j4 portable-check   # build, conformance suite, witness fuzzer
+
+# CPU-only portable build & verification
+SEL_REPO=/path/to/sel make -j4 portable-check
 ./build-portable/sel2metal run program.sel
+
+# NVIDIA CUDA GPU build & live hardware verification (f64 + df64 + f32)
+SEL_REPO=/path/to/sel SEL2METAL_REQUIRE_GPU=1 make CUDA=1 -j4 cuda-test
+./build-cuda/sel2metal run program.sel --backend cuda-f64
+./build-cuda/sel2metal run program.sel --backend cuda-f32
 ```
 
 - Metal is a stub that reports no GPU (`src/metal_stub.cpp`); asking for
@@ -206,7 +220,7 @@ make gallery
 | **Analytical AD (VJP + JVP)** | `src/autodiff.*` | Tensor-level reverse-mode VJP across all 51 IR ops, 1D-separability-preserving forward-mode `build_jvp` for scalar derivatives, `ScanBwd` BPTT across arbitrary lag $K$, unified Augmented-Lagrangian & equality-Jacobian VJP graphs, dead-node pruning, and alias-safe constant folding. |
 | **MSL Codegen** | `src/msl_codegen.*` | Sole closed `.metal` emitter (`f32` and `df64`), 16x16 shared-memory tiled GEMM & Batched GEMM, 256-thread parallel reductions, race-free `ScatterAdd`, and on-GPU `Scan`/`ScanBwd` utility kernels. |
 | **CUDA Codegen** | `src/cuda_codegen.*` | Sole closed `.cu` emitter (`f64`, `f32`, and `df64`), covering all 51 IR ops, elementwise fusion, tiled GEMM & Batched GEMM, warp-compacted `ScatterAdd`, warp-shuffled `Softmax`/reductions, and `Scan`/`ScanBwd` utility kernels. |
-| **Runtimes, Solvers & Examples** | `src/metal_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, `Accelerate` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, `adam`/`sgd`, custom `via rule(step)`, native 73-figure `:dark` comparison generator, and 33-case benchmark runner. |
+| **Runtimes, Solvers & Examples** | `src/metal_runtime.*`, `src/cuda_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, closed NVRTC + CUDA Driver API (`libcuda` + `libnvrtc`) GPU executor (`cuda-f64`, `cuda-df64`, `cuda-f32`), `Accelerate` / `OpenBLAS` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, device-resident `adam`/`sgd` (`wd` + `clip`), custom `via rule(step)`, native 73-figure `:dark` comparison generator, and 33-case benchmark runner. |
 
 See [`THESIS.md`](THESIS.md) for the verification criteria, planted-bug
 falsifiability checks, and design invariants.
