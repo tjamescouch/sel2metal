@@ -25,30 +25,29 @@
 | what the solver said | `stationary`, max gradient 2.2e-14 |
 | time | 0.30 s to solve and draw |
 
-<details><summary>Against sel, case <code>video</code>: sel's time over sel2metal's is 0.1x cold and 0.1x warm; the answers agree; own inputs, not sel's</summary>
+<details><summary>Against sel, case <code>video</code>: sel's time over sel2metal's is 3.3x cold and 2.8x warm; the answers agree; own inputs, not sel's</summary>
 
 **Against sel: `video`** (Horn-Schunck optical flow, one frame pair (73,728 unknowns))
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **30.4 s** | 3.98 s | 0.49 s |
-| warm | **29.9 s** (one repetition) | 3.23 s | 0.23 s |
-| sel's time over sel2metal's | cold 0.1x, warm 0.1x | | |
+| cold | **1.19 s** | 3.98 s | 0.49 s |
+| warm | **1.14 s** (best of 3) | 3.23 s | 0.23 s |
+| sel's time over sel2metal's | cold 3.3x, warm 2.8x | | |
 
-- **Agreement:** `PASS: largest difference 1.1e-04, tolerance 1e-03`, against a C++ reference in `tools/make_gallery.mm`, on sel2metal's own inputs.
-- **What the solver said:** flow: converged, 2500 iterations, max gradient 1.6e-10.
+- **Agreement:** `PASS: largest difference 1.4e-08, tolerance 1e-03`, against a C++ reference in `tools/make_gallery.mm`, on sel2metal's own inputs.
+- **What the solver said:** flow: stationary, 494 iterations, max gradient 2.1e-14.
 - **sel on its own row** (like for like): the same quadratic; scipy conjugate gradients (rtol 1e-9).
 - **Caveats:**
   - The two cold times do not start at the same place. sel's starts at its process's first import, so it includes loading Python and JAX and compiling with XLA. sel2metal's starts at the first solve in a fresh process: reading the `.sel` file, parsing, lowering, differentiating, compiling Metal pipelines where it uses them, and solving. It leaves out starting the process and loading the input data.
   - sel's numbers were not measured in this run. They are the ones sel publishes, read from its `results.json`.
   - **This case does not run sel's inputs.** sel2metal makes its own data of the same size, so the times compare the same problem on different numbers, and the agreement above is with sel2metal's own reference, not with sel.
-  - sel2metal's warm time is a single repetition, because its cold run took over 4 s.
   - No part of this solve ran on the GPU: the backend was `cpu-accelerate-f64`. sel ran on the CPU too.
 
 </details>
 
-*sel2metal `a4070e7`, sel `0a55d38`, benchmark run 2026-12-21T21:22Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `ffc0d6a`, sel `38c6fe4`, benchmark run 2026-12-24T04:11Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

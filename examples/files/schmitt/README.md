@@ -27,19 +27,19 @@
 | what the solver said | `stationary`, max gradient 1.1e-15 |
 | time | 0.53 s to solve and draw |
 
-<details><summary>Against sel, case <code>schmitt</code>: sel's time over sel2metal's is 4.4x cold and 12.7x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>schmitt</code>: sel's time over sel2metal's is 9.5x cold and 15.4x warm; the answers agree</summary>
 
 **Against sel: `schmitt`** (switching waveform of a comparator and a Schmitt trigger)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **2.83 s** | 12.4 s | 0.31 s |
-| warm | **0.84 s** (best of 3) | 10.6 s | 81.7 ms |
-| sel's time over sel2metal's | cold 4.4x, warm 12.7x | | |
+| cold | **1.32 s** | 12.4 s | 0.31 s |
+| warm | **0.69 s** (best of 3) | 10.6 s | 81.7 ms |
+| sel's time over sel2metal's | cold 9.5x, warm 15.4x | | |
 
-- **Agreement:** `PASS: largest difference 4.7e-13, tolerance 5e-02`, against sel's published answer for the same inputs.
-- **What the solver said:** plain: stationary, 1502 iterations, max gradient 1.0e-15; schmitt: stationary, 1503 iterations, max gradient 8.8e-16.
+- **Agreement:** `PASS: largest difference 4.6e-13, tolerance 5e-02`, against sel's published answer for the same inputs.
+- **What the solver said:** plain: stationary, 256 iterations, max gradient 6.3e-15; schmitt: stationary, 1503 iterations, max gradient 1.1e-15.
 - **sel on its own row** (different methods): SEL fits each waveform as a whole function (the trigger staged from the plain one); the reference integrates both with RK45 (rtol 1e-10). Agreement is 0.05 V.
 - **Caveats:**
   - The two cold times do not start at the same place. sel's starts at its process's first import, so it includes loading Python and JAX and compiling with XLA. sel2metal's starts at the first solve in a fresh process: reading the `.sel` file, parsing, lowering, differentiating, compiling Metal pipelines where it uses them, and solving. It leaves out starting the process and loading the input data.
@@ -49,7 +49,7 @@
 
 </details>
 
-*sel2metal `a4070e7`, sel `0a55d38`, benchmark run 2026-12-21T21:22Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `ffc0d6a`, sel `38c6fe4`, benchmark run 2026-12-24T04:11Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

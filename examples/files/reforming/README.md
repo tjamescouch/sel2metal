@@ -25,16 +25,16 @@
 | what the solver said | `stationary`, max gradient 2.6e-09, constraint violation 8.3e-10 |
 | time | 4.0 ms to solve and draw |
 
-<details><summary>Against sel, case <code>reforming</code>: sel's time over sel2metal's is 150.5x cold and 172.4x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>reforming</code>: sel's time over sel2metal's is 111.2x cold and 141.2x warm; the answers agree</summary>
 
 **Against sel: `reforming`** (steam-reforming equilibrium, 13 temperatures x 2 pressures)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **86.7 ms** | 13.0 s | 0.23 s |
-| warm | **66.3 ms** (best of 3) | 11.4 s | 6.8 ms |
-| sel's time over sel2metal's | cold 150.5x, warm 172.4x | | |
+| cold | **0.12 s** | 13.0 s | 0.23 s |
+| warm | **81.0 ms** (best of 3) | 11.4 s | 6.8 ms |
+| sel's time over sel2metal's | cold 111.2x, warm 141.2x | | |
 
 - **Agreement:** `PASS: largest difference 1.1e-05, tolerance 5e-05`, against sel's published answer for the same inputs.
 - **What the solver said:** eq: stationary, 246 iterations, max gradient 1.5e-13, constraint violation 3.2e-10.
@@ -46,7 +46,7 @@
 
 </details>
 
-*sel2metal `a4070e7`, sel `0a55d38`, benchmark run 2026-12-21T21:22Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `ffc0d6a`, sel `38c6fe4`, benchmark run 2026-12-24T04:11Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

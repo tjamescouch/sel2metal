@@ -1108,7 +1108,7 @@ void test_published_pages_say_how_they_ran() {
     CHECK(ok);
     CHECK(index.find("| [" + nm + "](files/" + nm + "/README.md) | ") != std::string::npos);
   }
-  CHECK(pages == 70);
+  CHECK(pages == 73);
 
   // each page prints the program that ran, and says where it is not sel's
   const std::string manifest = read_file_str("examples/manifest.json");
@@ -1138,11 +1138,11 @@ void test_published_pages_say_how_they_ran() {
   }
   CHECK(changed_pages + extended_pages == count(manifest, "\"program_changed\": true"));
   std::cout << "    programs: " << changed_pages << " changed from sel's, " << extended_pages
-            << " with lines added, " << 70 - changed_pages - extended_pages << " as sel ships them\n";
+            << " with lines added, " << 73 - changed_pages - extended_pages << " as sel ships them\n";
   // the cuts made for build speed are gone: what is still changed is listed in
   // tools/make_gallery.mm with the reason, and the list may only shrink
   CHECK(changed_pages <= 8);
-  CHECK(changed_pages + extended_pages + count(manifest, "\"program_changed\": false") == 70);
+  CHECK(changed_pages + extended_pages + count(manifest, "\"program_changed\": false") == 73);
   CHECK(index.find("Check: ") == std::string::npos);
   CHECK(index.find("live-imported program") == std::string::npos);
   // one known change, so a diff that goes quiet is noticed
@@ -2685,8 +2685,9 @@ t[i] = tanh(T[i])
       x[static_cast<size_t>(3 * cols + c)] = c == 1 ? inf : 0.5;
     }
     dm["X"] = TensorData{{4, cols}, x};
-    dm["B"] = TensorData{{8}, {-2.0, -2.0, -2.0, -1.5, -3.0, 2.0, -2.0, -2.0}};
-    dm["Q"] = TensorData{{8}, {5.0, 4.0, -3.0, 7.0, 0.5, 5.0, 2.0, 3.0}};
+    // the last three: a zero base, to a positive, a small and a negative power
+    dm["B"] = TensorData{{11}, {-2.0, -2.0, -2.0, -1.5, -3.0, 2.0, -2.0, -2.0, 0.0, 0.0, 0.0}};
+    dm["Q"] = TensorData{{11}, {5.0, 4.0, -3.0, 7.0, 0.5, 5.0, 2.0, 3.0, 1.25, 0.4, -1.5}};
     dm["T"] = TensorData{{6}, {inf, -inf, 50.0, -50.0, 0.25, -0.25}};
     for (const char* tgt : {"lse", "p", "t"}) {
       auto low = lower_program(parse_program(src), dm, target_opts(tgt));
