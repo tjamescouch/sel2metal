@@ -857,7 +857,9 @@ void test_local_and_imported_sel_corpus() {
       validate_cuda_static(compile_cuda(g, CodegenOptions{Precision::F64, 0.0}));
       validate_cuda_static(compile_cuda(g, CodegenOptions{Precision::F32, 0.0}));
       validate_cuda_static(compile_cuda(g, CodegenOptions{Precision::DF64, 0.0}));
+      validate_wgsl_static(compile_wgsl(g, CodegenOptions{Precision::F32, 0.0}));
       for (const auto& rg : t.rule_step_graphs) {
+        validate_wgsl_static(compile_wgsl(rg, CodegenOptions{Precision::F32, 0.0}));
         validate_msl_static(compile_msl(rg, CodegenOptions{Precision::F32, 0.0}));
         validate_msl_static(compile_msl(rg, CodegenOptions{Precision::DF64, 0.0}));
         validate_cuda_static(compile_cuda(rg, CodegenOptions{Precision::F64, 0.0}));
@@ -1682,7 +1684,7 @@ void test_certification_fuzz() {
 // faster on the GPU, flow carries 29,241 and is 2.2x slower there, and video's
 // 36,864-value arrays are 2x slower there.
 // WGSL for WebGPU, emit only: what is emitted is well formed and within
-// WebGPU's default limits, and what is not emitted yet is refused by name.
+// WebGPU's default limits.
 void test_wgsl_emission_stays_within_webgpu_limits() {
   auto max_bindings = [](const CompiledWGSL& w) {
     size_t most = 0;
@@ -1690,9 +1692,9 @@ void test_wgsl_emission_stays_within_webgpu_limits() {
     return most;
   };
 
-  // the programs in examples/: each target is emitted and passes the static
-  // check, or is refused for an operation named in the message
-  int emitted = 0, refused = 0;
+  // the programs in examples/: every target is emitted and passes the static
+  // check, recurrences and their step plans included
+  int emitted = 0, recurrences = 0;
   for (const char* name : {"ols", "attn", "mlp_xor", "kmeans", "recurrence"}) {
     const std::string file = std::string("examples/") + name + ".sel";
     std::ifstream in(file);
@@ -1704,22 +1706,38 @@ void test_wgsl_emission_stays_within_webgpu_limits() {
     CHECK(!prog.targets.empty());
     for (const auto& t : prog.targets) {
       const IRGraph& g = (t.kind == TaskKind::Evaluate) ? t.forward_graph : t.val_grad_graph;
-      try {
-        CompiledWGSL w = compile_wgsl(g, CodegenOptions{Precision::F32, 0.0});
-        validate_wgsl_static(w);
-        CHECK(max_bindings(w) <= static_cast<size_t>(kWgslMaxBindings));
-        CHECK(w.wgsl_source.find("inf") == std::string::npos);
-        ++emitted;
-      } catch (const RefuseError& e) {
-        CHECK(std::string(e.what()).rfind("webgpu-f32 does not emit ", 0) == 0);
-        ++refused;
+      CompiledWGSL w = compile_wgsl(g, CodegenOptions{Precision::F32, 0.0});
+      validate_wgsl_static(w);
+      CHECK(max_bindings(w) <= static_cast<size_t>(kWgslMaxBindings));
+      CHECK(w.wgsl_source.find("inf") == std::string::npos);
+      for (const auto& st : w.root_plan.steps) {
+        if (st.kind != MetalStep::Kind::Kernel) {
+          ++recurrences;
+          CHECK(st.sub_plan && !st.sub_plan->steps.empty());
+        }
       }
+      ++emitted;
     }
   }
-  // ten targets: kmeans needs BatchedMatMul and recurrence needs Scan, which
-  // are not emitted yet
-  CHECK(emitted == 8);
-  CHECK(refused == 2);
+  CHECK(emitted == 10);
+  CHECK(recurrences >= 1);
+
+  // A kernel's values are numbered. The 32nd index of a kernel was once
+  // named i32, which is a type: naga refused sel's thin-film program for it.
+  {
+    std::string src = "x = [1.0, 2.0, 3.0]\ny[i: 0..2, j: 0..2] = x[i]";
+    for (int k = 0; k < 20; ++k) src += " + sin(x[j] + " + std::to_string(k) + ".5)";
+    src += "\n";
+    LowerOptions lo;
+    lo.target_name = "y";
+    CompiledProgram p = compile_sel_source(src, {}, lo);
+    CodegenOptions no_fold{Precision::F32, 0.0};
+    CompiledWGSL w = compile_wgsl(p.targets[0].forward_graph, no_fold);
+    validate_wgsl_static(w);
+    CompiledWGSL bad = w;
+    bad.wgsl_source += "fn f() { var i32 : u32 = 0u; }\n";
+    CHECK_THROWS(std::runtime_error, validate_wgsl_static(bad));
+  }
 
   // An expression over ten tensors and the unknown. CUDA computes it in one
   // kernel that reads more buffers than a WebGPU shader may bind; the WGSL
@@ -3513,7 +3531,7 @@ int main() {
     run_test("Ordinary build: small graphs go to the CPU (FORCE_GPU_COMPUTATION off)",
              test_force_gpu_build_has_no_route_to_the_cpu);
     run_test("auto routes a recurrence by the size of one step", test_auto_routes_a_recurrence_by_the_size_of_one_step);
-    run_test("WGSL emission stays within WebGPU's limits and refuses the rest by name",
+    run_test("WGSL emission: every operation, within WebGPU's limits",
              test_wgsl_emission_stays_within_webgpu_limits);
     run_test("A weight applied across a batch is one product, not a copy per position",
              test_weight_applied_across_a_batch_is_not_copied);
