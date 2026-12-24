@@ -1980,7 +1980,7 @@ void bind_params_to_datamap(DataMap& dm, const TargetResult& r,
 }
 
 // ============================================================================
-// Section 2: All 70 Live Gallery Examples (Imported Read-Only from $SEL_REPO)
+// Section 2: The Live Gallery Examples (Imported Read-Only from $SEL_REPO)
 // ============================================================================
 
 struct GallerySpec {
@@ -2033,7 +2033,7 @@ struct GalleryOutcome {
 
 const std::vector<GallerySpec>& all_gallery_specs() {
   static const std::vector<GallerySpec> specs = {
-      // 1. Physics and PDEs (22)
+      // 1. Physics and PDEs (23)
       {"orbitals", "Physics and PDEs", "orbitals/orbitals.sel", "d3", "",
        "3D quantum harmonic oscillator 1s, 2p, 3d orbitals via spectral Chebyshev deflation"},
       {"vortex", "Physics and PDEs", "vortex/vortex.sel", "stretched", "",
@@ -2079,7 +2079,10 @@ const std::vector<GallerySpec>& all_gallery_specs() {
       {"pendulum", "Physics and PDEs", "pendulum/pendulum.sel", "swing", "",
        "Large-amplitude damped nonlinear pendulum trajectory and phase portrait as a trajectory argmin"},
 
-      // 2. Imaging (6)
+      {"magnet", "Physics and PDEs", "magnet/magnet.sel", "sx", "",
+       "A damped pendulum over three magnets: which magnet each starting point ends over"},
+
+      // 2. Imaging (7)
       {"raytrace", "Imaging", "raytrace/raytrace.sel", "fit", "raytrace/raytrace.npz",
        "Inverse differentiable ray tracing: target render vs start vs recovered 3D sphere & albedo"},
       {"ct", "Imaging", "ct/ct.sel", "tvct", "ct/ct.npz",
@@ -2090,10 +2093,12 @@ const std::vector<GallerySpec>& all_gallery_specs() {
        "120 kVp tungsten X-ray tube spectrum recovered from Al/Cu attenuation measurements"},
       {"denoise", "Imaging", "denoise/denoise.sel", "l1_tv", "",
        "Variational image denoising under impulse corruption: Tikhonov, Laplacian, TV, and L1-TV"},
+      {"thinfilm", "Imaging", "thinfilm/thinfilm.sel", "red", "",
+       "The colour of a soap film in white light, from its reflectance at 36 wavelengths"},
       {"color", "Imaging", "color/upsample.sel", "upsample", "",
        "CIE tristimulus spectral upsampling: smoothest bounded reflectance [0, 1] matching XYZ"},
 
-      // 3. Geometry and motion (16)
+      // 3. Geometry and motion (17)
       {"teapot", "Geometry and motion", "teapot/teapot.sel", "picture", "teapot/teapot.npz",
        "Constructive solid geometry Utah teapot sphere-traced & shaded purely in SEL"},
       {"schwarz", "Geometry and motion", "schwarz/schwarz.sel", "schwarz", "",
@@ -2126,6 +2131,9 @@ const std::vector<GallerySpec>& all_gallery_specs() {
        "Newton's 1685 minimal-resistance supersonic nose cone with free flat-tip radius r0"},
       {"swarm", "Geometry and motion", "swarm/swarm.sel", "traj", "swarm/swarm.npz",
        "8-agent antipodal ring crossing with pairwise collision-avoidance vortex trajectories"},
+
+      {"nurbs", "Geometry and motion", "nurbs/nurbs.sel", "nurbs", "",
+       "A rational NURBS surface fitted to a calla lily: 126 control coordinates and 42 weights"},
 
       // 4. Finance and stochastics (3)
       {"merton", "Finance and stochastics", "merton/hjb.sel", "hjb", "",
@@ -2447,6 +2455,18 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     lopts.target_name.clear();
     lopts.target_names = {"tikhonov", "laplacian", "tv", "l1_tv"};
     lopts.extra_eval_targets = {"clean", "y"};
+  } else if (nm == "thinfilm") {
+    lopts.target_name.clear();
+    lopts.target_names = {"red", "green", "blue"};
+  } else if (nm == "magnet") {
+    lopts.target_name.clear();
+    lopts.target_names = {"sx", "sy"};
+  } else if (nm == "nurbs") {
+    // the file's picture is the surface's height; its other two coordinates
+    lopts.post_solve_sel =
+        "pic_x[a: 0..G-1, b: 0..G-1] = sx(gs[a], gs[b])\n"
+        "pic_y[a: 0..G-1, b: 0..G-1] = sy(gs[a], gs[b])\n";
+    lopts.extra_eval_targets = {"picture", "pic_x", "pic_y"};
   } else if (nm == "orbitals") {
     lopts.target_name.clear();
     lopts.target_names = {"s1", "p2", "d3"};
@@ -2810,7 +2830,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         nm == "blowup" || nm == "pendulum" || nm == "color" || nm == "raytrace" ||
         nm == "elastica" || nm == "merton"))) {
     // Keep small 1D spectral, 7-param raytrace & 200-step SDF kernels on Accelerate float64 so
-    // Metal's per-process AGX variant cache stays well under footprint limits across 70 examples.
+    // Metal's per-process AGX variant cache stays well under footprint limits across the examples.
     eff_ropts.backend = EvalBackend::CpuRef;
     eff_ropts.require_gpu = false;
   }
@@ -2911,6 +2931,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     fig_w = 1320; fig_h = 500;
   } else if (nm == "raytrace") {
     fig_w = 1180; fig_h = 460;
+  } else if (nm == "thinfilm" || nm == "magnet") {
+    fig_w = 780; fig_h = 840;
   } else if (nm == "soapfilm" || nm == "trefoil" || nm == "stokes" || nm == "wells" || nm == "optimizers") {
     fig_w = 920; fig_h = 680;
   }
@@ -3084,6 +3106,118 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     fig.draw_rgb_panel(panels[2], by_name.at("fit_r")->value, by_name.at("fit_g")->value,
                        by_name.at("fit_b")->value, 32, 32, "The fit: all seven numbers", false,
                        true);
+  } else if (nm == "thinfilm") {
+    const auto* r = by_name.at("red");
+    int n = static_cast<int>(r->value_shape[0]);
+    fig.draw_rgb_panel(body, r->value, by_name.at("green")->value, by_name.at("blue")->value, n, n,
+                       "A soap film in white light: thinnest at the top");
+  } else if (nm == "magnet") {
+    // the last frame kept: each pendulum takes the colour of the magnet it
+    // is nearest, darker the further from it it still is
+    // the file is one band of 40 rows; sel's run.py solves it sixteen times
+    // with i0 moved down the picture, and so does this
+    const auto* sx0 = by_name.at("sx");
+    const int band = static_cast<int>(sx0->value_shape[1]);
+    const int cols = static_cast<int>(sx0->value_shape[2]);
+    const int rows = cols;
+    const size_t N = static_cast<size_t>(rows) * static_cast<size_t>(cols);
+    const size_t BN = static_cast<size_t>(band) * static_cast<size_t>(cols);
+    std::vector<double> fx(N), fy(N);
+    for (int i0 = 0; i0 < rows; i0 += band) {
+      std::vector<TargetResult> owned;
+      const TargetResult* bx = sx0;
+      const TargetResult* by = by_name.at("sy");
+      if (i0 > 0) {
+        std::string band_src = src;
+        const std::string was = "i0 = 0\n";
+        const size_t at = band_src.find(was);
+        if (at == std::string::npos) throw std::runtime_error("magnet: no 'i0 = 0' line to move");
+        band_src.replace(at, was.size(), "i0 = " + std::to_string(i0) + "\n");
+        owned = sel2metal::execute_sel_program(band_src, dm, lopts, eff_ropts);
+        for (const auto& tr : owned) {
+          if (tr.name == "sx") bx = &tr;
+          if (tr.name == "sy") by = &tr;
+        }
+      }
+      const size_t last = bx->value.size() - BN;
+      std::copy_n(bx->value.begin() + static_cast<long>(last), BN,
+                  fx.begin() + static_cast<long>(static_cast<size_t>(i0) * cols));
+      std::copy_n(by->value.begin() + static_cast<long>(last), BN,
+                  fy.begin() + static_cast<long>(static_cast<size_t>(i0) * cols));
+    }
+    const double mx[3] = {1.0, -0.5, -0.5}, my[3] = {0.0, 0.8660254, -0.8660254};
+    const double tint[3][3] = {{0.96, 0.62, 0.18}, {0.20, 0.74, 0.86}, {0.80, 0.30, 0.62}};
+    std::vector<double> cr(N), cg(N), cb(N);
+    for (size_t i = 0; i < N; ++i) {
+      const double x = fx[i], y = fy[i];
+      int best = 0;
+      double bd = 1e300;
+      for (int m = 0; m < 3; ++m) {
+        const double d = std::hypot(x - mx[m], y - my[m]);
+        if (d < bd) { bd = d; best = m; }
+      }
+      const double lit = 1.0 / (1.0 + 2.5 * bd);
+      cr[i] = tint[best][0] * lit;
+      cg[i] = tint[best][1] * lit;
+      cb[i] = tint[best][2] * lit;
+    }
+    fig.draw_rgb_panel(body, cr, cg, cb, rows, cols,
+                       "Which magnet each starting point ends over (the program, 16 times: i0 = 0, 40, ... 600)");
+  } else if (nm == "nurbs") {
+    // the fitted surface, and beside it the control net that makes it
+    auto panels = split_cols(body, 2, 20.0);
+    const auto& gx = by_name.at("pic_x")->value;
+    const auto& gy = by_name.at("pic_y")->value;
+    const auto& gz = by_name.at("picture")->value;
+    const int G = static_cast<int>(by_name.at("picture")->value_shape[0]);
+    double zlo = 1e300, zhi = -1e300;
+    for (double z : gz) { zlo = std::min(zlo, z); zhi = std::max(zhi, z); }
+    auto pt = [&](int a, int b) {
+      const size_t k = static_cast<size_t>(a * G + b);
+      return Vec3{gx[k], gy[k], gz[k]};
+    };
+    auto surface = [&](Colormap cm, double alpha) {
+      std::vector<Tri3D> tris;
+      for (int a = 0; a + 1 < G; ++a) {
+        for (int b = 0; b + 1 < G; ++b) {
+          const double zm = 0.25 * (pt(a, b).z + pt(a + 1, b).z + pt(a, b + 1).z + pt(a + 1, b + 1).z);
+          RGBA c = sample_cmap(cm, (zm - zlo) / std::max(1e-12, zhi - zlo));
+          c.a = alpha;
+          tris.push_back(Tri3D{pt(a, b), pt(a + 1, b), pt(a + 1, b + 1), c, true, false, 0.0});
+          tris.push_back(Tri3D{pt(a, b), pt(a + 1, b + 1), pt(a, b + 1), c, true, false, 0.0});
+        }
+      }
+      return tris;
+    };
+    fig.draw_3d_panel(panels[0], surface(Colormap::Magma, 1.0), {}, {}, 22.0, -58.0,
+                      "bicubic rational NURBS fit", true);
+    std::vector<double> P;
+    for (const auto& p : primary.params) {
+      if (p.name == "P") P = p.values;
+    }
+    std::vector<Poly3D> net;
+    if (P.size() == 7 * 6 * 3) {
+      auto at = [&](int i, int j) {
+        const size_t k = static_cast<size_t>((i * 6 + j) * 3);
+        return Vec3{P[k], P[k + 1], P[k + 2]};
+      };
+      for (int i = 0; i < 7; ++i) {
+        Poly3D l;
+        l.color = {0.66, 0.85, 0.86, 0.95};
+        l.width = 1.3;
+        for (int j = 0; j < 6; ++j) l.pts.push_back(at(i, j));
+        net.push_back(l);
+      }
+      for (int j = 0; j < 6; ++j) {
+        Poly3D l;
+        l.color = {0.66, 0.85, 0.86, 0.95};
+        l.width = 1.3;
+        for (int i = 0; i < 7; ++i) l.pts.push_back(at(i, j));
+        net.push_back(l);
+      }
+    }
+    fig.draw_3d_panel(panels[1], surface(Colormap::Inferno, 0.55), net, {}, 22.0, -58.0,
+                      "the solved control net", true);
   } else if (nm == "ct" || nm == "dicom") {
     auto cells = split_grid(body, 2, 2, 18.0, 18.0);
     const auto* r_blur = by_name.at("blur");

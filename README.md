@@ -148,7 +148,7 @@ sources against Accelerate.
 ## [`examples/`](examples/README.md): Side-by-Side Visual & Performance Comparison vs `sel`
 
 Modeled after `sellab/examples`, [`examples/README.md`](examples/README.md)
-imports all **70 gallery examples** and **33 benchmark cases** live and
+imports all **73 gallery examples** and **33 benchmark cases** live and
 read-only from `$SEL_REPO` (auto-discovered from `SEL_REPO` or sibling
 `../selection-calculus/sel` / `../sel`) so no copied `.sel` files ever drift
 stale:
@@ -158,13 +158,13 @@ stale:
 #    timings ($SEL_REPO/examples/files/benchmark/results.json) without invoking Python sel
 make bench
 
-# 2. Solve and render all 70 :dark comparison figures + examples/README.md
+# 2. Solve and render all 73 :dark comparison figures + examples/README.md
 make gallery
 ```
 
 - [`examples/README.md`](examples/README.md): embeds the 33-case performance
   comparison against `sel`, the alphabetical 6-column thumbnail grid, and all
-  70 side-by-side `| sel, by hand | sel2metal |` visual comparisons with math,
+  73 side-by-side `| sel, by hand | sel2metal |` visual comparisons with math,
   certified witnesses, and collapsible live-imported `.sel` programs.
 - [`examples/files/benchmark/README.md`](examples/files/benchmark/README.md) &
   [`examples/benchmark.json`](examples/benchmark.json): full cold/warm timing
@@ -206,7 +206,7 @@ make gallery
 | **Analytical AD (VJP + JVP)** | `src/autodiff.*` | Tensor-level reverse-mode VJP across all 51 IR ops, 1D-separability-preserving forward-mode `build_jvp` for scalar derivatives, `ScanBwd` BPTT across arbitrary lag $K$, unified Augmented-Lagrangian & equality-Jacobian VJP graphs, dead-node pruning, and alias-safe constant folding. |
 | **MSL Codegen** | `src/msl_codegen.*` | Sole closed `.metal` emitter (`f32` and `df64`), 16x16 shared-memory tiled GEMM & Batched GEMM, 256-thread parallel reductions, race-free `ScatterAdd`, and on-GPU `Scan`/`ScanBwd` utility kernels. |
 | **CUDA Codegen** | `src/cuda_codegen.*` | Sole closed `.cu` emitter (`f64`, `f32`, and `df64`), covering all 51 IR ops, elementwise fusion, tiled GEMM & Batched GEMM, warp-compacted `ScatterAdd`, warp-shuffled `Softmax`/reductions, and `Scan`/`ScanBwd` utility kernels. |
-| **Runtimes, Solvers & Examples** | `src/metal_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, `Accelerate` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, `adam`/`sgd`, custom `via rule(step)`, native 70-figure `:dark` comparison generator, and 33-case benchmark runner. |
+| **Runtimes, Solvers & Examples** | `src/metal_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, `Accelerate` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, `adam`/`sgd`, custom `via rule(step)`, native 73-figure `:dark` comparison generator, and 33-case benchmark runner. |
 
 See [`THESIS.md`](THESIS.md) for the verification criteria, planted-bug
 falsifiability checks, and design invariants.

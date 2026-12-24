@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and runs the native sel2metal gallery generator over all 70 sel gallery examples,
+# Builds and runs the native sel2metal gallery generator over all 73 sel gallery examples,
 # importing .sel sources live from $SEL_REPO without copying or running Python.
 set -eu
 

@@ -1094,7 +1094,7 @@ void test_published_pages_say_how_they_ran() {
     CHECK(ok);
     CHECK(index.find("| [" + nm + "](files/" + nm + "/README.md) | ") != std::string::npos);
   }
-  CHECK(pages == 70);
+  CHECK(pages == 73);
 
   // each page prints the program that ran, and says where it is not sel's
   const std::string manifest = read_file_str("examples/manifest.json");
@@ -1124,11 +1124,11 @@ void test_published_pages_say_how_they_ran() {
   }
   CHECK(changed_pages + extended_pages == count(manifest, "\"program_changed\": true"));
   std::cout << "    programs: " << changed_pages << " changed from sel's, " << extended_pages
-            << " with lines added, " << 70 - changed_pages - extended_pages << " as sel ships them\n";
+            << " with lines added, " << 73 - changed_pages - extended_pages << " as sel ships them\n";
   // the cuts made for build speed are gone: what is still changed is listed in
   // tools/make_gallery.mm with the reason, and the list may only shrink
   CHECK(changed_pages <= 8);
-  CHECK(changed_pages + extended_pages + count(manifest, "\"program_changed\": false") == 70);
+  CHECK(changed_pages + extended_pages + count(manifest, "\"program_changed\": false") == 73);
   CHECK(index.find("Check: ") == std::string::npos);
   CHECK(index.find("live-imported program") == std::string::npos);
   // one known change, so a diff that goes quiet is noticed
