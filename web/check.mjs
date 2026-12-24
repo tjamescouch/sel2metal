@@ -196,6 +196,90 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
   check("the quick examples give the same answers written in symbols", tried >= 10 && ranSame === tried, `${ranSame} of ${tried};${bad}`);
 }
 
+// sellab's figure language (web/figure-script.mjs): layers become sel to
+// sample, and the numbers come back as panels.
+{
+  const { Session } = await import("./session.mjs");
+  const { play, unknownsOf, helpersOf } = await import("./figure-script.mjs");
+  const program = [
+    "c = 2.0",
+    "a = @[u: [3]] ||u - [1.0, 2.0, 3.0]||^2",
+    "b = @[u: [3]] ||u - [4.0, 5.0, 6.0]||^2",
+    "g = @[v: R -> R] int[t: 0..1] (r(t) - t^2)^2",
+    "  where r(t) = c v(t)",
+    "g via newton disc v: cheb(6)",
+    "x[0] = 1.0",
+    "x[n: 0..4] = x[n - 1] / 2",
+  ].join("\n");
+  check("the unknowns and the where-helpers of each selection are found",
+        JSON.stringify([...unknownsOf(program)]) === '[["a",["u"]],["b",["u"]],["g",["v"]]]' &&
+        JSON.stringify(helpersOf(program).get("g").names) === '["r"]');
+  const draw = async (script) => {
+    const session = new Session();
+    session.addProgram(program);
+    const figs = [], notes = [];
+    let runs = 0;
+    await play(session, script, {
+      exec: async (source, targets) => {
+        runs += 1;
+        const got = JSON.parse(await run(source, targets.join(", ")));
+        if (!got.ok) return { ok: false, message: got.message };
+        const m = new Map();
+        for (let i = 0; i < got.results.length; i += 1) m.set(got.results[i].name, { data: await values(i), shape: got.results[i].shape });
+        return { ok: true, get: (n) => m.get(n) };
+      },
+      figure: (f) => figs.push(f),
+      note: (t) => notes.push(t),
+    });
+    return { figs, notes, runs };
+  };
+  let d = await draw([
+    ":panel one ; t ; r ; ylim=0..1",
+    ":add curve sin(pi t) ; t=0..1, n=11 ; dashed, as a sine",
+    ":add curve r(t) ; t=0..1, n=11 ; as the helper",
+    ":add path [cos(s), sin(s)] ; s=0..pi, n=5",
+    ":add points [[0.5, 0.25]] ; size=40",
+    ":panel two",
+    ":add image t + 10 y ; t=0..1, y=0..2, n=3 ; cmap=magma, bar",
+    ":add lines t + 10 y ; t=0..1, y=0..2, n=3",
+    ":add curve x",
+    ":add surface t y ; t=0..1, y=0..1",
+    ":figure",
+  ].join("\n"));
+  const f = d.figs[0], p1 = f && f.panels[0], p2 = f && f.panels[1];
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  check("a figure's layers are sampled in one run of the solver", d.runs === 1 && d.figs.length === 1 && d.notes.length === 0,
+        `${d.runs} runs; ${d.notes.join(" | ")}`);
+  check("a curve is sampled along its range, with its label and its options",
+        p1 && p1.layers[0].kind === "curve" && p1.layers[0].y.length === 11 && near(p1.layers[0].y[5], 1) &&
+        near(p1.layers[0].x[10], 1) && p1.layers[0].label === "a sine" && p1.layers[0].opts.dashed === true &&
+        JSON.stringify(p1.opts.ylim) === "[0,1]");
+  check("a name from a selection's where is read from that selection, solved", p1 && near(p1.layers[1].y[5], 0.25) &&
+        Math.abs(p1.layers[1].y[10] - 1) < 1e-6, p1 && String(Array.from(p1.layers[1].y)));
+  check("a path is pairs, points are a matrix of them",
+        p1 && p1.layers[2].kind === "path" && p1.layers[2].x.length === 5 && near(p1.layers[2].x[4], -1) &&
+        near(p1.layers[2].y[2], 1) && p1.layers[3].kind === "points" && near(p1.layers[3].y[0], 0.25));
+  check("an image is a field over its two ranges, its first row at the least y, and a recurrence is a curve",
+        p2 && p2.layers[0].kind === "image" && p2.layers[0].w === 3 && near(p2.layers[0].z[0], 0) && near(p2.layers[0].z[8], 21) &&
+        JSON.stringify(p2.layers[0].extent) === "[0,1,0,2]" && p2.layers[1].kind === "lines" &&
+        p2.layers[2] && p2.layers[2].kind === "curve" && near(p2.layers[2].y[4], 1 / 16));
+  check("a layer the page cannot draw yet is named, not dropped in silence", f && f.skipped.join() === "surface");
+  // sampled from the answer as it stands: the selection named last, and a constant as it is then
+  d = await draw([
+    "a", ":add curve u", "b", ":add curve u",
+    "c = 4.0", ":add curve r(t) ; t=0..1, n=3", ":figure",
+  ].join("\n"));
+  const L = d.figs[0] && d.figs[0].panels[0].layers;
+  check("an unknown shared by two selections is read from the one named last",
+        L && near(L[0].y[0], 1) && near(L[1].y[0], 4), L && `${L[0].y[0]}, ${L[1].y[0]}`);
+  check("layers added before a constant is rebound keep the answer they were added under",
+        d.runs === 2 && L && Math.abs(L[2].y[2] - 1) < 1e-6, `${d.runs} runs`);
+  d = await draw([":add curve nosuch(t) ; t=0..1, n=3", ":add curve t ; t=0..1, n=3", ":follow a c = 1..2", ":figure"].join("\n"));
+  check("one layer that fails leaves the others drawn, and says why",
+        d.figs[0] && d.figs[0].panels[0].layers.length === 1 && d.figs[0].missing.length === 1 &&
+        d.notes.some((n) => n.includes("nosuch")) && d.notes.some((n) => n.includes(":follow")), d.notes.join(" | "));
+}
+
 // The REPL's examples: each is sel's own program, each has a time beside
 // it, and the quick ones run here.
 {

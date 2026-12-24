@@ -3,6 +3,8 @@
 // thread, plots.mjs draws.
 import { Session, HELP, functionUnknowns } from "./session.mjs";
 import { pretty, ascii, afterInsert } from "./pretty.mjs";
+import { play, sections } from "./figure-script.mjs";
+import { drawFigure } from "./figure.mjs";
 import { drawView, viewsFor, lineChart, heatmap, histogram, scatter, rgbImage, fmt } from "./plots.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -23,6 +25,10 @@ let worker = null;
 let running = null;             // the run in flight: {id, cell, ...}
 let nextRun = 1;
 let selected = "";
+// in the box, the line between an example's program and the script that draws it
+const MARK = "-- the picture, in sellab's figure language (:panel, :add, :figure)";
+const figureFiles = new Map();  // url -> {name: script}
+const figLines = [];            // :panel and :add lines typed since the last :figure
 let preset = null;              // the example whose program is in the box, not yet run
 
 function el(tag, cls, text) {
@@ -224,7 +230,12 @@ function onMessage(e) {
 }
 
 // One finished target: a card for each of its tensors, kept for the viewer.
+const SAMPLED = /^fig\d+_\d+$/;      // a figure layer's numbers: not a result to show
 function showResult(r, result, value, params) {
+  if (r.got) {
+    r.got.set(result.name, { data: value, shape: result.shape });
+    if (SAMPLED.test(result.name)) return;
+  }
   const wanted = r.action.targets.length === 0 || r.action.targets.includes(result.name);
   const made = [];
   if (result.kind === "selection" && result.params.length > 0) {
@@ -270,6 +281,18 @@ function finish(r, w, arrays, ms) {
   running = null;
   setBusy(false);
   r.trace.replaceChildren();
+  if (r.resolve) {
+    // one run of a figure script: hand the numbers back to it
+    if (!w.ok) {
+      r.resolve({ ok: false, message: `${w.refused ? "Refused" : "Error"}: ${w.message}` });
+      return;
+    }
+    w.results.forEach((res, i) => {
+      if (!r.got.has(res.name)) showResult(r, res, arrays[i], res.params.map(() => new Float64Array(0)));
+    });
+    r.resolve({ ok: true, get: (n) => r.got.get(n) });
+    return;
+  }
   if (!w.ok) {
     r.status.replaceChildren();
     r.cell.append(el("div", "message", `${w.refused ? "Refused" : "Error"}: ${w.message}`));
@@ -383,6 +406,14 @@ async function load(name) {
       return;
     }
   }
+  if (text && ex.script) {
+    if (!figureFiles.has(ex.script)) {
+      const f = await fetch(ex.script).catch(() => null);
+      figureFiles.set(ex.script, f && f.ok ? sections(await f.text()) : {});
+    }
+    const script = figureFiles.get(ex.script)[name];
+    if (script) text = `${text}\n\n${MARK}\n${script}`;
+  }
   preset = { ex, text };
   prompt.value = show(text) || `${name}`;
   grow();
@@ -399,6 +430,7 @@ async function load(name) {
     ex.seconds === undefined ? `${name}. ${ex.warn || "It has no measured time here."} Press Run (or Ctrl+Enter) to try it; ${ends}`
     : ex.seconds >= 5 ? `${name} takes ${estimate(ex.seconds)} on an M3 Ultra as it stands. Press Run (or Ctrl+Enter); ${ends}`
     : `${name}: ${ex.about} Edit it if you like, then press Run (or Ctrl+Enter): ${estimate(ex.seconds)} as it stands.`));
+  if (text.includes(MARK)) hint.append(document.createTextNode(" The lines after the program draw its picture."));
 }
 
 // Run the example in the box as a whole program, in a session of its own,
@@ -414,10 +446,65 @@ function runPreset(text) {
   viewing.textContent = "Viewer";
   viewer.replaceChildren(el("div", "none", "Pick a tensor above."));
   const changed = text.trim() !== ascii(original).trim();
+  const time0 = ex.seconds === undefined ? "no measured time" : estimate(ex.seconds) + (changed ? " before your changes" : "");
+  const cut = text.indexOf(MARK);
+  if (cut >= 0) {
+    // a program and the script that draws its picture
+    const program = text.slice(0, cut).trimEnd(), script = text.slice(cut + MARK.length);
+    session.addProgram(program);
+    playScript(`${ex.name}${changed ? ", as you changed it" : ""}: ${time0}; click to read the program and its figure script`,
+               `${program}\n\n${script.trim()}`, script, ex);
+    return;
+  }
   const action = session.add(text, definitionsOf(text), [], null);
   const time = ex.seconds === undefined ? "no measured time" : estimate(ex.seconds) + (changed ? " before your changes" : "");
   run(action, { title: `${ex.name}${changed ? ", as you changed it" : ""}: ${time}; click to read the program`,
                 seconds: ex.seconds, ex });
+}
+
+// Play a figure script against the session: the layers are sampled by the
+// solver, a few runs for a whole figure, and the panels are drawn below.
+async function playScript(title, shown, script, ex) {
+  const cell = el("div", "cell");
+  const d = el("details", "src");
+  d.append(el("summary", "", title), el("pre", "mono", show(shown)));
+  // the picture first; what was solved for it is folded away beneath
+  const status = el("div", "running"), trace = el("div"), figs = el("div"), results = el("div", "results");
+  const solved = el("details", "solved");
+  solved.append(el("summary", "", "What was solved for it"), results);
+  solved.hidden = true;
+  new MutationObserver(() => { solved.hidden = results.childElementCount === 0; }).observe(results, { childList: true });
+  cell.append(d, status, trace, figs, solved);
+  log.append(cell);
+  const t0 = performance.now();
+  let stopped = false, runs = 0, drew = 0;
+  await play(session, script, {
+    exec: (source, targets) => new Promise((resolve) => {
+      running = { id: nextRun++, action: { id: 0, source, targets, view: null, replaced: [], text: "" },
+                  cell, status, trace, results, shown: new Set(), t0: runs === 0 ? t0 : performance.now(),
+                  expect: runs === 0 && ex ? ex.seconds : undefined, ex: runs === 0 ? ex : null,
+                  points: [], target: "", evals: 0, objective: null, lastTrace: 0,
+                  got: new Map(), resolve, onStop: () => { stopped = true; } };
+      runs += 1;
+      running.timer = setInterval(() => tick(running), 200);
+      tick(running);
+      setBusy(true);
+      worker.postMessage({ id: running.id, source, target: targets.join(", "), backend: backend.value });
+    }),
+    figure: (f) => {
+      const holder = el("div", "figures");
+      drawFigure(holder, f);
+      figs.append(holder);
+      drew += f.panels.length;
+      scrollDown();
+    },
+    note: (text) => { figs.append(el("div", "note", text)); },
+    stopped: () => stopped,
+  });
+  if (stopped) return;
+  status.textContent = `Done in ${seconds(performance.now() - t0)}${drew ? "" : ": the script drew nothing"}.`;
+  scrollDown();
+  prompt.focus();
 }
 
 // An example that did not finish here: the tensors a run elsewhere exported,
@@ -489,6 +576,18 @@ function submit() {
     return;
   }
   const { name, args } = action;
+  if (name === "panel" || name === "add") {
+    // a figure is built a line at a time and drawn by :figure
+    figLines.push(`:${name} ${args}`);
+    say(`:${name} ${args}`);
+    return;
+  }
+  if (name === "figure") {
+    if (figLines.length === 0) { say("Nothing to draw yet: :add a layer first.", "message"); return; }
+    const script = figLines.splice(0).join("\n") + "\n:figure";
+    playScript("figure", script, script, null);
+    return;
+  }
   if (name === "help") say(HELP);
   else if (name === "show") say(session.entries.length ? session.source() : "The session is empty.");
   else if (name === "clear") log.replaceChildren();
@@ -606,6 +705,8 @@ function stopRun() {
   r.trace.replaceChildren();
   r.status.textContent = `Stopped after ${seconds(performance.now() - r.t0)}. What had finished is shown; the entry is not kept.`;
   if (r.action.id) session.drop(r.action.id);
+  if (r.onStop) r.onStop();
+  if (r.resolve) r.resolve({ ok: false, message: "Stopped." });
   if (r.ex && r.ex.data) exported(r.ex);
   prompt.focus();
 }
