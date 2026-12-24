@@ -58,6 +58,66 @@ jobs:
           name: certfuzz-ubuntu
           path: build-portable/certfuzz.jsonl
 
+  # The same sources compiled to WebAssembly and run under Node: the CPU
+  # reference in float64, with Eigen standing in for LAPACK.
+  wasm:
+    runs-on: ubuntu-24.04
+    needs: portable
+    env:
+      EMSDK_VERSION: 7.0.5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone sel for its conformance suite
+        run: git clone --depth 1 https://github.com/tjamescouch/sel ../sel
+      - name: Eigen's headers
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+      - name: Emscripten, pinned
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+      - name: Build, conformance suite, witness fuzzer, under Node
+        run: |
+          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          SEL_REPO="$PWD/../sel" make WASM=1 -j4 portable-check
+      - name: The backend says what it is, and the GPU backends are refused by name
+        run: |
+          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          printf 'f = @[x: [2]] (x[0] - 1)^2 + (x[1] + 2)^2 + x[0] * x[1]\nf via newton\n' > /tmp/q.sel
+          node build-wasm/sel2metal.js run /tmp/q.sel | tee /tmp/q.out
+          grep -q 'backend: "cpu-wasm-f64"' /tmp/q.out
+          grep -q 'status: stationary' /tmp/q.out
+          node build-wasm/sel2metal.js run /tmp/q.sel --backend metal-df64 2>&1 | tee /tmp/m.out || true
+          grep -q 'Metal GPU is unavailable' /tmp/m.out
+          node build-wasm/sel2metal.js run /tmp/q.sel --backend cuda-f64 2>&1 | tee /tmp/c.out || true
+          grep -q 'no CUDA execution backend' /tmp/c.out
+      - name: A planted fault turns the suite red
+        run: |
+          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          if SEL_REPO="$PWD/../sel" make WASM=1 PLANT=1 -j4 conformance > /tmp/plant.out 2>&1; then
+            tail -3 /tmp/plant.out
+            echo "ERROR: the suite passed with every matrix product a thousandth too large"; exit 1
+          fi
+          tail -1 /tmp/plant.out
+          grep -Eq ', [1-9][0-9]* wrong' /tmp/plant.out
+      - name: Fetch the Linux build's fuzzer outcomes
+        uses: actions/download-artifact@v4
+        with:
+          name: certfuzz-ubuntu
+          path: /tmp/certfuzz-ubuntu
+      - name: The fuzzer's outcomes are the Linux build's, case for case
+        run: |
+          jq -r '[.family, .seed, .status] | @tsv' build-wasm/certfuzz.jsonl > /tmp/wasm.tsv
+          jq -r '[.family, .seed, .status] | @tsv' /tmp/certfuzz-ubuntu/certfuzz.jsonl > /tmp/linux.tsv
+          test "$(wc -l < /tmp/wasm.tsv)" -eq 200
+          diff /tmp/linux.tsv /tmp/wasm.tsv
+      - name: Keep the fuzzer's outcomes, to compare with the other builds'
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: certfuzz-wasm
+          path: build-wasm/certfuzz.jsonl
+
   # Compile emitted CUDA (.cu) shaders across local + sibling sel programs to
   # real PTX with NVIDIA's nvcc (runs on CPU-only Ubuntu runner; no GPU needed).
   cuda-nvcc:

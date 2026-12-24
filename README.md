@@ -162,6 +162,43 @@ CI builds this on Ubuntu and runs sel's conformance suite and the witness
 fuzzer on it. On a Mac, `make PORTABLE=1 portable-check` checks the same
 sources against Accelerate.
 
+### In WebAssembly: `WASM=1` (`cpu-wasm-f64`)
+
+`make WASM=1` compiles the portable build to WebAssembly with Emscripten
+(`em++` on the `PATH`; CI pins 7.0.5). It is the CPU reference in float64 and
+nothing else, run under Node:
+
+```sh
+make WASM=1 EIGEN=/usr/include/eigen3 -j4          # build-wasm/sel2metal.js
+node build-wasm/sel2metal.js run examples/ols.sel   # backend: "cpu-wasm-f64"
+SEL_REPO=<sel> make WASM=1 portable-check           # conformance, adversarial, fuzzer
+```
+
+- **Held to the same suites as the Linux build**: sel's conformance suite
+  (107 cases, 104 pass, 3 known gaps, 0 wrong) and its adversarial suite (34
+  cases, 33 pass, 1 known gap, 0 wrong), the counts the native build gives.
+- **No LAPACK.** There is no Fortran compiler for WebAssembly. OpenBLAS built
+  without Fortran was tried first and its module does not load: converted
+  LAPACK routines call each other with result types that disagree, which a
+  native linker lets pass and WebAssembly refuses. The nine routines the
+  reference calls are `portable/wasm/lapack_eigen.cpp`, on Eigen's headers
+  (3.4.0), behind LAPACK's names. They agree with LAPACK to rounding, not bit
+  for bit.
+- **The fuzzer's 200 outcomes are the Linux build's, case for case**, and
+  where both certify an answer the objectives agree to 1.0e-9. CI compares
+  the two on every run. Against a Mac's portable build 3 of 200 differ
+  (`bilin` seed 1, `pad` seeds 5 and 17), the same three the Linux build
+  differs on: a bilinear problem with bounds where the augmented-Lagrangian
+  solve stops about 3e-5 outside a bound on one and inside it on the other.
+  Each build refuses the ones it gets wrong; none certifies a wrong answer.
+- **A planted fault is caught**: `make WASM=1 PLANT=1 conformance` makes every
+  matrix product a thousandth too large, and the suite reports 20 wrong.
+- **Limits.** One thread, so slower than the native reference. Memory is
+  capped at 4 GB. `exp`, `log` and the rest come from Emscripten's libm, so
+  last-bit differences from Accelerate and glibc are expected. `--backend
+  metal-*` and `cuda-*` are refused by name. Running in a browser tab is not
+  in yet: this is the Node build.
+
 ## [`examples/`](examples/README.md): Side-by-Side Visual & Performance Comparison vs `sel`
 
 Modeled after `sellab/examples`, [`examples/README.md`](examples/README.md)

@@ -7,6 +7,12 @@
    (`Foundation`, `Metal`, `Accelerate`, `ImageIO`, `CoreGraphics`) and `libz`.
    No `.py` scripts, no Python subprocesses, no XLA, no `MPSGraph` black-box
    autodiff.
+   The builds for other machines add what that machine needs and nothing to
+   the Mac build: `PORTABLE=1` on Linux links OpenBLAS and LAPACK, `CUDA=1`
+   links NVIDIA's driver and NVRTC, and `WASM=1` is compiled by Emscripten
+   with Eigen's headers for the nine BLAS and LAPACK routines (there is no
+   Fortran compiler for WebAssembly). None of these is vendored into the
+   repository.
 2. **One closed Metal emitter and one closed CUDA emitter (`THESIS.md` T3).**
    Only `src/msl_codegen.cpp` emits Metal Shading Language (`kernel` definitions)
    and only `src/cuda_codegen.cpp` emits CUDA C++ (`__global__` definitions).

@@ -22,3 +22,5 @@ out/
 .DS_Store
 __pycache__/
 *.py[cod]
+build-wasm/
+build-wasm-fault/
