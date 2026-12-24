@@ -6043,6 +6043,9 @@ std::string sels_description_md(const std::string& nm, const std::string& story,
     return md.str();
   }
   md << "**" << nm << "**, in sel's words about its own example: " << story << "\n\n";
+  if (nm == "codec" || nm == "video") {
+    md << "Photo credit: the portrait is the official U.S. Navy photograph of Commodore Grace M. Hopper by James S. Davis, 20 January 1984 (Naval History and Heritage Command, NH 96919-KN), in the public domain, as bundled with matplotlib.\n\n";
+  }
   if (changed) {
     md << "> sel2metal ran a **changed** program here, so sizes and results quoted in sel's "
           "description are sel's, not this page's.\n\n";
