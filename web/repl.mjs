@@ -1,0 +1,472 @@
+// The REPL page: the only file of the REPL that touches the document.
+// session.mjs decides what an entry means, worker.mjs runs it off this
+// thread, plots.mjs draws.
+import { Session, HELP, functionUnknowns } from "./session.mjs";
+import { drawView, viewsFor, lineChart, heatmap, histogram, scatter, rgbImage, fmt } from "./plots.mjs";
+
+const $ = (id) => document.getElementById(id);
+const log = $("log"), prompt = $("prompt"), go = $("go"), stop = $("stop");
+const example = $("example"), backend = $("backend");
+const tensorList = $("tensors"), viewer = $("viewer"), viewing = $("viewing");
+
+const session = new Session();
+const tensors = new Map();      // key -> {key, name, origin, shape, data}
+const history = [];
+let historyAt = 0;
+let examples = [];
+let worker = null;
+let running = null;             // the run in flight: {id, cell, ...}
+let nextRun = 1;
+let selected = "";
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function seconds(ms) {
+  const s = ms / 1000;
+  return s < 10 ? `${s.toFixed(1)} s` : s < 90 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+}
+
+function estimate(s) {
+  if (s === undefined || s === null) return "";
+  if (s < 1) return "under a second";
+  if (s < 90) return `about ${Math.round(s)} s`;
+  return `about ${Math.round(s / 60)} min`;
+}
+
+function scrollDown() {
+  log.scrollTop = log.scrollHeight;
+}
+
+// ---- tensors: everything the session has computed, by name ----
+
+function keep(t) {
+  tensors.set(t.key, t);
+  drawTensorList();
+}
+
+function drawTensorList() {
+  tensorList.replaceChildren();
+  if (tensors.size === 0) {
+    tensorList.append(el("div", "none", "Nothing yet. Every value and every solved unknown is listed here; click one to look at it."));
+    return;
+  }
+  for (const t of tensors.values()) {
+    const b = el("button", "tensor mono" + (t.key === selected ? " on" : ""));
+    b.append(el("span", "", t.key),
+             el("span", "of", `${t.shape.length ? t.shape.join(" × ") : "scalar"}  ${t.origin}`));
+    b.addEventListener("click", () => open(t.key));
+    tensorList.append(b);
+  }
+}
+
+function open(key) {
+  const t = tensors.get(key);
+  if (!t) return;
+  selected = key;
+  drawTensorList();
+  viewing.textContent = `Viewer: ${t.key}`;
+  viewer.replaceChildren();
+  viewer.append(tensorCard(t, null));
+}
+
+// A tensor with its view switcher. `result` adds the status line of the
+// selection or value it came from.
+function tensorCard(t, result, preferred) {
+  const card = el("div", "card");
+  const h = el("h3");
+  h.append(el("span", "mono", t.key),
+           el("span", "of", `${t.shape.length ? t.shape.join(" × ") : "scalar"}  ${t.origin}`));
+  if (result) h.append(badge(result.status));
+  card.append(h);
+  if (result && result.kind === "selection") {
+    card.append(el("div", "facts",
+      `objective ${fmt(result.objective)}, gradient ${fmt(result.grad_inf)}, ${result.iterations} iterations, ` +
+      `${result.evals} evaluations, ${result.solver}, ${result.backend}`));
+  }
+  const views = viewsFor(t.shape, t.data.length);
+  const holder = el("div");
+  const pick = el("div", "views");
+  const show = (v) => {
+    holder.replaceChildren();
+    drawView(holder, v, t.data, t.shape, t.key);
+    for (const b of pick.children) b.className = b.textContent === v ? "on" : "";
+  };
+  if (views.length > 1) {
+    for (const v of views) {
+      const b = el("button", "", v);
+      b.addEventListener("click", () => show(v));
+      pick.append(b);
+    }
+    card.append(pick);
+  }
+  card.append(holder);
+  show(preferred && views.includes(preferred) ? preferred : views[0]);
+  return card;
+}
+
+const GOOD = new Set(["stationary", "eigen", "saddle", "root", "evaluated"]);
+function badge(status) {
+  const good = GOOD.has(status);
+  const b = el("span", `badge ${good ? "good" : status === "not converged" ? "warn" : "bad"}`);
+  b.textContent = `${good ? "✓" : "!"} ${status}`;
+  return b;
+}
+
+// ---- running an entry ----
+
+function startWorker() {
+  worker = new Worker(new URL("./worker.mjs", import.meta.url), { type: "module" });
+  worker.onmessage = onMessage;
+  worker.onerror = (e) => {
+    if (running) finish(running, { ok: false, refused: false, message: `the module failed: ${e.message || "see the console"}` }, [], 0);
+  };
+}
+
+function setBusy(busy) {
+  stop.disabled = !busy;
+  go.disabled = busy;
+  example.disabled = busy;
+}
+
+function run(action, opts = {}) {
+  const cell = el("div", "cell");
+  if (opts.title) {
+    const d = el("details", "src");
+    d.append(el("summary", "", opts.title), el("pre", "mono", action.text));
+    cell.append(d);
+  } else {
+    cell.append(el("pre", "src mono", action.text));
+  }
+  if (action.replaced.length) {
+    cell.append(el("div", "note", "This replaces an earlier entry that defined the same name."));
+  }
+  const status = el("div", "running");
+  const trace = el("div");
+  const results = el("div", "results");
+  cell.append(status, trace, results);
+  log.append(cell);
+  running = { id: nextRun++, action, cell, status, trace, results, shown: new Set(), t0: performance.now(),
+              expect: opts.seconds, points: [], target: "", evals: 0, objective: null, lastTrace: 0 };
+  running.timer = setInterval(() => tick(running), 200);
+  tick(running);
+  setBusy(true);
+  worker.postMessage({ id: running.id, source: action.source, target: action.targets.join(", "),
+                       backend: backend.value });
+  scrollDown();
+}
+
+function tick(r) {
+  if (!r || r !== running) return;
+  const parts = [];
+  parts.push(r.target ? `Solving ${r.target}` : "Compiling and running");
+  if (r.evals) parts.push(`${r.evals} evaluations, objective ${fmt(r.objective)}`);
+  let time = seconds(performance.now() - r.t0);
+  if (r.expect !== undefined) time += ` of ${estimate(r.expect)} (measured on an M3 Ultra, on the CPU)`;
+  r.status.replaceChildren(el("b", "", parts.join(": ")), document.createTextNode(` · ${time}`));
+}
+
+function onMessage(e) {
+  const r = running;
+  if (!r || e.data.id !== r.id) return;
+  if (e.data.progress) {
+    const p = e.data.progress;
+    if (p.done) {
+      showResult(r, p.result, p.value, p.params);
+      r.target = ""; r.evals = 0; r.points = [];
+      r.trace.replaceChildren();
+    } else {
+      if (p.target !== r.target) { r.points = []; r.target = p.target; }
+      r.evals = p.evals;
+      r.objective = p.objective;
+      if (Number.isFinite(p.objective)) r.points.push(p.objective);
+      const now = performance.now();
+      if (r.points.length >= 3 && now - r.lastTrace > 400) {
+        r.lastTrace = now;
+        r.trace.replaceChildren();
+        lineChart(r.trace, [{ name: "objective", y: Float64Array.from(r.points) }],
+                  { height: 140, x: { lo: 0, hi: r.evals, label: `evaluations of ${r.target}` } });
+      }
+    }
+    tick(r);
+    return;
+  }
+  finish(r, JSON.parse(e.data.json), e.data.arrays, e.data.ms);
+}
+
+// One finished target: a card for each of its tensors, kept for the viewer.
+function showResult(r, result, value, params) {
+  const wanted = r.action.targets.length === 0 || r.action.targets.includes(result.name);
+  const made = [];
+  if (result.kind === "selection" && result.params.length > 0) {
+    result.params.forEach((p, k) => {
+      made.push({ key: `${result.name}.${p.name}`, name: p.name, origin: `[solve ${result.name}]`,
+                  shape: p.shape, data: params[k] });
+    });
+  } else {
+    made.push({ key: result.name, name: result.name,
+                origin: result.kind === "selection" ? `[solve ${result.name}]` : "[value]",
+                shape: result.shape, data: value });
+  }
+  if (r.action.view && /^plot\d+_(from|to)$/.test(result.name)) return;   // a curve's axis ends
+  for (const t of made) keep(t);
+  if (!wanted || r.shown.has(result.name)) return;
+  r.shown.add(result.name);
+  if (r.action.view) return;              // a :plot draws its own figure at the end
+  const fn = functionUnknowns(r.action.source).find((f) => f.selection === result.name);
+  made.forEach((t, k) => {
+    const card = tensorCard(t, k === 0 ? result : null);
+    if (fn && result.params.length === 1) {
+      // the numbers are the function's coefficients; this draws the function
+      const cmd = `:plot ${fn.selection}(${fn.variable}) ; ${fn.variable}=${fn.lo}..${fn.hi}`;
+      const b = el("button", "", `Draw ${fn.selection}(${fn.variable}) for ${fn.variable} from ${fn.lo} to ${fn.hi}`);
+      b.addEventListener("click", () => {
+        if (running) { b.textContent = "Wait for the run to finish, then press again"; return; }
+        prompt.value = cmd;
+        submit();
+      });
+      const note = el("div", "note", `${t.key} is a function: these are its coefficients. `);
+      card.append(note, b);
+    }
+    r.results.append(card);
+  });
+  if (result.kind === "selection" && result.params.length === 0) {
+    r.results.append(el("pre", "witness mono", result.witness.trim()));
+  }
+  scrollDown();
+}
+
+function finish(r, w, arrays, ms) {
+  clearInterval(r.timer);
+  running = null;
+  setBusy(false);
+  r.trace.replaceChildren();
+  if (!w.ok) {
+    r.status.replaceChildren();
+    r.cell.append(el("div", "message", `${w.refused ? "Refused" : "Error"}: ${w.message}`));
+    if (r.action.id) session.drop(r.action.id);
+    scrollDown();
+    prompt.focus();
+    return;
+  }
+  // anything that did not arrive as it finished
+  w.results.forEach((res, i) => {
+    if (!r.shown.has(res.name)) showResult(r, res, arrays[i], res.params.map(() => new Float64Array(0)));
+  });
+  r.status.textContent = `Done in ${seconds(ms)} on ${w.backend}.`;
+  if (r.action.view) special(r, w, arrays);
+  else combine(r, w, arrays);
+  scrollDown();
+  prompt.focus();
+}
+
+function asNumber(text) {
+  const v = Number(text);
+  return Number.isFinite(v) ? v : null;
+}
+
+// The figure a :plot, :scatter, :hist or :rgb asked for.
+function special(r, w, arrays) {
+  const v = r.action.view, card = el("div", "card");
+  const byName = (n) => arrays[w.results.findIndex((x) => x.name === n)];
+  const res = (n) => w.results.find((x) => x.name === n);
+  if (v.type === "curve") {
+    const end = (n) => { const a = byName(n); return a && a.length === 1 && Number.isFinite(a[0]) ? a[0] : null; };
+    const lo = end(`${v.name}_from`), hi = end(`${v.name}_to`);
+    card.append(el("h3", "mono", v.label));
+    lineChart(card, [{ name: v.label, y: byName(v.name) }],
+              lo !== null && hi !== null ? { x: { lo, hi, label: v.x.name } }
+                                         : { x: { lo: 0, hi: 1, label: `${v.x.name} from ${v.x.lo} to ${v.x.hi}, as a share of the way` } });
+  } else if (v.type === "field") {
+    const xl = asNumber(v.x.lo), xh = asNumber(v.x.hi), yl = asNumber(v.y.lo), yh = asNumber(v.y.hi);
+    const [h, wd] = res(v.name).shape;
+    card.append(el("h3", "mono", v.label));
+    heatmap(card, byName(v.name), h, wd,
+            [xl, xh, yl, yh].every((n) => n !== null)
+              ? { x: { name: v.x.name, lo: xl, hi: xh }, y: { name: v.y.name, lo: yl, hi: yh } } : {});
+    card.append(el("div", "note", `${v.x.name} runs left to right from ${v.x.lo} to ${v.x.hi}; ${v.y.name} runs bottom to top from ${v.y.lo} to ${v.y.hi}`));
+  } else if (v.type === "overlay") {
+    card.append(el("h3", "mono", v.names.join(", ")));
+    lineChart(card, v.names.map((n) => ({ name: n, y: byName(n) })));
+  } else if (v.type === "hist") {
+    card.append(el("h3", "mono", `how ${v.names[0]} is spread`));
+    histogram(card, byName(v.names[0]));
+  } else if (v.type === "scatter") {
+    const [a, b] = v.names;
+    if (byName(a).length !== byName(b).length) {
+      card.append(el("div", "message", `${a} has ${byName(a).length} numbers and ${b} has ${byName(b).length}`));
+    } else {
+      card.append(el("h3", "mono", `${b} against ${a}`));
+      scatter(card, byName(a), byName(b), { xlabel: a, ylabel: b });
+    }
+  } else if (v.type === "rgb") {
+    const shapes = v.names.map((n) => res(n).shape.join("x"));
+    if (res(v.names[0]).shape.length !== 2 || shapes.some((s) => s !== shapes[0])) {
+      card.append(el("div", "message", ":rgb wants three 2-D arrays of one shape"));
+    } else {
+      const [h, wd] = res(v.names[0]).shape;
+      card.append(el("h3", "mono", v.names.join(", ")));
+      rgbImage(card, ...v.names.map(byName), h, wd);
+    }
+  }
+  r.results.append(card);
+}
+
+// Three 2-D results named red, green and blue are one picture.
+function combine(r, w, arrays) {
+  const at = ["red", "green", "blue"].map((n) => w.results.findIndex((x) => x.name === n));
+  if (at.some((i) => i < 0)) return;
+  const shape = w.results[at[0]].shape;
+  if (shape.length !== 2 || at.some((i) => w.results[i].shape.join() !== shape.join())) return;
+  const card = el("div", "card");
+  card.append(el("h3", "mono", "red, green, blue as one picture"));
+  rgbImage(card, ...at.map((i) => arrays[i]), shape[0], shape[1]);
+  r.results.prepend(card);
+}
+
+function say(text, cls = "message plain") {
+  const cell = el("div", "cell");
+  cell.append(el("div", `${cls} mono`, text));
+  log.append(cell);
+  scrollDown();
+}
+
+async function load(name) {
+  const ex = examples.find((x) => x.name === name);
+  if (!ex) {
+    say(`No example called ${name}. The menu lists them.`, "message");
+    return;
+  }
+  const text = await (await fetch(`./programs/${name}.sel`)).text();
+  // an example is a whole program: it starts a session of its own, so that
+  // what was there before is not solved again beside it
+  session.reset();
+  tensors.clear();
+  selected = "";
+  drawTensorList();
+  viewing.textContent = "Viewer";
+  viewer.replaceChildren(el("div", "none", "Pick a tensor above."));
+  const action = session.add(text, definitionsOf(text), [], null);
+  run(action, { title: `${name}: ${ex.about} (${estimate(ex.seconds)}; click to read the program). It starts a new session.`,
+                seconds: ex.seconds });
+}
+
+function definitionsOf(text) {
+  // the session's own reading of a program's names
+  const probe = new Session();
+  const a = probe.enter(text);
+  return a.kind === "run" ? { values: probe.entries[0].values, functions: probe.entries[0].functions }
+                          : { values: [], functions: [] };
+}
+
+function submit() {
+  const text = prompt.value;
+  if (!text.trim() || running) return;
+  history.push(text);
+  historyAt = history.length;
+  prompt.value = "";
+  grow();
+  const action = session.enter(text);
+  if (action.kind === "error") {
+    say(`sel> ${text.trim()}\n${action.message}`, "message");
+    return;
+  }
+  if (action.kind === "run") {
+    run(action);
+    return;
+  }
+  const { name, args } = action;
+  if (name === "help") say(HELP);
+  else if (name === "show") say(session.entries.length ? session.source() : "The session is empty.");
+  else if (name === "clear") log.replaceChildren();
+  else if (name === "reset") reset();
+  else if (name === "load") load(args);
+  else if (name === "backend") {
+    const want = args === "gpu" || args === "webgpu-f32" ? "webgpu-f32" : args === "cpu" ? "cpu" : "";
+    if (!want) say(":backend cpu  or  :backend gpu", "message");
+    else { backend.value = want; say(`Backend: ${backend.selectedOptions[0].textContent}.`); }
+  } else say(`No command :${name}. Try :help`, "message");
+}
+
+function reset() {
+  session.reset();
+  tensors.clear();
+  selected = "";
+  drawTensorList();
+  viewing.textContent = "Viewer";
+  viewer.replaceChildren(el("div", "none", "Pick a tensor above."));
+  say("The session is empty again.");
+}
+
+function grow() {
+  prompt.style.height = "auto";
+  prompt.style.height = `${Math.min(220, prompt.scrollHeight + 2)}px`;
+}
+
+prompt.addEventListener("input", grow);
+prompt.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    submit();
+  } else if (e.key === "ArrowUp" && !prompt.value.includes("\n") && historyAt > 0) {
+    e.preventDefault();
+    historyAt -= 1;
+    prompt.value = history[historyAt];
+    grow();
+  } else if (e.key === "ArrowDown" && !prompt.value.includes("\n") && historyAt < history.length) {
+    e.preventDefault();
+    historyAt += 1;
+    prompt.value = historyAt < history.length ? history[historyAt] : "";
+    grow();
+  }
+});
+go.addEventListener("click", submit);
+$("helpb").addEventListener("click", () => say(HELP));
+$("reset").addEventListener("click", reset);
+stop.addEventListener("click", () => {
+  const r = running;
+  if (!r) return;
+  worker.terminate();
+  startWorker();
+  clearInterval(r.timer);
+  running = null;
+  setBusy(false);
+  r.trace.replaceChildren();
+  r.status.textContent = `Stopped after ${seconds(performance.now() - r.t0)}. What had finished is shown; the entry is not kept.`;
+  if (r.action.id) session.drop(r.action.id);
+});
+example.addEventListener("change", () => {
+  const name = example.value;
+  example.value = "";
+  if (name) load(name);
+});
+
+startWorker();
+try {
+  examples = await (await fetch("./examples.json")).json();
+  const groups = new Map();
+  for (const ex of examples) {
+    const g = ex.seconds >= 5 ? "Long-running" : ex.section;
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(ex);
+  }
+  for (const [name, list] of groups) {
+    const og = document.createElement("optgroup");
+    og.label = name;
+    for (const ex of list) {
+      const o = el("option", "", `${ex.name}: ${estimate(ex.seconds)}`);
+      o.value = ex.name;
+      og.append(o);
+    }
+    example.append(og);
+  }
+} catch {
+  examples = [];
+}
+say("sel, solved in this tab. Type a definition and press Enter, or pick an example. :help lists what else there is.\n" +
+    "Times beside the examples were measured on one machine (an M3 Ultra, on the CPU); yours will differ.");
+prompt.focus();

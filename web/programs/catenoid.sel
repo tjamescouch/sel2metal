@@ -1,0 +1,8 @@
+H = 1.0
+
+catenoid = @[v: R -> R]
+  int[t: -1.0..1.0] (2.0 * pi * r(t) * sqrt((H / 2.0)^2 + rp(t)^2))
+  where r(t)  = exp(-log(1.0 + exp(v(t))) * (1.0 - t^2))
+        rp(t) = '[t] r(t)
+
+catenoid via lbfgs(600) >> newton disc v: cheb(28) quad 64

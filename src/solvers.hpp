@@ -4,6 +4,7 @@
 #include "ir.hpp"
 #include "metal_runtime.hpp"
 #include "msl_codegen.hpp"
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -78,6 +79,19 @@ struct TargetResult {
 
 // Executes or solves a single CompiledTarget and returns its certified witness / tensor output.
 TargetResult run_target(const CompiledTarget& target, const RunOptions& opts = {});
+
+// What a long solve is doing, for whoever is watching (a page shows it; the
+// command line does not ask). The observer is called after every evaluation
+// of a selection's objective, with `result` null, and once when a target is
+// done, with its result. It changes nothing about the solve. One observer
+// for the process; pass an empty function to stop.
+struct Progress {
+  std::string target;                    // the target being solved, or just solved
+  int evals = 0;                         // evaluations of its objective so far
+  double objective = 0.0;                // the objective at the last one
+  const TargetResult* result = nullptr;  // set when the target is done
+};
+void set_progress_observer(std::function<void(const Progress&)> observer);
 
 // Is a gradient of this 2-norm, at this objective, small enough to call the
 // point stationary? sel's rule and sel's numbers, so that sel and sel2metal

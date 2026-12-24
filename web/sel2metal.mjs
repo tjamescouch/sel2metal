@@ -9,7 +9,11 @@
 // run(source, target, options) -> the witness, a JSON string.
 //   source   the sel program, as text
 //   target   one name, several separated by commas, or "" for every target
-//   options  { seed, backend }
+//   options  { seed, backend, onProgress }
+//     onProgress(event)  called while the program runs. Either
+//              {done: false, target, evals, objective}, at most ten a second,
+//              or {done: true, result, value, params}: a target has finished,
+//              with its numbers, before the rest of the program has.
 //     backend  "cpu" (the default): float64, in WebAssembly, in any browser
 //              and in Node.
 //              "webgpu-f32": float32 on the page's GPU. It needs WebGPU and
@@ -50,7 +54,12 @@ export async function run(source, target = "", options = {}) {
   if (backend !== "webgpu-f32") {
     const m = await module("wasm");
     last = m;
-    return m.UTF8ToString(m.ccall("sel2metal_run", "number", types, args));
+    watch(m, options.onProgress);
+    try {
+      return m.UTF8ToString(m.ccall("sel2metal_run", "number", types, args));
+    } finally {
+      m.onProgress = null;
+    }
   }
   const missing = webgpuMissing();
   if (missing) return refusal(missing);
@@ -62,7 +71,45 @@ export async function run(source, target = "", options = {}) {
     return refusal("webgpu-f32: the WebGPU module is not here (make WASM=1 WEBGPU=1 web): " + err);
   }
   last = m;
-  return m.UTF8ToString(await m.ccall("sel2metal_run", "number", types, args, { async: true }));
+  watch(m, options.onProgress);
+  try {
+    return m.UTF8ToString(await m.ccall("sel2metal_run", "number", types, args, { async: true }));
+  } finally {
+    m.onProgress = null;
+  }
+}
+
+function copyOut(m, ptr, n) {
+  if (!ptr || n <= 0) return new Float64Array(0);
+  return m.HEAPF64.slice(ptr / 8, ptr / 8 + n);
+}
+
+// The module calls m.onProgress with JSON; a finished target's numbers are
+// copied out here, while the module still holds them (as result -1).
+function watch(m, onProgress) {
+  if (!onProgress) {
+    m.onProgress = null;
+    return;
+  }
+  m.onProgress = (json) => {
+    const e = JSON.parse(json);
+    if (e.done) {
+      e.value = copyOut(m, m._sel2metal_value(-1), m._sel2metal_value_len(-1));
+      e.params = e.result.params.map(
+        (_, k) => copyOut(m, m._sel2metal_param(-1, k), m._sel2metal_param_len(-1, k)));
+    }
+    onProgress(e);
+  };
+}
+
+// The numbers of the k-th unknown of the i-th result of the last run (the
+// witness's results[i].params[k] names it and gives its shape).
+export async function param(i, k) {
+  const m = last || await module("wasm");
+  const n = m._sel2metal_param_len(i, k);
+  const ptr = m._sel2metal_param(i, k);
+  if (!ptr || n <= 0) return new Float64Array(0);
+  return m.HEAPF64.slice(ptr / 8, ptr / 8 + n);
 }
 
 // The numbers of the i-th result of the last run, copied out of the module.

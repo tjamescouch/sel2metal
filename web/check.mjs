@@ -88,6 +88,87 @@ check("the notices file names Eigen, Emscripten, musl, LLVM and zlib",
       ["Eigen", "MPL-2.0", "Emscripten", "musl", "LLVM", "zlib"].every((w) => notices.includes(w)));
 fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expected));
 
+// The REPL's session (web/session.mjs): what an entry means.
+{
+  const { Session, definitions, functionUnknowns } = await import("./session.mjs");
+  const s = new Session();
+  const solve = async (text, opts = {}) => {
+    const a = s.enter(text);
+    if (a.kind !== "run") return { action: a };
+    const events = [];
+    const got = JSON.parse(await run(a.source, a.targets.join(", "), { onProgress: (e) => events.push(e) }));
+    if (!got.ok && a.id) s.drop(a.id);
+    return { action: a, got, events };
+  };
+  const d = definitions("n = 4\nlam[w: 0..3] = w\nnet(x) = n x\nf = @[w: R] (w - n)^2\n  where q = 1\nf via newton\n");
+  check("definitions: values and functions are told apart, a where and a via are neither",
+        d.values.join() === "n,lam,f" && d.functions.join() === "net", JSON.stringify(d));
+  let r = await solve("v = [1.0, -2.0, 3.0]");
+  check("REPL: a value is evaluated and shown", r.got.ok && r.got.results[0].name === "v" && r.got.results[0].numel === 3);
+  r = await solve("sqrt(4.0) + v[0]");
+  check("REPL: an expression alone is named ans1", r.got.ok && r.got.results[0].name === "ans1" &&
+        Math.abs((await values(0))[0] - 3) < 1e-12);
+  r = await solve("two = @[a: R, b: R] (a - 1)^2 + (b + 2)^2 + a b");
+  const done = r.events.filter((e) => e.done);
+  check("REPL: a selection's every unknown reaches the page as it finishes, by name",
+        r.got.ok && done.length === 1 && done[0].result.params.map((p) => p.name).join() === "a,b" &&
+        done[0].params.length === 2 && done[0].params.every((p) => p.length === 1),
+        JSON.stringify(done.map((e) => e.result)).slice(0, 300));
+  check("REPL: param(i, k) reads the same unknowns after the run",
+        Math.abs((await (await import("./sel2metal.mjs")).param(0, 0))[0] - done[0].params[0][0]) < 1e-15);
+  r = await solve("f = @[w: [3]] ||w - v||^2");
+  check("REPL: an entry sees what earlier entries defined", r.got.ok && r.got.results[0].status === "stationary");
+  r = await solve("v = [5.0, 6.0, 7.0]");
+  check("REPL: a name defined again replaces the entry that defined it",
+        r.got.ok && r.action.replaced.length === 1 && !s.source().includes("[1.0, -2.0, 3.0]"));
+  r = await solve("broken = = 1");
+  check("REPL: an entry that fails is not kept", !r.got.ok && !s.source().includes("broken"));
+  r = await solve(":plot sin(3 x) / x ; x=0.5..2 pi");
+  check("REPL: :plot samples an expression at 201 points and gives the ends of its range",
+        r.got.ok && r.got.results[0].numel === 201 && r.action.view.type === "curve" &&
+        Math.abs((await values(2))[0] - 2 * Math.PI) < 1e-12 &&
+        Math.abs((await values(0))[0] - Math.sin(1.5) / 0.5) < 1e-12);
+  r = await solve(":plot x + 10 y ; x=-3..3, y=-3..3");
+  check("REPL: :plot with two ranges is a 96 by 96 field, y upward",
+        r.got.ok && r.got.results[0].shape.join() === "96,96" &&
+        Math.abs((await values(0))[0] - 27) < 1e-12);   // top left: x least, y greatest
+  r = await solve(":plot v, nope");
+  check("REPL: :plot of a name not in the session says so", r.action.kind === "error" && r.action.message.includes("nope"));
+  check("REPL: a function unknown is found with the range it is integrated over",
+        JSON.stringify(functionUnknowns("g = @[u: R -> R] int[x: 0..1] (u(x) - x^2)^2\n")) ===
+        '[{"selection":"g","unknown":"u","variable":"x","lo":"0","hi":"1"}]');
+  // a long solve tells the page what it is doing
+  const slow = fs.readFileSync(path.join(root, "web", "programs", "overdrive.sel"), "utf8");
+  const ticks = [];
+  await run(slow, "", { onProgress: (e) => { if (!e.done) ticks.push(e); } });
+  check("a long solve reports its objective as it goes, and the count of evaluations rises",
+        ticks.length >= 3 && ticks.every((t) => t.target === "overdrive") &&
+        ticks[ticks.length - 1].evals > ticks[0].evals, `${ticks.length} reports`);
+}
+
+// The REPL's examples: each is sel's own program, each has a time beside
+// it, and the quick ones run here.
+{
+  const list = JSON.parse(fs.readFileSync(path.join(root, "web", "examples.json"), "utf8"));
+  check("the REPL offers at least 30 examples, each with a section, a line about it and a time",
+        list.length >= 30 && list.every((e) => e.name && e.section && e.about && typeof e.seconds === "number"));
+  let same = 0, ran = 0, bad = "";
+  for (const e of list) {
+    const file = path.join(root, "web", "programs", `${e.name}.sel`);
+    const src = fs.readFileSync(file, "utf8");
+    if (selRepo) {
+      const theirs = fs.readFileSync(path.join(selRepo, "examples", "files", e.name, `${e.name}.sel`), "utf8");
+      if (theirs === src) same += 1; else bad += ` ${e.name} differs from sel's;`;
+    }
+    if (e.seconds <= 1.5) {
+      const got = JSON.parse(await run(src, ""));
+      if (got.ok) ran += 1; else bad += ` ${e.name}: ${got.message.slice(0, 80)};`;
+    }
+  }
+  if (selRepo) check("every REPL example is sel's program, unchanged", same === list.length, bad);
+  check("every REPL example quoted at 1.5 s or less runs", ran === list.filter((e) => e.seconds <= 1.5).length, bad);
+}
+
 // webgpu-f32. Node has no WebGPU, so what can be checked here is that the
 // backend is never quietly replaced by the CPU: the wrapper refuses and says
 // what is missing, and an unknown backend is refused by name.

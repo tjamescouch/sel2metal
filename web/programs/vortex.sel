@@ -1,0 +1,22 @@
+gam     = 2.0
+nu_low  = 0.25
+nu_mid  = 0.06
+nu_high = 0.02
+
+res(v, nu) = int[r: 0.02..1.0] (0.5 * gam * r * gp(r) + nu * (gpp(r) - gp(r) / r))^2
+  where g(r)   = r^2 + r * (1.0 - r) * v(r)
+        gp(r)  = '[r] g(r)
+        gpp(r) = '[r] gp(r)
+
+viscous   = @[v: R -> R] res(v, nu_low)
+balanced  = @[v: R -> R] res(v, nu_mid)
+stretched = @[v: R -> R] res(v, nu_high)
+
+viscous   via newton disc v: cheb(16) quad 32
+balanced  via newton disc v: cheb(16) quad 32
+stretched via newton disc v: cheb(16) quad 32
+
+-- xaxis: r
+picture[i: 0..200] = ri + (1 - ri) v(ri)
+  where ri = 0.02 + 0.98 i / 200
+picture_x[i: 0..200] = 0.02 + 0.98 i / 200

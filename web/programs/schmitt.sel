@@ -1,0 +1,26 @@
+Vdd    = 3.3
+Vref   = 1.65
+G      = 9.0
+tau    = 0.014
+beta_s = 0.22
+
+ramp(t)  = 0.25 + 2.8 * (1.0 - sqrt((2.0 * t - 1.0)^2 + 0.004))
+noise(t) = 0.14 * sin(2.0 * pi * 15.0 * t) + 0.09 * sin(2.0 * pi * 23.0 * t + 0.7)
+vin(t)   = ramp(t) + noise(t)
+
+gate_res(h, beta) =
+  int[t: 0.0..1.0] (tau * vp(t) + v(t) - target(t))^2
+  where v(t)      = Vdd + t * h(t)
+        vp(t)     = '[t] v(t)
+        vplus(t)  = (1.0 - beta) * Vref + beta * v(t)
+        target(t) = Vdd * 0.5 * (1.0 + tanh(G * (vplus(t) - vin(t))))
+
+plain   = @[h: R -> R] gate_res(h, 0.0)
+schmitt = @[h: R -> R] gate_res(h, beta_s)
+
+plain   via lbfgs(1500) >> newton disc h: cheb(256) quad 640
+schmitt via lbfgs(1500) >> newton disc h: cheb(256) quad 640
+
+-- xaxis: cycle t
+picture[i: 0..600] = Vdd + i / 600 * plain(i / 600)
+picture_x[i: 0..600] = i / 600

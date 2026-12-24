@@ -1,0 +1,6 @@
+a = 0.4
+g(x, y) = a sin(2 pi x) (1 - y)
+
+area = @[v: (R, R) -> R] int[x: 0..1, y: 0..1] sqrt(1 + dx(u)(x, y)^2 + dy(u)(x, y)^2)
+  where u(x, y) = g(x, y) + x (1 - x) y (1 - y) v(x, y)
+area via lbfgs(100) >> newton disc v: cheb(14, 12)

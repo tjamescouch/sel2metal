@@ -1,0 +1,6 @@
+k = 1.5
+g(x, y) = 0
+
+film = @[v: (R, R) -> R] int[x: 0..1, y: 0..1] (1 + k u(x, y)) sqrt(1 + dx(u)(x, y)^2 + dy(u)(x, y)^2)
+  where u(x, y) = g(x, y) + x (1 - x) y (1 - y) v(x, y)
+film via newton disc v: cheb(12, 12)

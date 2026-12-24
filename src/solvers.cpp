@@ -488,6 +488,10 @@ struct ValGrad {
   std::vector<double> ineq_res;
 };
 
+// The observer of set_progress_observer, and the target it is told about.
+std::function<void(const Progress&)> g_progress;
+std::string g_progress_target;
+
 ValGrad eval_val_grad(GraphRunner& runner,
                       const FlatParamLayout& layout,
                       const std::vector<double>& x,
@@ -513,6 +517,13 @@ ValGrad eval_val_grad(GraphRunner& runner,
   size_t cursor = 2 + np;
   if (has_eq && cursor < outs.size()) vg.eq_res = std::move(outs[cursor++]);
   if (has_ineq && cursor < outs.size()) vg.ineq_res = std::move(outs[cursor++]);
+  if (g_progress) {
+    Progress p;
+    p.target = g_progress_target;
+    p.evals = runner.calls;
+    p.objective = vg.raw_obj;
+    g_progress(p);
+  }
   return vg;
 }
 
@@ -3448,7 +3459,39 @@ bool resolution_certified(GraphRunner& runner, const FlatParamLayout& layout,
   return true;
 }
 
+namespace {
+TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions& opts);
+}
+
 TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
+  if (!g_progress) return run_target_unwatched(target, opts);
+  // a selection inside this one reports under its own name, then this
+  // target's name comes back
+  const std::string outer = g_progress_target;
+  g_progress_target = target.name;
+  TargetResult res;
+  try {
+    res = run_target_unwatched(target, opts);
+  } catch (...) {
+    g_progress_target = outer;
+    throw;
+  }
+  g_progress_target = outer;
+  Progress p;
+  p.target = res.name;
+  p.evals = res.eval_calls;
+  p.objective = res.objective;
+  p.result = &res;
+  g_progress(p);
+  return res;
+}
+
+void set_progress_observer(std::function<void(const Progress&)> observer) {
+  g_progress = std::move(observer);
+}
+
+namespace {
+TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions& opts) {
   if (target.kind == TaskKind::Evaluate) {
     GraphRunner runner(target.forward_graph, opts);
     ExecutionInputs in;
@@ -3705,6 +3748,7 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   }
   return res;
 }
+}  // namespace
 
 std::vector<TargetResult> run_program(const CompiledProgram& prog, const RunOptions& opts) {
   std::vector<TargetResult> out;
