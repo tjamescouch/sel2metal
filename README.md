@@ -258,7 +258,7 @@ make WEBGPU=1 DAWN=$HOME/dawn -j8
 
 - **Held to the CPU reference, operation by operation**:
   `make WEBGPU=1 DAWN=<dir> test` runs every operation the emitter writes on
-  the device and compares 2,878 values with the float64 reference, to 2e-5
+  the device and compares 2,950 values with the float64 reference, to 2e-5
   relative (5e-5 for reductions and products, 2e-4 for an 80-step chain),
   fused and a kernel a node. Included are the cases where WGSL and C differ:
   a negative base to a whole power, the modulus of a negative, an index
@@ -268,8 +268,18 @@ make WEBGPU=1 DAWN=$HOME/dawn -j8
   objective, iteration for iteration (0.0599999651, 38 iterations);
   `mlp_xor.sel` 0.34685063 against 0.34685060; `ols.sel` matches the CPU's
   answer to 6 digits.
-- **Recurrences are not run yet**: `recurrence.sel` is refused by name
-  ("webgpu-f32 does not run recurrences yet"). The WGSL for them is emitted.
+- **Recurrences run**, forward and back: the runtime unrolls the step's
+  kernels in one command buffer, as the CUDA runtime does. The suite
+  compares the value and the gradient with the CPU reference for a
+  recurrence one step back and one two steps back with a data sequence and
+  two captured unknowns. `recurrence.sel` gives `metal-f32`'s objective
+  (0.296404421).
+- **A tensor is one buffer**, so its size is limited by the device: the
+  runtime asks for the adapter's largest (4 GB on this Mac, against
+  WebGPU's default of 128 MB) and refuses a larger tensor with both sizes.
+  sel's `turing` example has a 438 MB tensor: the default limit rejects
+  it, and with the adapter's it runs, to an objective of 2.0e-11 where
+  the float64 CPU reaches 0, and reports `not converged`.
 - **No device-resident optimiser yet**: `adam` and `sgd` steps go through
   the host each step, so this backend is slower than `metal-f32` on training
   loops. Nothing has been timed.

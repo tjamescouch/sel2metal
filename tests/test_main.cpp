@@ -2007,15 +2007,74 @@ void test_webgpu_kernels_agree_with_the_cpu_reference() {
     const double planted = execute_ir_webgpu(g, in, biased)[0][0];
     CHECK(std::abs(planted - clean) > 1e-2 * std::abs(clean));
   }
-  // a recurrence is refused by name until the runtime runs them
+  // Recurrences: the forward pass and the gradient through it, at several
+  // points. One step back (examples/recurrence.sel), and two steps back with
+  // a sequence and two captured unknowns, which uses every part of the loop.
   {
     std::ifstream in("examples/recurrence.sel");
     std::stringstream ss;
     ss << in.rdbuf();
-    CompiledProgram prog = compile_sel_source(ss.str());
-    const auto& t = prog.targets[0];
-    const IRGraph& g = t.kind == TaskKind::Evaluate ? t.forward_graph : t.val_grad_graph;
-    CHECK_THROWS(RefuseError, execute_ir_webgpu(g, {}));
+    const std::string lag2 =
+        "c = [0.3, -0.2, 0.5, 0.1, -0.4, 0.2, 0.6, -0.1, 0.25, 0.05]\n"
+        "f = @[u: [10], a: [2]] ((+[t: 2..11] (x[t] - 1.0)^2) + 0.1 * (+[k: 0..9] u[k]^2)"
+        " + 0.5 * (a[0] - 0.6)^2 + 0.5 * (a[1] + 0.2)^2) where\n"
+        "  x[0] = 2.0\n  x[1] = 1.5\n"
+        "  x[t: 0..11] = a[0] * x[t - 1] + a[1] * x[t - 2] + u[t - 2] + c[t - 2]\n";
+    int ran = 0;
+    for (const std::string& src : {ss.str(), lag2}) {
+      CompiledProgram prog = compile_sel_source(src);
+      const IRGraph& g = prog.targets[0].val_grad_graph;
+      CompiledWGSL w = compile_wgsl(g, CodegenOptions{Precision::F32, 0.0});
+      validate_wgsl_static(w);
+      bool back = false;
+      int64_t lag = 0;
+      for (const auto& st : w.root_plan.steps) {
+        back |= st.kind == MetalStep::Kind::ScanBwd;
+        if (st.kind != MetalStep::Kind::Kernel) lag = std::max(lag, st.scan_lag);
+      }
+      CHECK(back);
+      CHECK(lag == (ran == 0 ? 1 : 2));
+      WebGpuCompiledGraph gpu(g, w);
+      for (double scale : {0.0, 0.35, -0.8}) {
+        ExecutionInputs at;
+        for (const auto& p : g.params) {
+          std::vector<double> v(static_cast<size_t>(shape_numel(p.shape)));
+          for (size_t i = 0; i < v.size(); ++i) v[i] = scale * std::cos(1.3 * static_cast<double>(i) + 0.4);
+          at.params.push_back(v);
+        }
+        const auto ref = execute_ir_cpu(g, at);
+        const auto got = gpu.run(at);
+        CHECK(got.size() == ref.size());
+        for (size_t k = 0; k < ref.size() && k < got.size(); ++k) {
+          CHECK(got[k].size() == ref[k].size());
+          for (size_t i = 0; i < ref[k].size() && i < got[k].size(); ++i) {
+            const bool ok = std::abs(got[k][i] - ref[k][i]) <= 5e-5 * std::max(1.0, std::abs(ref[k][i]));
+            if (!ok) {
+              std::cout << "    recurrence " << ran << " at scale " << scale << ": output " << k
+                        << "[" << i << "] webgpu " << got[k][i] << ", cpu " << ref[k][i] << "\n";
+            }
+            CHECK(ok);
+            ++compared;
+          }
+        }
+      }
+      ++ran;
+    }
+  }
+  // a tensor larger than the device binds as one buffer is refused, with the sizes
+  {
+    IRGraph g;
+    g.outputs = {ir_reduce(g, OpKind::ReduceSum,
+                           ir_unary(g, OpKind::Neg, ir_full(g, {int64_t{1} << 31}, 0.0)), 0)};
+    CompiledWGSL w;
+    bool refused = false;
+    try {
+      w = compile_wgsl(g, CodegenOptions{Precision::F32, 0.0});
+      WebGpuCompiledGraph too_big(g, w);
+    } catch (const RefuseError& e) {
+      refused = std::string(e.what()).find("webgpu-f32") != std::string::npos;
+    }
+    CHECK(refused);
   }
   std::cout << "    " << compared << " values compared with the CPU reference\n";
   CHECK(compared > 1500);
