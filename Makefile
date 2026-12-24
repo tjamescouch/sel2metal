@@ -53,6 +53,7 @@ CORE_CPP := \
 	src/autodiff.cpp \
 	src/msl_codegen.cpp \
 	src/cuda_codegen.cpp \
+	src/wgsl_codegen.cpp \
 	src/exec_cpu.cpp \
 	src/solvers.cpp
 
@@ -206,6 +207,12 @@ $(TEST_BIN): $(CORE_OBJS) $(BUILD)/test_main.o
 
 check-closed:
 	sh scripts/check_closed.sh
+
+# make check-wgsl: emit WGSL for the examples and have naga compile it
+# (WGSL_REQUIRE_NAGA=1 to fail when naga is not installed)
+.PHONY: check-wgsl
+check-wgsl: $(BIN)
+	BIN=$(BIN) sh scripts/check_wgsl_compile.sh
 
 # make conformance: sel's conformance suite ($$SEL_REPO/conformance/suite.json),
 # every case on the CPU reference. tests/conformance_gaps.txt lists what

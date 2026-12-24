@@ -10,6 +10,7 @@
 #include "parser.hpp"
 #include "printer.hpp"
 #include "solvers.hpp"
+#include "wgsl_codegen.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -97,7 +98,7 @@ void print_usage(std::ostream& os) {
              ? "  (built with FORCE_GPU_COMPUTATION: every graph runs on Metal; --backend cpu is an error)\n"
              : "")
      << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cuda-f64|cuda-df64|cuda-f32|cuda-tc|cpu] [--out out.npz]\n"
-     << "  sel2metal emit  <file.sel> [target] [-o out.metal|out.cu] [--target metal|cuda] [--precision df64|f64|f32] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
+     << "  sel2metal emit  <file.sel> [target] [-o out.metal|out.cu|out.wgsl] [--target metal|cuda|wgsl] [--precision df64|f64|f32] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal ir    <file.sel> [target] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal parse <file.sel> [--unicode]\n"
      << "  sel2metal info\n";
@@ -149,7 +150,7 @@ int main(int argc, char** argv) {
 #else
     std::cout << "sel2metal 0.2.0 (C++20 / Objective-C++ / Metal.framework + Accelerate.framework)\n";
 #endif
-    std::cout << "Codegen targets: metal (df64, f32), cuda (f64, f32, df64)\n";
+    std::cout << "Codegen targets: metal (df64, f32), cuda (f64, f32, df64), wgsl (f32)\n";
     std::cout << "Metal GPU available: " << (metal_gpu_available() ? "yes" : "no") << " ("
               << metal_device_name() << ")\n";
     std::cout << "CUDA GPU available:  " << (cuda_gpu_available() ? "yes" : "no") << " ("
@@ -307,11 +308,14 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "emit") {
-      if (emit_target != "metal" && emit_target != "cuda") {
-        throw std::runtime_error("unknown --target '" + emit_target + "' (expected metal or cuda)");
+      if (emit_target != "metal" && emit_target != "cuda" && emit_target != "wgsl") {
+        throw std::runtime_error("unknown --target '" + emit_target +
+                                 "' (expected metal, cuda or wgsl)");
       }
       CodegenOptions cg;
-      std::string eff_prec = prec_str.empty() ? (emit_target == "cuda" ? "f64" : "df64") : prec_str;
+      std::string eff_prec = !prec_str.empty() ? prec_str
+                             : emit_target == "cuda" ? "f64"
+                             : emit_target == "wgsl" ? "f32" : "df64";
       cg.precision = parse_precision(eff_prec);
       std::vector<const IRGraph*> graphs;
       std::vector<std::string> names;
@@ -319,7 +323,9 @@ int main(int argc, char** argv) {
         graphs.push_back(t.kind == TaskKind::Evaluate ? &t.forward_graph : &t.val_grad_graph);
         names.push_back(t.name);
       }
-      const std::string all_src = emit_targets_source(graphs, names, emit_target == "cuda", cg);
+      const std::string all_src = emit_target == "wgsl"
+                                      ? emit_wgsl_targets_source(graphs, names, cg)
+                                      : emit_targets_source(graphs, names, emit_target == "cuda", cg);
       if (!out_path.empty()) {
         write_text_file(out_path, all_src);
       } else {

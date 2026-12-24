@@ -239,6 +239,39 @@ cd web && python3 -m http.server 8000     # then open http://localhost:8000
 - Nothing under `src/` knows about a page; the document is touched only by
   `web/page.mjs`.
 
+### WGSL for WebGPU: emit only, so far
+
+`sel2metal emit <file.sel> --target wgsl` writes WGSL compute shaders in
+float32, one module with one entry point a kernel. Nothing runs them yet:
+there is no WebGPU runtime in this repository, and `--backend webgpu-f32`
+does not exist. What is checked is that the module is one a WebGPU
+implementation accepts.
+
+- **Emitted**: constants, parameters and inputs; every elementwise operation
+  (fused into its reader, as on Metal and CUDA); `where`, broadcast, permute;
+  sums, products, maxima, minima and log-sum-exp along an axis; softmax;
+  matrix product; slice and concatenation.
+- **Refused by name, not emitted yet**: batched matrix product, gather,
+  scatter-add, one-hot, argmax, and recurrences (`Scan`). `kmeans.sel` and
+  `recurrence.sel` are refused for the first and the last.
+- **Float32 only.** WGSL has no float64; `--precision f64` and `df64` are
+  refused.
+- **Eight buffers a kernel.** A WebGPU shader may bind 8 storage buffers
+  unless the device offers more. Where CUDA fuses an expression into one
+  kernel that reads 14, the WGSL emitter splits it so that none reads more
+  than 7 and writes 1.
+- **Checked by a WGSL compiler**: `make check-wgsl` emits the examples and
+  runs [naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga) over each
+  module (`cargo install naga-cli`; CI pins 27.0.0). The test suite checks
+  the structure without one: an entry point a step, bindings numbered from
+  0 with one writable output, dispatch sizes within WebGPU's defaults.
+- **Not checked: the numbers.** No emitted kernel has been executed. The
+  kernels follow the CUDA ones operation for operation, with these
+  differences where WGSL has no equivalent: a maximum starts from the first
+  element (no infinity literal), "finite" is `|a| <= 3.4028234e38`, `erf`,
+  `log1p` and `expm1` are written out, and `pow` of a negative base with a
+  whole exponent is computed from the positive one.
+
 ## [`examples/`](examples/README.md): Side-by-Side Visual & Performance Comparison vs `sel`
 
 Modeled after `sellab/examples`, [`examples/README.md`](examples/README.md)

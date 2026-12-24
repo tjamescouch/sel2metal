@@ -18,6 +18,14 @@ if [ "$CUDA_EMITTERS" != "src/cuda_codegen.cpp" ]; then
   exit 1
 fi
 
+# 2b. Only src/wgsl_codegen.cpp may emit WGSL compute entry points.
+WGSL_EMITTERS=$(grep -rn "@compute @workgroup_size" src/ tools/ tests/ | cut -d: -f1 | sort -u || true)
+if [ "$WGSL_EMITTERS" != "src/wgsl_codegen.cpp" ]; then
+  echo "FAIL (T3): expected src/wgsl_codegen.cpp as the sole WGSL kernel emitter, got:" >&2
+  echo "$WGSL_EMITTERS" >&2
+  exit 1
+fi
+
 # 3. Zero Python, JAX, or MPSGraph hooks anywhere in src/ or tools/.
 FORBIDDEN=$(grep -rn -E "Python\.h|pybind11|MPSGraph|popen\(|system\(.*python" src/ tools/ || true)
 if [ -n "$FORBIDDEN" ]; then
@@ -34,4 +42,4 @@ if [ -n "$PY_FILES" ]; then
   exit 1
 fi
 
-echo "check-closed: PASS (sole emitters: src/msl_codegen.cpp, src/cuda_codegen.cpp; zero Python/JAX/MPSGraph dependencies)"
+echo "check-closed: PASS (sole emitters: src/msl_codegen.cpp, src/cuda_codegen.cpp, src/wgsl_codegen.cpp; zero Python/JAX/MPSGraph dependencies)"

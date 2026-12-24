@@ -51,6 +51,14 @@ jobs:
             echo "ERROR: metal --precision f64 should be refused"; exit 1
           fi
 
+      - name: Emitted WGSL compiles (naga, pinned)
+        run: |
+          cargo install naga-cli --version 27.0.0 --locked --root "$RUNNER_TEMP/naga"
+          NAGA="$RUNNER_TEMP/naga/bin/naga" WGSL_REQUIRE_NAGA=1 make PORTABLE=1 check-wgsl
+          if ./build-portable/sel2metal emit examples/ols.sel w_ols --target wgsl --precision f64 >/dev/null 2>&1; then
+            echo "ERROR: wgsl --precision f64 should be refused"; exit 1
+          fi
+
       - name: Keep the fuzzer's outcomes, to compare with a Mac's
         if: always()
         uses: actions/upload-artifact@v4
