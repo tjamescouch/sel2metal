@@ -32,6 +32,13 @@ struct alignas(16) MslUInt3 {
   uint32_t pad;
 };
 
+struct alignas(16) MslUInt4 {
+  uint32_t x;
+  uint32_t y;
+  uint32_t z;
+  uint32_t w;
+};
+
 inline Df64Host double_to_df64(double d) {
   if (!std::isfinite(d)) {
     return Df64Host{static_cast<float>(d), 0.0f};
@@ -123,6 +130,10 @@ struct StepRuntime {
 struct PlanRuntime {
   std::vector<id<MTLBuffer>> buffers;
   std::vector<StepRuntime> steps;
+  size_t logical_buffers = 0;
+  size_t physical_buffers = 0;
+  size_t logical_bytes = 0;
+  size_t physical_bytes = 0;
 };
 
 }  // namespace
@@ -156,6 +167,8 @@ struct MetalCompiledGraph::Impl {
   id<MTLComputePipelineState> pso_bwd_shift_adj = nil;
   id<MTLComputePipelineState> pso_adam_step = nil;
   id<MTLComputePipelineState> pso_sgd_step = nil;
+  id<MTLComputePipelineState> pso_chunk_sum_sq = nil;
+  id<MTLComputePipelineState> pso_finalize_clip_scale = nil;
 
   std::unique_ptr<PlanRuntime> root_rt;
   std::vector<id<MTLBuffer>> opt_m_bufs;
@@ -200,33 +213,208 @@ struct MetalCompiledGraph::Impl {
     return pso;
   }
 
-  std::unique_ptr<PlanRuntime> init_plan_runtime(const MetalGraphPlan& plan) {
+  size_t aligned_buffer_bytes(int64_t numel) const {
+    return static_cast<size_t>(std::max<int64_t>(
+        16, std::max<int64_t>(1, numel) * static_cast<int64_t>(elem_bytes())));
+  }
+
+  std::unique_ptr<PlanRuntime> init_plan_runtime(const MetalGraphPlan& plan,
+                                                 const std::vector<int>& extra_pinned = {}) {
     auto rt = std::make_unique<PlanRuntime>();
-    rt->buffers.resize(plan.buffers.size(), nil);
-    for (size_t i = 0; i < plan.buffers.size(); ++i) {
-      const auto& spec = plan.buffers[i];
-      id<MTLBuffer> buf = alloc_shared_buffer(spec.numel);
-      if (spec.is_const) {
-        write_host_to_mtl_buffer(buf, compiled.precision, spec.const_values);
-      }
-      rt->buffers[i] = buf;
+    const size_t B = plan.buffers.size();
+    const size_t S = plan.steps.size();
+    rt->buffers.resize(B, nil);
+    rt->logical_buffers = B;
+    for (size_t i = 0; i < B; ++i) {
+      rt->logical_bytes += aligned_buffer_bytes(plan.buffers[i].numel);
     }
 
-    rt->steps.resize(plan.steps.size());
-    for (size_t i = 0; i < plan.steps.size(); ++i) {
+    if (!compiled.reuse_buffers || S == 0 || B == 0) {
+      for (size_t i = 0; i < B; ++i) {
+        const auto& spec = plan.buffers[i];
+        id<MTLBuffer> buf = alloc_shared_buffer(spec.numel);
+        if (spec.is_const) {
+          write_host_to_mtl_buffer(buf, compiled.precision, spec.const_values);
+        }
+        rt->buffers[i] = buf;
+        rt->physical_buffers += 1;
+        rt->physical_bytes += aligned_buffer_bytes(spec.numel);
+      }
+    } else {
+      std::vector<char> pinned(B, 0);
+      auto mark_pin = [&](int bid) {
+        if (bid >= 0 && static_cast<size_t>(bid) < B) {
+          pinned[static_cast<size_t>(bid)] = 1;
+        }
+      };
+      for (size_t i = 0; i < B; ++i) {
+        if (plan.buffers[i].is_const) pinned[i] = 1;
+      }
+      for (int bid : plan.param_bufs) mark_pin(bid);
+      for (const auto& kv : plan.input_bufs) mark_pin(kv.second);
+      for (int bid : plan.output_bufs) mark_pin(bid);
+      for (int bid : extra_pinned) mark_pin(bid);
+
+      const int S_int = static_cast<int>(S);
+      std::vector<int> first_step(B, S_int);
+      std::vector<int> last_step(B, -1);
+      auto touch = [&](int bid, int s_idx) {
+        if (bid >= 0 && static_cast<size_t>(bid) < B && !pinned[static_cast<size_t>(bid)]) {
+          size_t u = static_cast<size_t>(bid);
+          if (s_idx < first_step[u]) first_step[u] = s_idx;
+          if (s_idx > last_step[u]) last_step[u] = s_idx;
+        }
+      };
+
+      for (int s_idx = 0; s_idx < S_int; ++s_idx) {
+        const auto& st = plan.steps[static_cast<size_t>(s_idx)];
+        if (st.kind == MetalStep::Kind::Kernel) {
+          for (int bid : st.buffer_args) touch(bid, s_idx);
+        } else if (st.kind == MetalStep::Kind::Scan) {
+          touch(st.init_window_buf, s_idx);
+          touch(st.ys_buf, s_idx);
+          for (int bid : st.outer_seq_bufs) touch(bid, s_idx);
+          for (int bid : st.outer_cap_bufs) touch(bid, s_idx);
+        } else if (st.kind == MetalStep::Kind::ScanBwd) {
+          touch(st.init_window_buf, s_idx);
+          touch(st.ys_buf, s_idx);
+          touch(st.d_ys_buf, s_idx);
+          touch(st.packed_out_buf, s_idx);
+          for (int bid : st.outer_seq_bufs) touch(bid, s_idx);
+          for (int bid : st.outer_cap_bufs) touch(bid, s_idx);
+        }
+      }
+
+      std::vector<std::vector<int>> starts_at(S);
+      std::vector<std::vector<int>> ends_at(S);
+      for (size_t i = 0; i < B; ++i) {
+        if (!pinned[i] && last_step[i] >= first_step[i]) {
+          starts_at[static_cast<size_t>(first_step[i])].push_back(static_cast<int>(i));
+          ends_at[static_cast<size_t>(last_step[i])].push_back(static_cast<int>(i));
+        }
+      }
+      for (size_t s_idx = 0; s_idx < S; ++s_idx) {
+        auto& vec = starts_at[s_idx];
+        std::sort(vec.begin(), vec.end(), [&](int a, int b) {
+          int64_t na = plan.buffers[static_cast<size_t>(a)].numel;
+          int64_t nb = plan.buffers[static_cast<size_t>(b)].numel;
+          return (na != nb) ? (na > nb) : (a < b);
+        });
+      }
+
+      std::vector<int64_t> slot_max_numel;
+      std::vector<int> free_slots;
+      std::vector<int> buf_to_slot(B, -1);
+
+      for (size_t s_idx = 0; s_idx < S; ++s_idx) {
+        for (int bid : starts_at[s_idx]) {
+          int64_t ne = std::max<int64_t>(1, plan.buffers[static_cast<size_t>(bid)].numel);
+          int chosen_pos = -1;
+          int64_t best_cap = -1;
+          // 1. Best-fit free slot with capacity in [ne, 4 * ne]
+          for (size_t fi = 0; fi < free_slots.size(); ++fi) {
+            int64_t cap = slot_max_numel[static_cast<size_t>(free_slots[fi])];
+            if (cap >= ne && cap <= ne * 4 && (chosen_pos < 0 || cap < best_cap)) {
+              chosen_pos = static_cast<int>(fi);
+              best_cap = cap;
+            }
+          }
+          // 2. Growable free slot with capacity in [ne / 4, ne)
+          if (chosen_pos < 0) {
+            for (size_t fi = 0; fi < free_slots.size(); ++fi) {
+              int64_t cap = slot_max_numel[static_cast<size_t>(free_slots[fi])];
+              if (cap < ne && cap * 4 >= ne && (chosen_pos < 0 || cap > best_cap)) {
+                chosen_pos = static_cast<int>(fi);
+                best_cap = cap;
+              }
+            }
+          }
+          int sl = -1;
+          if (chosen_pos >= 0) {
+            sl = free_slots[static_cast<size_t>(chosen_pos)];
+            free_slots[static_cast<size_t>(chosen_pos)] = free_slots.back();
+            free_slots.pop_back();
+            if (slot_max_numel[static_cast<size_t>(sl)] < ne) {
+              slot_max_numel[static_cast<size_t>(sl)] = ne;
+            }
+          } else {
+            sl = static_cast<int>(slot_max_numel.size());
+            slot_max_numel.push_back(ne);
+          }
+          buf_to_slot[static_cast<size_t>(bid)] = sl;
+        }
+        // Release buffers whose final reader finished at step s_idx strictly AFTER starts_at[s_idx]
+        for (int bid : ends_at[s_idx]) {
+          free_slots.push_back(buf_to_slot[static_cast<size_t>(bid)]);
+        }
+      }
+
+      std::vector<id<MTLBuffer>> slot_bufs(slot_max_numel.size(), nil);
+      for (size_t sl = 0; sl < slot_max_numel.size(); ++sl) {
+        slot_bufs[sl] = alloc_shared_buffer(slot_max_numel[sl]);
+        rt->physical_buffers += 1;
+        rt->physical_bytes += aligned_buffer_bytes(slot_max_numel[sl]);
+      }
+
+      for (size_t i = 0; i < B; ++i) {
+        const auto& spec = plan.buffers[i];
+        if (pinned[i]) {
+          id<MTLBuffer> buf = alloc_shared_buffer(spec.numel);
+          if (spec.is_const) {
+            write_host_to_mtl_buffer(buf, compiled.precision, spec.const_values);
+          }
+          rt->buffers[i] = buf;
+          rt->physical_buffers += 1;
+          rt->physical_bytes += aligned_buffer_bytes(spec.numel);
+        } else if (buf_to_slot[i] >= 0) {
+          rt->buffers[i] = slot_bufs[static_cast<size_t>(buf_to_slot[i])];
+        } else {
+          // Dead unreferenced transient buffer: allocate minimal 1-element placeholder
+          rt->buffers[i] = alloc_shared_buffer(1);
+          rt->physical_buffers += 1;
+          rt->physical_bytes += aligned_buffer_bytes(1);
+        }
+      }
+    }
+
+    rt->steps.resize(S);
+    for (size_t i = 0; i < S; ++i) {
       const auto& st = plan.steps[i];
       auto& srt = rt->steps[i];
       if (st.kind == MetalStep::Kind::Kernel) {
         build_pso(st.kernel_name);
       } else if (st.kind == MetalStep::Kind::Scan) {
-        srt.sub_rt = init_plan_runtime(*st.sub_plan);
+        std::vector<int> sub_pins = {st.sub_carry_in_buf, st.sub_step_out_buf};
+        sub_pins.insert(sub_pins.end(), st.sub_seq_in_bufs.begin(), st.sub_seq_in_bufs.end());
+        sub_pins.insert(sub_pins.end(), st.sub_cap_in_bufs.begin(), st.sub_cap_in_bufs.end());
+        srt.sub_rt = init_plan_runtime(*st.sub_plan, sub_pins);
         srt.scratch_carry = alloc_shared_buffer(st.scan_lag * st.scan_carry_dim);
+        rt->logical_buffers += srt.sub_rt->logical_buffers + 1;
+        rt->physical_buffers += srt.sub_rt->physical_buffers + 1;
+        rt->logical_bytes +=
+            srt.sub_rt->logical_bytes + aligned_buffer_bytes(st.scan_lag * st.scan_carry_dim);
+        rt->physical_bytes +=
+            srt.sub_rt->physical_bytes + aligned_buffer_bytes(st.scan_lag * st.scan_carry_dim);
       } else if (st.kind == MetalStep::Kind::ScanBwd) {
-        srt.sub_rt = init_plan_runtime(*st.sub_plan);
-        srt.full_traj =
-            alloc_shared_buffer((st.scan_lag + st.scan_steps) * st.scan_carry_dim);
-        srt.adj_carry = alloc_shared_buffer(st.scan_lag * st.scan_carry_dim);
-        srt.next_adj = alloc_shared_buffer(st.scan_lag * st.scan_carry_dim);
+        std::vector<int> sub_pins = {st.sub_carry_in_buf, st.sub_dy_in_buf,
+                                     st.sub_d_carry_out_buf};
+        sub_pins.insert(sub_pins.end(), st.sub_seq_in_bufs.begin(), st.sub_seq_in_bufs.end());
+        sub_pins.insert(sub_pins.end(), st.sub_cap_in_bufs.begin(), st.sub_cap_in_bufs.end());
+        sub_pins.insert(sub_pins.end(), st.sub_d_seq_out_bufs.begin(),
+                        st.sub_d_seq_out_bufs.end());
+        sub_pins.insert(sub_pins.end(), st.sub_d_cap_out_bufs.begin(),
+                        st.sub_d_cap_out_bufs.end());
+        srt.sub_rt = init_plan_runtime(*st.sub_plan, sub_pins);
+        int64_t ft_n = (st.scan_lag + st.scan_steps) * st.scan_carry_dim;
+        int64_t kd_n = st.scan_lag * st.scan_carry_dim;
+        srt.full_traj = alloc_shared_buffer(ft_n);
+        srt.adj_carry = alloc_shared_buffer(kd_n);
+        srt.next_adj = alloc_shared_buffer(kd_n);
+        size_t aux_bytes = aligned_buffer_bytes(ft_n) + 2 * aligned_buffer_bytes(kd_n);
+        rt->logical_buffers += srt.sub_rt->logical_buffers + 3;
+        rt->physical_buffers += srt.sub_rt->physical_buffers + 3;
+        rt->logical_bytes += srt.sub_rt->logical_bytes + aux_bytes;
+        rt->physical_bytes += srt.sub_rt->physical_bytes + aux_bytes;
       }
     }
     return rt;
@@ -312,11 +500,48 @@ struct MetalCompiledGraph::Impl {
     dispatch_1d(enc, kd_total);
   }
 
+  void encode_chunk_sum_sq(id<MTLComputeCommandEncoder> enc,
+                           id<MTLBuffer> g_buf,
+                           id<MTLBuffer> partial_sq_buf,
+                           uint32_t count,
+                           uint32_t out_base_idx,
+                           uint32_t num_groups) {
+    if (count == 0 || num_groups == 0) return;
+    MslUInt3 info{count, out_base_idx, num_groups * 256u, 0};
+    [enc setComputePipelineState:pso_chunk_sum_sq];
+    [enc setBuffer:g_buf offset:0 atIndex:0];
+    [enc setBuffer:partial_sq_buf offset:0 atIndex:1];
+    [enc setBytes:&info length:sizeof(MslUInt3) atIndex:2];
+    [enc dispatchThreadgroups:MTLSizeMake(num_groups, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+  }
+
+  void encode_finalize_clip_scale(id<MTLComputeCommandEncoder> enc,
+                                  id<MTLBuffer> partial_sq_buf,
+                                  id<MTLBuffer> clip_scale_buf,
+                                  double max_norm,
+                                  uint32_t num_partials) {
+    [enc setComputePipelineState:pso_finalize_clip_scale];
+    [enc setBuffer:partial_sq_buf offset:0 atIndex:0];
+    [enc setBuffer:clip_scale_buf offset:0 atIndex:1];
+    if (compiled.precision == Precision::F32) {
+      float hp[2] = {static_cast<float>(max_norm), 1e-12f};
+      [enc setBytes:hp length:sizeof(hp) atIndex:2];
+    } else {
+      Df64Host hp[2] = {double_to_df64(max_norm), double_to_df64(1e-12)};
+      [enc setBytes:hp length:sizeof(hp) atIndex:2];
+    }
+    [enc setBytes:&num_partials length:sizeof(uint32_t) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+  }
+
   void encode_adam_step(id<MTLComputeCommandEncoder> enc,
                         id<MTLBuffer> x_buf,
                         id<MTLBuffer> g_buf,
                         id<MTLBuffer> m_buf,
                         id<MTLBuffer> v_buf,
+                        id<MTLBuffer> clip_scale_buf,
                         double lr,
                         double b1,
                         double om_b1,
@@ -327,7 +552,8 @@ struct MetalCompiledGraph::Impl {
                         double eps,
                         double lo_v,
                         double hi_v,
-                        const MslUInt3& meta) {
+                        double wd_keep,
+                        const MslUInt4& meta) {
     if (meta.x == 0) return;
     [enc setComputePipelineState:pso_adam_step];
     [enc setBuffer:x_buf offset:0 atIndex:0];
@@ -335,43 +561,54 @@ struct MetalCompiledGraph::Impl {
     [enc setBuffer:m_buf offset:0 atIndex:2];
     [enc setBuffer:v_buf offset:0 atIndex:3];
     if (compiled.precision == Precision::F32) {
-      float hp[10] = {static_cast<float>(lr),    static_cast<float>(b1),
-                      static_cast<float>(om_b1), static_cast<float>(b2),
-                      static_cast<float>(om_b2), static_cast<float>(bc1),
-                      static_cast<float>(bc2),   static_cast<float>(eps),
-                      static_cast<float>(lo_v),  static_cast<float>(hi_v)};
+      float hp[11] = {static_cast<float>(lr),      static_cast<float>(b1),
+                      static_cast<float>(om_b1),   static_cast<float>(b2),
+                      static_cast<float>(om_b2),   static_cast<float>(bc1),
+                      static_cast<float>(bc2),     static_cast<float>(eps),
+                      static_cast<float>(lo_v),    static_cast<float>(hi_v),
+                      static_cast<float>(wd_keep)};
       [enc setBytes:hp length:sizeof(hp) atIndex:4];
     } else {
-      Df64Host hp[10] = {double_to_df64(lr),    double_to_df64(b1),
-                         double_to_df64(om_b1), double_to_df64(b2),
-                         double_to_df64(om_b2), double_to_df64(bc1),
-                         double_to_df64(bc2),   double_to_df64(eps),
-                         double_to_df64(lo_v),  double_to_df64(hi_v)};
+      Df64Host hp[11] = {double_to_df64(lr),      double_to_df64(b1),
+                         double_to_df64(om_b1),   double_to_df64(b2),
+                         double_to_df64(om_b2),   double_to_df64(bc1),
+                         double_to_df64(bc2),     double_to_df64(eps),
+                         double_to_df64(lo_v),    double_to_df64(hi_v),
+                         double_to_df64(wd_keep)};
       [enc setBytes:hp length:sizeof(hp) atIndex:4];
     }
-    [enc setBytes:&meta length:sizeof(MslUInt3) atIndex:5];
+    [enc setBytes:&meta length:sizeof(MslUInt4) atIndex:5];
+    [enc setBuffer:clip_scale_buf offset:0 atIndex:6];
     dispatch_1d(enc, meta.x);
   }
 
   void encode_sgd_step(id<MTLComputeCommandEncoder> enc,
                        id<MTLBuffer> x_buf,
                        id<MTLBuffer> g_buf,
+                       id<MTLBuffer> m_buf,
+                       id<MTLBuffer> clip_scale_buf,
                        double lr,
                        double lo_v,
                        double hi_v,
-                       const MslUInt3& meta) {
+                       double wd_keep,
+                       double momentum,
+                       const MslUInt4& meta) {
     if (meta.x == 0) return;
     [enc setComputePipelineState:pso_sgd_step];
     [enc setBuffer:x_buf offset:0 atIndex:0];
     [enc setBuffer:g_buf offset:0 atIndex:1];
+    [enc setBuffer:m_buf offset:0 atIndex:2];
     if (compiled.precision == Precision::F32) {
-      float hp[3] = {static_cast<float>(lr), static_cast<float>(lo_v), static_cast<float>(hi_v)};
-      [enc setBytes:hp length:sizeof(hp) atIndex:2];
+      float hp[5] = {static_cast<float>(lr), static_cast<float>(lo_v), static_cast<float>(hi_v),
+                     static_cast<float>(wd_keep), static_cast<float>(momentum)};
+      [enc setBytes:hp length:sizeof(hp) atIndex:3];
     } else {
-      Df64Host hp[3] = {double_to_df64(lr), double_to_df64(lo_v), double_to_df64(hi_v)};
-      [enc setBytes:hp length:sizeof(hp) atIndex:2];
+      Df64Host hp[5] = {double_to_df64(lr), double_to_df64(lo_v), double_to_df64(hi_v),
+                        double_to_df64(wd_keep), double_to_df64(momentum)};
+      [enc setBytes:hp length:sizeof(hp) atIndex:3];
     }
-    [enc setBytes:&meta length:sizeof(MslUInt3) atIndex:3];
+    [enc setBytes:&meta length:sizeof(MslUInt4) atIndex:4];
+    [enc setBuffer:clip_scale_buf offset:0 atIndex:5];
     dispatch_1d(enc, meta.x);
   }
 
@@ -573,6 +810,8 @@ MetalCompiledGraph::MetalCompiledGraph(const IRGraph& g, const CompiledMSL& comp
     impl_->pso_bwd_shift_adj = impl_->build_pso("k_util_bwd_shift_adj");
     impl_->pso_adam_step = impl_->build_pso("k_util_adam_step");
     impl_->pso_sgd_step = impl_->build_pso("k_util_sgd_step");
+    impl_->pso_chunk_sum_sq = impl_->build_pso("k_util_chunk_sum_sq");
+    impl_->pso_finalize_clip_scale = impl_->build_pso("k_util_finalize_clip_scale");
 
     impl_->root_rt = impl_->init_plan_runtime(impl_->compiled.root_plan);
     cached.pipelines = impl_->pipelines;
@@ -584,6 +823,10 @@ MetalCompiledGraph::MetalCompiledGraph(MetalCompiledGraph&&) noexcept = default;
 MetalCompiledGraph& MetalCompiledGraph::operator=(MetalCompiledGraph&&) noexcept = default;
 
 Precision MetalCompiledGraph::precision() const { return impl_->compiled.precision; }
+size_t MetalCompiledGraph::logical_buffer_count() const { return impl_->root_rt->logical_buffers; }
+size_t MetalCompiledGraph::physical_buffer_count() const { return impl_->root_rt->physical_buffers; }
+size_t MetalCompiledGraph::logical_buffer_bytes() const { return impl_->root_rt->logical_bytes; }
+size_t MetalCompiledGraph::physical_buffer_bytes() const { return impl_->root_rt->physical_bytes; }
 
 std::vector<std::vector<double>> MetalCompiledGraph::run(const ExecutionInputs& in) {
   @autoreleasepool {
@@ -636,6 +879,9 @@ void MetalCompiledGraph::run_first_order_steps(
     double beta1,
     double beta2,
     double eps,
+    double weight_decay,
+    double grad_clip,
+    const std::vector<char>& param_decay_mask,
     const std::vector<MetalParamBounds>& param_bounds,
     double* flat_x,
     double* flat_m,
@@ -675,12 +921,16 @@ void MetalCompiledGraph::run_first_order_steps(
       throw std::runtime_error("MetalCompiledGraph::run_first_order_steps: total_dim mismatch");
     }
 
-    // 1. Upload initial parameters and (for Adam) first/second moments once
-    if (is_adam && impl_->opt_m_bufs.size() != P) {
+    // 1. Upload initial parameters and first/second moments once
+    if (impl_->opt_m_bufs.size() != P) {
       impl_->opt_m_bufs.resize(P, nil);
-      impl_->opt_v_bufs.resize(P, nil);
       for (size_t p = 0; p < P; ++p) {
         impl_->opt_m_bufs[p] = impl_->alloc_shared_buffer(static_cast<int64_t>(sizes[p]));
+      }
+    }
+    if (is_adam && impl_->opt_v_bufs.size() != P) {
+      impl_->opt_v_bufs.resize(P, nil);
+      for (size_t p = 0; p < P; ++p) {
         impl_->opt_v_bufs[p] = impl_->alloc_shared_buffer(static_cast<int64_t>(sizes[p]));
       }
     }
@@ -688,8 +938,8 @@ void MetalCompiledGraph::run_first_order_steps(
       int p_bid = plan.param_bufs[p];
       write_host_ptr_to_mtl_buffer(rt.buffers[static_cast<size_t>(p_bid)], 0, prec,
                                    flat_x + offsets[p], sizes[p]);
+      write_host_ptr_to_mtl_buffer(impl_->opt_m_bufs[p], 0, prec, flat_m + offsets[p], sizes[p]);
       if (is_adam) {
-        write_host_ptr_to_mtl_buffer(impl_->opt_m_bufs[p], 0, prec, flat_m + offsets[p], sizes[p]);
         write_host_ptr_to_mtl_buffer(impl_->opt_v_bufs[p], 0, prec, flat_v + offsets[p], sizes[p]);
       }
     }
@@ -726,6 +976,25 @@ void MetalCompiledGraph::run_first_order_steps(
         grad_scratch[p] = impl_->alloc_shared_buffer(static_cast<int64_t>(sizes[p]));
       }
     }
+
+    const bool use_clip = (grad_clip > 0.0);
+    std::vector<uint32_t> clip_groups(P, 0);
+    std::vector<uint32_t> clip_offsets(P, 0);
+    uint32_t total_clip_partials = 0;
+    if (use_clip) {
+      for (size_t p = 0; p < P; ++p) {
+        clip_offsets[p] = total_clip_partials;
+        if (counts_u32[p] > 0) {
+          uint32_t g_cnt = std::min<uint32_t>(16u, (counts_u32[p] + 255u) / 256u);
+          clip_groups[p] = std::max<uint32_t>(1u, g_cnt);
+          total_clip_partials += clip_groups[p];
+        }
+      }
+    }
+    id<MTLBuffer> partial_sq_buf =
+        use_clip ? impl_->alloc_shared_buffer(std::max<int64_t>(1, total_clip_partials)) : nil;
+    id<MTLBuffer> clip_scale_buf = impl_->alloc_shared_buffer(1);
+    write_host_to_mtl_buffer(clip_scale_buf, prec, {1.0});
 
     // 3. Double-buffered GPU command loop: zero per-step weight/gradient host marshaling
     struct StepHP {
@@ -790,6 +1059,19 @@ void MetalCompiledGraph::run_first_order_steps(
           }
         }
 
+        if (use_clip) {
+          for (size_t p = 0; p < P; ++p) {
+            if (counts_u32[p] == 0) continue;
+            id<MTLBuffer> g_buf = (grad_scratch[p] != nil)
+                                      ? grad_scratch[p]
+                                      : rt.buffers[static_cast<size_t>(plan.output_bufs[2 + p])];
+            impl_->encode_chunk_sum_sq(enc, g_buf, partial_sq_buf, counts_u32[p], clip_offsets[p],
+                                       clip_groups[p]);
+          }
+          impl_->encode_finalize_clip_scale(enc, partial_sq_buf, clip_scale_buf, grad_clip,
+                                            total_clip_partials);
+        }
+
         const auto& shp = batch_hp[static_cast<size_t>(s)];
         for (size_t p = 0; p < P; ++p) {
           id<MTLBuffer> x_buf = rt.buffers[static_cast<size_t>(plan.param_bufs[p])];
@@ -800,14 +1082,19 @@ void MetalCompiledGraph::run_first_order_steps(
           const double hi_v = param_bounds[p].upper;
           const uint32_t has_lo = std::isfinite(lo_v) ? 1u : 0u;
           const uint32_t has_hi = std::isfinite(hi_v) ? 1u : 0u;
-          MslUInt3 meta{counts_u32[p], has_lo, has_hi, 0};
+          const bool do_wd =
+              (weight_decay > 0.0) && (p < param_decay_mask.size() && param_decay_mask[p] != 0);
+          const double wd_keep = do_wd ? (1.0 - shp.lr * weight_decay) : 1.0;
+          const uint32_t flags = (use_clip ? 1u : 0u) | (do_wd ? 2u : 0u);
+          MslUInt4 meta{counts_u32[p], has_lo, has_hi, flags};
           if (is_adam) {
             impl_->encode_adam_step(enc, x_buf, g_buf, impl_->opt_m_bufs[p], impl_->opt_v_bufs[p],
-                                    shp.lr, beta1, om_b1, beta2, om_b2, shp.bc1, shp.bc2, eps,
-                                    has_lo ? lo_v : 0.0, has_hi ? hi_v : 0.0, meta);
+                                    clip_scale_buf, shp.lr, beta1, om_b1, beta2, om_b2, shp.bc1,
+                                    shp.bc2, eps, has_lo ? lo_v : 0.0, has_hi ? hi_v : 0.0,
+                                    wd_keep, meta);
           } else {
-            impl_->encode_sgd_step(enc, x_buf, g_buf, shp.lr, has_lo ? lo_v : 0.0,
-                                   has_hi ? hi_v : 0.0, meta);
+            impl_->encode_sgd_step(enc, x_buf, g_buf, impl_->opt_m_bufs[p], clip_scale_buf, shp.lr,
+                                   has_lo ? lo_v : 0.0, has_hi ? hi_v : 0.0, wd_keep, 0.9, meta);
           }
         }
       }
@@ -832,8 +1119,8 @@ void MetalCompiledGraph::run_first_order_steps(
       int p_bid = plan.param_bufs[p];
       read_mtl_buffer_to_host_ptr(rt.buffers[static_cast<size_t>(p_bid)], prec,
                                   flat_x + offsets[p], sizes[p]);
+      read_mtl_buffer_to_host_ptr(impl_->opt_m_bufs[p], prec, flat_m + offsets[p], sizes[p]);
       if (is_adam) {
-        read_mtl_buffer_to_host_ptr(impl_->opt_m_bufs[p], prec, flat_m + offsets[p], sizes[p]);
         read_mtl_buffer_to_host_ptr(impl_->opt_v_bufs[p], prec, flat_v + offsets[p], sizes[p]);
       }
     }

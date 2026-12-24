@@ -210,6 +210,23 @@ std::vector<int> union_batch_axes(const std::vector<int>& a, const std::vector<i
   return out;
 }
 
+int64_t batch_axes_numel(const std::vector<int>& b, const AxisRegistry& reg) {
+  int64_t n = 1;
+  for (int ax : b) n *= std::max<int64_t>(1, reg.size(ax));
+  return n;
+}
+
+// Preserves the batch-axis layout of the larger batched operand so broadcasting a small
+// mask/bias (e.g. `M[i, j] - q[h, i] . k[h, j]` or `alibi[h, i, j] - q[h, i] . k[h, j]`)
+// onto a 4D attention tensor never triggers a giant 4D Permute.
+std::vector<int> preferred_batch_union(const std::vector<int>& a, const std::vector<int>& b,
+                                       const AxisRegistry& reg) {
+  if (batch_axes_numel(b, reg) > batch_axes_numel(a, reg)) {
+    return union_batch_axes(b, a);
+  }
+  return union_batch_axes(a, b);
+}
+
 bool axes_disjoint(const std::vector<int>& a, const std::vector<int>& b) {
   for (int x : a) {
     if (std::find(b.begin(), b.end(), x) != b.end()) return false;
@@ -256,7 +273,7 @@ BatchedTensor broadcast_item_to(IRGraph& g, const BatchedTensor& t, const Shape&
 std::pair<BatchedTensor, BatchedTensor> align_pair(IRGraph& g, const BatchedTensor& a,
                                                    const BatchedTensor& b,
                                                    const AxisRegistry& reg) {
-  std::vector<int> ub = union_batch_axes(a.batch_axes, b.batch_axes);
+  std::vector<int> ub = preferred_batch_union(a.batch_axes, b.batch_axes, reg);
   BatchedTensor aa = align_batch_axes(g, a, ub, reg);
   BatchedTensor bb = align_batch_axes(g, b, ub, reg);
   Shape target_item = broadcast_item_shapes(aa.item_shape(g), bb.item_shape(g));
@@ -486,10 +503,19 @@ struct ThunkEntry {
   uint64_t cached_epoch = 0;
   size_t cached_min_nodes = 0;
   std::optional<LVal> graph_cached = std::nullopt;
+  // The body of a plain definition (`u = ...`, `u[k: 0..4] = ...`), kept so
+  // that a subscript can be asked whether it is a whole number.
+  ExprPtr def_body = nullptr;
   explicit ThunkEntry(std::function<LVal()> fn) : compute(std::move(fn)) {}
 };
 
 static thread_local IRGraph* g_current_env_graph = nullptr;
+
+struct LEnv;
+// Every environment made while a Lowerer is alive. A definition's thunk holds
+// the environment it was written in and that environment holds the thunk, so
+// none of them would ever be freed: the Lowerer empties them all when it goes.
+static thread_local std::vector<std::weak_ptr<LEnv>>* g_env_registry = nullptr;
 
 struct LEnv : public std::enable_shared_from_this<LEnv> {
   std::unordered_map<std::string, LVal> vars;
@@ -501,6 +527,7 @@ struct LEnv : public std::enable_shared_from_this<LEnv> {
     auto c = std::make_shared<LEnv>();
     c->parent = shared_from_this();
     c->created_graph = g_current_env_graph;
+    if (g_env_registry) g_env_registry->push_back(c);
     return c;
   }
 
@@ -773,6 +800,9 @@ class Lowerer {
   bool non_smooth_seen = false;
   int probe_depth = 0;
   int quad_override = 0;
+  // which draw this is, in the order the program makes them: the noise is
+  // the same on every run, and does not depend on what else the process ran
+  uint64_t mc_draws = 0;
   int batch_override = 0;
   int samples_override = 64;
   uint64_t param_seed_counter = 1001;
@@ -850,7 +880,39 @@ class Lowerer {
   // Side-table mapping cloned Expr* -> `where` definitions
   std::unordered_map<const Expr*, std::vector<SDef>> expr_where_map;
 
+  std::vector<std::weak_ptr<LEnv>> envs_made;
+  std::vector<std::weak_ptr<LEnv>>* outer_envs = nullptr;
+
+  ~Lowerer() {
+    g_env_registry = outer_envs;
+    // take each environment's contents out before destroying them, so that a
+    // thunk dying cannot reach back into a map that is being emptied
+    std::vector<std::unordered_map<std::string, std::shared_ptr<ThunkEntry>>> thunks;
+    std::vector<std::unordered_map<std::string, LVal>> vars;
+    for (auto& w : envs_made) {
+      if (auto e = w.lock()) {
+        thunks.push_back(std::move(e->thunks));
+        vars.push_back(std::move(e->vars));
+        e->thunks.clear();
+        e->vars.clear();
+      }
+    }
+    for (auto& t : thunks) {
+      for (auto& kv : t) {
+        if (kv.second) {
+          kv.second->compute = nullptr;
+          kv.second->plain_cached.reset();
+          kv.second->graph_cached.reset();
+        }
+      }
+    }
+  }
+  Lowerer(const Lowerer&) = delete;
+  Lowerer& operator=(const Lowerer&) = delete;
+
   Lowerer(const DataMap& d, LowerOptions o) : ext_data(d), opts(std::move(o)) {
+    outer_envs = g_env_registry;
+    g_env_registry = &envs_made;
     param_seed_counter = 1001 + static_cast<uint64_t>(opts.seed) * 10007ULL;
     draw_seed_counter = 7001 + static_cast<uint64_t>(opts.seed) * 9973ULL;
   }
@@ -1134,6 +1196,7 @@ class Lowerer {
   //   builtins -> prelude -> ext_data -> program_defs (+ published_vars fallback in lookup)
   LEnvPtr make_root_env() {
     auto builtins_env = std::make_shared<LEnv>();
+    if (g_env_registry) g_env_registry->push_back(builtins_env);
     const char* builtins[] = {
         "relu",    "tanh",     "exp",      "log",       "log1p",    "expm1",   "sqrt",
         "sigmoid", "softplus", "abs",      "sin",       "cos",      "erf",     "atan2",
@@ -1413,6 +1476,9 @@ class Lowerer {
             }
             return eval_single_def(gdefs[0], env);
           }});
+      if (gdefs.size() == 1 && !gdefs[0].params.has_value()) {
+        env->thunks[name]->def_body = gdefs[0].body;
+      }
     }
   }
 
@@ -4000,8 +4066,8 @@ class Lowerer {
       BatchedTensor c = require_tensor(args[0], "select");
       BatchedTensor a = require_tensor(args[1], "select");
       BatchedTensor b = require_tensor(args[2], "select");
-      std::vector<int> ub = union_batch_axes(union_batch_axes(c.batch_axes, a.batch_axes),
-                                             b.batch_axes);
+      std::vector<int> ub = preferred_batch_union(
+          preferred_batch_union(c.batch_axes, a.batch_axes, axes), b.batch_axes, axes);
       c = align_batch_axes(*g, c, ub, axes);
       a = align_batch_axes(*g, a, ub, axes);
       b = align_batch_axes(*g, b, ub, axes);
@@ -4175,10 +4241,21 @@ class Lowerer {
       BatchedTensor x = require_tensor(args[0], name);
       Shape is = x.item_shape(*g);
       if (is.empty()) throw RefuseError(name + "(x) requires rank >= 1");
-      int last_ax = static_cast<int>(g->node(x.val).shape.size()) - 1;
       BatchedTensor out;
-      out.val = (name == "softmax") ? ir_softmax(*g, x.val, last_ax)
-                                    : ir_reduce(*g, OpKind::ReduceLse, x.val, last_ax, false);
+      if (name == "softmax") {
+        int last_ax = static_cast<int>(g->node(x.val).shape.size()) - 1;
+        out.val = ir_softmax(*g, x.val, last_ax);
+      } else {
+        ValueId xv = x.val;
+        if (is.size() > 1) {
+          Shape fs = g->node(xv).shape;
+          Shape flat_s(fs.begin(), fs.begin() + static_cast<ptrdiff_t>(x.batch_axes.size()));
+          flat_s.push_back(shape_numel(is));
+          xv = ir_reshape(*g, xv, flat_s);
+        }
+        int last_ax = static_cast<int>(g->node(xv).shape.size()) - 1;
+        out.val = ir_reduce(*g, OpKind::ReduceLse, xv, last_ax, false);
+      }
       out.batch_axes = x.batch_axes;
       return out;
     }
@@ -4225,7 +4302,7 @@ class Lowerer {
                           format_shape(y_item));
       }
       int64_t V = l_item[0];
-      std::vector<int> ub = union_batch_axes(logits.batch_axes, label.batch_axes);
+      std::vector<int> ub = preferred_batch_union(logits.batch_axes, label.batch_axes, axes);
       logits = align_batch_axes(*g, logits, ub, axes);
       label = align_batch_axes(*g, label, ub, axes);
 
@@ -4626,6 +4703,84 @@ class Lowerer {
     return eval_arith(node.op, left, right);
   }
 
+  // Is this subscript a whole number? sel keeps whole numbers and reals
+  // apart and refuses a real subscript; everything here is a double, so the
+  // answer is read from how the subscript is written. `no` is sure: a
+  // literal with a point, a division, an unknown, a definition that is one of
+  // those, a constant with a fractional value. `yes` is a whole literal, an
+  // index, floor(...), and sums, differences, products and powers of those.
+  // Anything else is `unknown`, and is let through as before.
+  enum class Whole { yes, no, unknown };
+
+  static Whole both_whole(Whole a, Whole b) {
+    if (a == Whole::no || b == Whole::no) return Whole::no;
+    return (a == Whole::yes && b == Whole::yes) ? Whole::yes : Whole::unknown;
+  }
+
+  Whole whole_value(const LVal& v) {
+    if (std::holds_alternative<SlotRefVal>(v.v) || std::holds_alternative<UninitVal>(v.v)) {
+      return Whole::no;                                     // an unknown is real
+    }
+    if (std::holds_alternative<ProbeVal>(v.v)) return Whole::yes;   // an index, being ranged
+    if (auto* bt = std::get_if<BatchedTensor>(&v.v)) {
+      if (bt->pure_axis_id >= 0) return Whole::yes;         // an index
+      auto is_whole = [](double x) { return std::isfinite(x) && x == std::floor(x); };
+      if (bt->scalar_const.has_value()) return is_whole(*bt->scalar_const) ? Whole::yes : Whole::no;
+      if (bt->host_const.has_value()) {
+        for (double x : *bt->host_const) {
+          if (!is_whole(x)) return Whole::no;
+        }
+        return Whole::yes;
+      }
+      if (bt->val >= 0 && g->node(bt->val).op == OpKind::Param) return Whole::no;
+    }
+    return Whole::unknown;
+  }
+
+  Whole wholeness(const ExprPtr& e, LEnv* env, int depth = 0) {
+    if (!e || depth > 16) return Whole::unknown;
+    if (auto* n = std::get_if<ENum>(&e->v)) {
+      return n->text.find_first_not_of("0123456789") == std::string::npos ? Whole::yes : Whole::no;
+    }
+    if (auto* n = std::get_if<ENeg>(&e->v)) return wholeness(n->expr, env, depth + 1);
+    if (auto* b = std::get_if<EBinOp>(&e->v)) {
+      if (b->op == "/") return Whole::no;
+      if (b->op == "+" || b->op == "-" || b->op == "*" || b->op == "^") {
+        return both_whole(wholeness(b->left, env, depth + 1), wholeness(b->right, env, depth + 1));
+      }
+      return Whole::unknown;
+    }
+    if (auto* a = std::get_if<EApp>(&e->v)) {               // 2 floor(x): a product
+      if (std::holds_alternative<ENum>(a->fn->v)) {
+        return both_whole(wholeness(a->fn, env, depth + 1), wholeness(a->arg, env, depth + 1));
+      }
+      return Whole::unknown;
+    }
+    if (auto* c = std::get_if<ECall>(&e->v)) {
+      if (auto* fn = std::get_if<EName>(&c->fn->v)) {
+        if (fn->id == "floor") return Whole::yes;
+        if (fn->id == "mod" && c->args.size() == 2) {
+          return both_whole(wholeness(c->args[0], env, depth + 1),
+                            wholeness(c->args[1], env, depth + 1));
+        }
+      }
+      return Whole::unknown;
+    }
+    if (auto* ix = std::get_if<EIndex>(&e->v)) return wholeness(ix->base, env, depth + 1);
+    if (auto* nm = std::get_if<EName>(&e->v)) {
+      for (LEnv* cur = env; cur; cur = cur->parent.get()) {
+        auto vit = cur->vars.find(nm->id);
+        if (vit != cur->vars.end()) return whole_value(vit->second);
+        auto tit = cur->thunks.find(nm->id);
+        if (tit != cur->thunks.end()) {
+          if (tit->second->def_body) return wholeness(tit->second->def_body, cur, depth + 1);
+          return Whole::unknown;
+        }
+      }
+    }
+    return Whole::unknown;
+  }
+
   LVal eval_index(const EIndex& node, const LEnvPtr& env) {
     LVal base_raw = eval(node.base, env);
     if (auto* rv = std::get_if<RecViewVal>(&base_raw.v)) {
@@ -4690,6 +4845,14 @@ class Lowerer {
         continue;
       }
 
+      if (!std::holds_alternative<EBinOp>(node.args[k]->v) ||
+          std::get<EBinOp>(node.args[k]->v).op != "..") {
+        if (wholeness(node.args[k], env.get()) == Whole::no) {
+          const std::string what = to_ascii(node.args[k]);
+          throw RefuseError(to_ascii(node.base) + "[...]: a subscript must be a whole number, and " +
+                            what + " is real; write floor(" + what + ") to round it down");
+        }
+      }
       LVal iv = eval(node.args[k], env);
       if (auto* pv = std::get_if<ProbeVal>(&iv.v)) {
         pv->rec->record(axis_len, pv->offset);
@@ -4735,6 +4898,12 @@ class Lowerer {
         cur.scalar_const.reset();
         cur.host_const.reset();
         continue;
+      }
+
+      // Case 1b: Static negative offset on a loop/range index (`v[t - 1]` with `t: 0..3`)
+      if (ibt.pure_axis_id >= 0 && ibt.pure_axis_offset < 0) {
+        throw RefuseError("index '" + to_ascii(node.args[k]) + "' goes below 0 in " +
+                          to_ascii(node.base) + "[" + to_ascii(node.args[k]) + "]");
       }
 
       // Case 2: Zero-copy batch-axis view `X[i]`
@@ -4785,14 +4954,7 @@ class Lowerer {
 
       // Fast O(N^2) gather path when `cur.batch_axes` and `ibt.batch_axes` are disjoint!
       if (axes_disjoint(cur.batch_axes, ibt.batch_axes)) {
-        Shape is_b = g->node(ibt.val).shape;
-        ValueId zero_i = ir_zeros(*g, is_b);
-        ValueId neg_m = ir_binary(*g, OpKind::CmpLt, ibt.val, zero_i);
-        ValueId wrapped = ir_where(
-            *g, neg_m,
-            ir_binary(*g, OpKind::Add, ibt.val, ir_full(*g, is_b, static_cast<double>(axis_len))),
-            ibt.val);
-        ValueId gathered = ir_gather(*g, cur.val, wrapped, ir_ax);
+        ValueId gathered = ir_gather(*g, cur.val, ibt.val, ir_ax);
         int nb_cur = static_cast<int>(cur.batch_axes.size());
         int nb_idx = static_cast<int>(ibt.batch_axes.size());
         if (item_pos > 0 && nb_idx > 0) {
@@ -5362,7 +5524,7 @@ class Lowerer {
 
       std::mt19937_64 rng(0xD1B54A32D192ED03ULL ^
                            (static_cast<uint64_t>(opts.seed + 37) * 0x94D049BB133111EBULL) ^
-                           reinterpret_cast<uintptr_t>(bind_key));
+                           (++mc_draws * 0x9E3779B97F4A7C15ULL));
       std::vector<double> eps_vals(static_cast<size_t>(shape_numel(z_full_s)));
       if (is_normal) {
         std::normal_distribution<double> nd(0.0, 1.0);
@@ -5663,6 +5825,16 @@ class Lowerer {
         spec.measure_rows = static_cast<int>(eval_int_const(opt.value, env));
       } else if (opt.key == "warmup") {
         spec.warmup_steps = static_cast<int>(eval_int_const(opt.value, env));
+      } else if (opt.key == "wd") {
+        spec.weight_decay = eval_float_const(opt.value, env);
+        if (spec.weight_decay < 0.0 || !std::isfinite(spec.weight_decay)) {
+          throw RefuseError("wd (weight decay) must be a finite non-negative scalar");
+        }
+      } else if (opt.key == "clip") {
+        spec.grad_clip = eval_float_const(opt.value, env);
+        if (spec.grad_clip < 0.0 || !std::isfinite(spec.grad_clip)) {
+          throw RefuseError("clip (gradient L2 norm clip) must be a finite non-negative scalar");
+        }
       } else if (opt.key == "decay") {
         if (auto* nm = std::get_if<EName>(&opt.value->v)) {
           if (nm->id == "cosine") {
@@ -5696,6 +5868,20 @@ class Lowerer {
       } else {
         throw RefuseError("strategy option '" + opt.key + "' is not supported in sel2metal");
       }
+    }
+    bool has_first_order = false;
+    bool has_rule = false;
+    for (const auto& st_spec : spec.stages) {
+      if (st_spec.method == "adam" || st_spec.method == "sgd") has_first_order = true;
+      if (st_spec.method == "rule") has_rule = true;
+    }
+    if (spec.rule_steps > 0 && !has_rule) {
+      throw RefuseError("strategy option 'steps' requires 'via rule(...)'");
+    }
+    if (!has_first_order &&
+        (spec.warmup_steps > 0 || spec.cosine_decay || spec.weight_decay > 0.0 ||
+         spec.grad_clip > 0.0)) {
+      throw RefuseError("options warmup, decay, wd, and clip require a first-order solver (adam or sgd)");
     }
     return spec;
   }
@@ -5901,6 +6087,13 @@ class Lowerer {
       walk_expr(diff_expr, [&](const ExprPtr& e) {
         auto* call = std::get_if<ECall>(&e->v);
         if (!call || call->args.size() != n_axes) return;
+        bool mentions_u = false;
+        walk_expr(call->fn, [&](const ExprPtr& sub) {
+          if (auto* fnm = std::get_if<EName>(&sub->v); fnm && fnm->id == primary_cheb->name) {
+            mentions_u = true;
+          }
+        });
+        if (!mentions_u) return;
         for (size_t k = 0; k < n_axes; ++k) {
           auto* nm = std::get_if<EName>(&call->args[k]->v);
           if (!nm || axis_taken[k]) continue;
@@ -6608,8 +6801,8 @@ class Lowerer {
         }
         if (!s->explicit_start.has_value()) {
           s->explicit_start = found_td->values;
+          ++preloaded_from_ext_count;
         }
-        ++preloaded_from_ext_count;
       }
 
       if (const TensorData* found_m = lookup_ext_tensor(
@@ -6668,6 +6861,19 @@ class Lowerer {
         throw RefuseError("external optimizer scalar 'opt_min_lr_ratio' must lie in [0, 1]");
       }
       target.strategy.opt_min_lr_ratio = *min_lr_v;
+    }
+    if (auto wd_v =
+            lookup_opt_scalar("opt_weight_decay", "opt::weight_decay", "opt_weight_decay")) {
+      if (*wd_v < 0.0) {
+        throw RefuseError("external optimizer scalar 'opt_weight_decay' must be >= 0");
+      }
+      target.strategy.weight_decay = *wd_v;
+    }
+    if (auto clip_v = lookup_opt_scalar("opt_grad_clip", "opt::grad_clip", "opt_grad_clip")) {
+      if (*clip_v < 0.0) {
+        throw RefuseError("external optimizer scalar 'opt_grad_clip' must be >= 0");
+      }
+      target.strategy.grad_clip = *clip_v;
     }
     bool all_slots_preloaded =
         !decision_slots.empty() && (preloaded_from_ext_count == decision_slots.size());
@@ -6842,7 +7048,7 @@ class Lowerer {
 
     // Expose selection where-helpers (e.g. `u(x, y)` in soapfilm, `phi(x)` in solitons)
     // into fallback scope when they don't shadow top-level definitions!
-    if (!sv.where_defs.empty()) {
+    if (!sv.where_defs.empty() && !opts.post_solve_sel.empty()) {
       auto where_env = env->child();
       bind_defs(where_env, sv.where_defs);
       for (const auto& wd : sv.where_defs) {

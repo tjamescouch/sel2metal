@@ -20,3 +20,58 @@ jobs:
           else
             make test
           fi
+
+  # The same sources with no Apple framework: the CPU reference on Linux,
+  # linked with OpenBLAS and LAPACK. No Metal, so no GPU check here.
+  portable:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone sel for its conformance suite
+        run: git clone --depth 1 https://github.com/tjamescouch/sel ../sel
+      - name: BLAS, LAPACK and zlib
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev liblapack-dev zlib1g-dev
+      - name: Build, conformance suite, witness fuzzer
+        run: SEL_REPO="$PWD/../sel" make -j4 portable-check
+      - name: The backend says which BLAS it is
+        run: |
+          printf 'f = @[x: [2]] (x[0] - 1)^2 + (x[1] + 2)^2 + x[0] * x[1]\nf via newton\n' > /tmp/q.sel
+          ./build-portable/sel2metal run /tmp/q.sel | tee /tmp/q.out
+          grep -q 'backend: "cpu-openblas-f64"' /tmp/q.out
+          grep -q 'status: stationary' /tmp/q.out
+      - name: Verify Metal and CUDA shader emission on Linux
+        run: |
+          for p in f64 f32 df64; do
+            ./build-portable/sel2metal emit examples/ols.sel w_ols --target cuda --precision "$p" -o "/tmp/ols_${p}.cu"
+            grep -q '__global__ void ' "/tmp/ols_${p}.cu"
+          done
+          ./build-portable/sel2metal emit examples/ols.sel w_ols --target metal --precision df64 -o /tmp/ols_df64.metal
+          grep -q 'kernel void ' /tmp/ols_df64.metal
+          if ./build-portable/sel2metal emit examples/ols.sel w_ols --target metal --precision f64 >/dev/null 2>&1; then
+            echo "ERROR: metal --precision f64 should be refused"; exit 1
+          fi
+
+      - name: Keep the fuzzer's outcomes, to compare with a Mac's
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: certfuzz-ubuntu
+          path: build-portable/certfuzz.jsonl
+
+  # Compile emitted CUDA (.cu) shaders across local + sibling sel programs to
+  # real PTX with NVIDIA's nvcc (runs on CPU-only Ubuntu runner; no GPU needed).
+  cuda-nvcc:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone sel corpus
+        run: git clone --depth 1 https://github.com/tjamescouch/sel ../sel
+      - name: Install OpenBLAS, LAPACK, zlib, and CUDA toolkit (nvcc + NVRTC + Driver stub)
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev liblapack-dev zlib1g-dev nvidia-cuda-toolkit
+      - name: Build portable & CUDA=1 sel2metal targets (Driver API + NVRTC compile/link check)
+        run: |
+          make -j4
+          make CUDA=1 -j4 build-cuda/sel2metal build-cuda/test_sel2metal build-cuda/conformance build-cuda/certfuzz
+          make CUDA=1 FORCE_GPU=1 -j4 build-cuda-gpu/sel2metal build-cuda-gpu/test_sel2metal
+      - name: Compile emitted CUDA kernels (f64, f32, df64) to PTX with nvcc
+        run: SEL_REPO="$PWD/../sel" BIN=./build-portable/sel2metal sh scripts/check_cuda_nvcc.sh

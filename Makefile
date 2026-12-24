@@ -6,6 +6,23 @@ LDFLAGS  := -framework Foundation -framework Metal -framework Accelerate -framew
 
 BUILD    := build
 
+# make PORTABLE=1 <target>: a build with no Apple framework in it, for a machine
+# that has none (it is the default on Linux). The CPU reference is all there
+# is: Metal is a stub that reports no GPU (src/metal_stub.cpp), Accelerate and
+# dispatch are the stand-ins in portable/, and image files are not decoded.
+# BLAS and LAPACK come from OpenBLAS and LAPACK on Linux (libopenblas-dev,
+# liblapack-dev, zlib1g-dev) and from Accelerate on a Mac, where PORTABLE=1 is
+# only a way to check this build without a Linux machine. Its targets are
+# sel2metal, conformance and fuzz; `make PORTABLE=1 portable-check` runs them.
+# It builds in build-portable/, which `make clean` does not know about.
+UNAME := $(shell uname -s)
+ifneq ($(UNAME),Darwin)
+PORTABLE := 1
+endif
+ifeq ($(CUDA),1)
+PORTABLE := 1
+endif
+
 # make FORCE_GPU=1 <target>: a build in which no graph is ever sent to the CPU
 # (see built_to_force_gpu in src/solvers.hpp). It has its own build directory,
 # and its bench and gallery write to examples-gpu/, not over examples/.
@@ -23,12 +40,51 @@ CORE_CPP := \
 	src/lower.cpp \
 	src/autodiff.cpp \
 	src/msl_codegen.cpp \
+	src/cuda_codegen.cpp \
 	src/exec_cpu.cpp \
 	src/solvers.cpp
+
+ifeq ($(CUDA),1)
+CORE_CPP += src/cuda_runtime.cpp
+else
+CORE_CPP += src/cuda_stub.cpp
+endif
 
 CORE_MM  := \
 	src/data_loader.mm \
 	src/metal_runtime.mm
+
+ifeq ($(PORTABLE),1)
+ifeq ($(CUDA),1)
+BUILD       := $(if $(filter 1,$(FORCE_GPU)),build-cuda-gpu,build-cuda)
+CUDA_HOME   ?= $(if $(wildcard /usr/local/cuda/include/cuda.h),/usr/local/cuda,/usr)
+CUDA_INC    := $(if $(wildcard $(CUDA_HOME)/include/cuda.h),-I$(CUDA_HOME)/include,)
+CUDA_LIB    := $(if $(wildcard $(CUDA_HOME)/lib64),-L$(CUDA_HOME)/lib64,) \
+               $(if $(wildcard $(CUDA_HOME)/lib64/stubs),-L$(CUDA_HOME)/lib64/stubs,) \
+               $(if $(wildcard $(CUDA_HOME)/targets/x86_64-linux/lib),-L$(CUDA_HOME)/targets/x86_64-linux/lib,) \
+               $(if $(wildcard $(CUDA_HOME)/targets/x86_64-linux/lib/stubs),-L$(CUDA_HOME)/targets/x86_64-linux/lib/stubs,) \
+               $(if $(wildcard /usr/lib/x86_64-linux-gnu/stubs),-L/usr/lib/x86_64-linux-gnu/stubs,) \
+               $(if $(wildcard /usr/lib/aarch64-linux-gnu/stubs),-L/usr/lib/aarch64-linux-gnu/stubs,)
+else
+BUILD       := $(if $(filter 1,$(FORCE_GPU)),build-portable-gpu,build-portable)
+endif
+CXXFLAGS    := $(filter-out -DACCELERATE_NEW_LAPACK,$(CXXFLAGS)) -DSEL2METAL_PORTABLE -Iportable $(CUDA_INC)
+CORE_CPP    += src/metal_stub.cpp
+CORE_MM     := src/data_loader.mm
+ifeq ($(UNAME),Darwin)
+LDFLAGS     := -framework Accelerate -lz
+else
+CXX         := c++
+CXXFLAGS    += -DSEL2METAL_CPU_LABEL='"cpu-openblas-f64"'
+LDFLAGS     := $(CUDA_LIB) $(if $(filter 1,$(CUDA)),-lcuda -lnvrtc,) -lopenblas -llapack -lz -lpthread
+endif
+# .mm files are plain C++ here
+OBJCXX      := $(CXX)
+OBJCXXFLAGS := $(CXXFLAGS) -x c++
+LINK        := $(CXX) $(CXXFLAGS)
+else
+LINK        := $(OBJCXX) $(OBJCXXFLAGS)
+endif
 
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(CORE_CPP)) \
              $(patsubst src/%.mm,$(BUILD)/%.mm.o,$(CORE_MM))
@@ -38,7 +94,7 @@ TEST_BIN    := $(BUILD)/test_sel2metal
 GEN_BIN     := $(BUILD)/gen_example_data
 GALLERY_BIN := $(BUILD)/make_gallery
 
-.PHONY: step all data test gallery bench check-closed clean clean-all fuzz conformance
+.PHONY: step all data test gallery bench check-closed clean clean-all fuzz conformance adversarial portable-check cuda-test
 
 all: $(BIN)
 
@@ -52,7 +108,7 @@ $(BUILD)/%.mm.o: src/%.mm | $(BUILD)
 	$(OBJCXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
 
 $(BIN): $(CORE_OBJS) $(BUILD)/main.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $^ $(LDFLAGS) -o $@
 
 $(BUILD)/gen_example_data.mm.o: tools/gen_example_data.mm | $(BUILD)
 	$(OBJCXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
@@ -72,7 +128,7 @@ $(BUILD)/certfuzz_main.o: tools/certfuzz_main.cpp tools/certfuzz.hpp tools/numpy
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(FUZZ_BIN): $(CORE_OBJS) $(BUILD)/certfuzz_main.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $^ $(LDFLAGS) -o $@
 
 # make fuzz FIRST=1000 N=200: N seeds of every family, one JSON line a case
 fuzz: $(FUZZ_BIN)
@@ -85,7 +141,7 @@ $(BUILD)/test_main.o: tests/test_main.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(TEST_BIN): $(CORE_OBJS) $(BUILD)/test_main.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $^ $(LDFLAGS) -o $@
 
 check-closed:
 	sh scripts/check_closed.sh
@@ -99,13 +155,16 @@ $(BUILD)/conformance.o: tests/conformance.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(CONF_BIN): $(CORE_OBJS) $(BUILD)/conformance.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $^ $(LDFLAGS) -o $@
 
 conformance: $(CONF_BIN)
 	./$(CONF_BIN) $(ONLY)
 
-# The conformance suite asks for the CPU reference, which a FORCE_GPU build
-# does not have, so it runs in the ordinary build only.
+adversarial: $(CONF_BIN)
+	./$(CONF_BIN) --suite adversarial $(ONLY)
+
+# The conformance and adversarial suites ask for the CPU reference, which a
+# FORCE_GPU build does not have, so they run in the ordinary build only.
 ifeq ($(FORCE_GPU),1)
 test: $(BIN) $(TEST_BIN) data check-closed
 	./$(TEST_BIN)
@@ -113,7 +172,17 @@ else
 test: $(BIN) $(TEST_BIN) $(CONF_BIN) data check-closed
 	./$(TEST_BIN)
 	./$(CONF_BIN)
+	./$(CONF_BIN) --suite adversarial
 endif
+
+# make PORTABLE=1 portable-check: what a portable build can be held to. The
+# closed-language check, sel's conformance and adversarial suites on the CPU
+# reference (SEL_REPO), and the witness fuzzer's first 40 seeds of every family.
+portable-check: $(BIN) $(CONF_BIN) $(FUZZ_BIN) check-closed
+	./$(CONF_BIN)
+	./$(CONF_BIN) --suite adversarial
+	./$(FUZZ_BIN) 0 40 > $(BUILD)/certfuzz.jsonl
+	@echo "certfuzz: $$(wc -l < $(BUILD)/certfuzz.jsonl) lines written to $(BUILD)/certfuzz.jsonl"
 
 gallery: $(GALLERY_BIN) data check-closed
 	BUILD=$(BUILD) FORCE_GPU=$(FORCE_GPU) sh scripts/make_gallery.sh
@@ -126,8 +195,18 @@ bench: $(GALLERY_BIN) data check-closed
 step: $(GALLERY_BIN) data
 	./$(GALLERY_BIN) step
 
+# make CUDA=1 cuda-test: full verification suite + conformance + adversarial +
+# certfuzz on Linux with NVIDIA CUDA Driver + NVRTC (requires build/sel_data or
+# portable fixtures; skips macOS CoreGraphics data generator).
+cuda-test: $(BIN) $(TEST_BIN) $(CONF_BIN) $(FUZZ_BIN) check-closed
+	./$(TEST_BIN)
+	./$(CONF_BIN)
+	./$(CONF_BIN) --suite adversarial
+	./$(FUZZ_BIN) 0 40 > $(BUILD)/certfuzz.jsonl
+	@echo "certfuzz: $$(wc -l < $(BUILD)/certfuzz.jsonl) lines written to $(BUILD)/certfuzz.jsonl"
+
 clean:
-	rm -rf build build-gpu out
+	rm -rf build build-gpu build-portable build-cuda build-cuda-gpu out
 
 clean-all: clean
 	rm -rf examples/files examples/manifest.json examples/benchmark.json

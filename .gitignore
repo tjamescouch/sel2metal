@@ -1,6 +1,7 @@
 # Build outputs, Metal shader artifacts, and generated synthetic data (build/sel_data/)
 build/
 build-gpu/
+build-portable/
 examples-gpu/
 out/
 *.o
@@ -8,6 +9,8 @@ out/
 *.air
 *.metallib
 *.metal
+*.cu
+*.ptx
 *.dSYM/
 
 # Cache, editors, and OS metadata

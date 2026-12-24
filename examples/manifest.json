@@ -1,8 +1,8 @@
 {
-  "sel_repo": "/private/tmp/claude-501/s/240435012827/scratchpad/ws/selfix",
+  "sel_repo": "/private/tmp/claude-501/s/240435012827/scratchpad/ws/seldoc",
   "active_backend": "metal-df64 (Apple M3 Ultra) + cpu-accelerate-f64",
-  "count": 70,
-  "total_solve_seconds": 136.4861,
+  "count": 73,
+  "total_solve_seconds": 412.6616,
   "examples": [
     {
       "name": "orbitals",
@@ -19,7 +19,7 @@
       "solver": "eigen",
       "objective": 3.800529105628,
       "grad_inf_norm": 3.9080e-13,
-      "solve_ms": 1190.20
+      "solve_ms": 1057.84
     },
     {
       "name": "vortex",
@@ -36,7 +36,7 @@
       "solver": "newton(30)",
       "objective": 0.000000006357,
       "grad_inf_norm": 5.1406e-16,
-      "solve_ms": 14.87
+      "solve_ms": 16.69
     },
     {
       "name": "turing",
@@ -53,7 +53,7 @@
       "solver": "",
       "objective": 0.000000000000,
       "grad_inf_norm": 0.0000e+00,
-      "solve_ms": 11357.89
+      "solve_ms": 9332.75
     },
     {
       "name": "reforming",
@@ -68,9 +68,9 @@
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "AL[lbfgs(2500)]",
-      "objective": -205.979100294016,
-      "grad_inf_norm": 1.4944e-13,
-      "solve_ms": 2.79
+      "objective": -205.979100294943,
+      "grad_inf_norm": 2.5617e-09,
+      "solve_ms": 3.84
     },
     {
       "name": "ring",
@@ -87,7 +87,7 @@
       "solver": "eigen",
       "objective": -0.879142457328,
       "grad_inf_norm": 2.2204e-15,
-      "solve_ms": 0.66
+      "solve_ms": 0.82
     },
     {
       "name": "maxwell",
@@ -97,14 +97,14 @@
       "image": "files/maxwell/maxwell.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/maxwell/maxwell.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/maxwell/README.md",
-      "status": "converged",
-      "program_changed": true,
-      "lines_removed": 1,
-      "lines_added": 1,
+      "status": "stationary",
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
       "solver": "newton(30)",
-      "objective": 0.000224896671,
-      "grad_inf_norm": 6.7835e-05,
-      "solve_ms": 1586.40
+      "objective": 0.000006772867,
+      "grad_inf_norm": 1.6537e-15,
+      "solve_ms": 37427.14
     },
     {
       "name": "choreo",
@@ -120,8 +120,8 @@
       "lines_added": 0,
       "solver": "lbfgs(2500)",
       "objective": 3.878980031356,
-      "grad_inf_norm": 1.9740e-13,
-      "solve_ms": 8.54
+      "grad_inf_norm": 2.5430e-10,
+      "solve_ms": 6.71
     },
     {
       "name": "soapfilm",
@@ -137,8 +137,8 @@
       "lines_added": 0,
       "solver": "lbfgs(100) >> newton(30)",
       "objective": 1.162415496743,
-      "grad_inf_norm": 5.9197e-17,
-      "solve_ms": 139.59
+      "grad_inf_norm": 6.6462e-17,
+      "solve_ms": 99.97
     },
     {
       "name": "schrodinger",
@@ -155,7 +155,7 @@
       "solver": "AL[newton(30)]",
       "objective": 0.948252691168,
       "grad_inf_norm": 4.5963e-14,
-      "solve_ms": 45.27
+      "solve_ms": 45.49
     },
     {
       "name": "tunneling",
@@ -172,7 +172,7 @@
       "solver": "AL[newton(30)]",
       "objective": 0.948252691167,
       "grad_inf_norm": 4.3680e-15,
-      "solve_ms": 87.84
+      "solve_ms": 84.66
     },
     {
       "name": "hydrogen",
@@ -189,7 +189,7 @@
       "solver": "newton(30)",
       "objective": -2.250000000000,
       "grad_inf_norm": 7.0731e-13,
-      "solve_ms": 54.50
+      "solve_ms": 52.62
     },
     {
       "name": "aufbau",
@@ -200,13 +200,13 @@
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/aufbau/aufbau.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/aufbau/README.md",
       "status": "stationary",
-      "program_changed": true,
-      "lines_removed": 7,
-      "lines_added": 7,
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
       "solver": "AL[newton(30)]",
-      "objective": -0.076856509645,
-      "grad_inf_norm": 8.7813e-13,
-      "solve_ms": 805.38
+      "objective": -0.076857135370,
+      "grad_inf_norm": 3.7280e-10,
+      "solve_ms": 5639.49
     },
     {
       "name": "helium",
@@ -223,7 +223,7 @@
       "solver": "eigen",
       "objective": -2.973880733078,
       "grad_inf_norm": 5.5378e-13,
-      "solve_ms": 1459.68
+      "solve_ms": 1190.23
     },
     {
       "name": "h2plus",
@@ -234,13 +234,13 @@
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/h2plus/h2plus.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/h2plus/README.md",
       "status": "stationary",
-      "program_changed": true,
-      "lines_removed": 2,
-      "lines_added": 2,
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
       "solver": "AL[newton(30)]",
-      "objective": -0.602634619031,
-      "grad_inf_norm": 1.0443e-11,
-      "solve_ms": 2110.83
+      "objective": -0.602634599357,
+      "grad_inf_norm": 8.7687e-10,
+      "solve_ms": 11030.97
     },
     {
       "name": "qbounce",
@@ -256,8 +256,8 @@
       "lines_added": 0,
       "solver": "AL[newton(30)]",
       "objective": 4.381671239286,
-      "grad_inf_norm": 3.3862e-15,
-      "solve_ms": 184.63
+      "grad_inf_norm": 6.2450e-15,
+      "solve_ms": 165.81
     },
     {
       "name": "solitons",
@@ -273,8 +273,8 @@
       "lines_added": 0,
       "solver": "lbfgs(400) >> newton(30)",
       "objective": 1.231445697625,
-      "grad_inf_norm": 8.8063e-11,
-      "solve_ms": 735.77
+      "grad_inf_norm": 6.5279e-11,
+      "solve_ms": 646.77
     },
     {
       "name": "bell",
@@ -291,7 +291,7 @@
       "solver": "AL[newton(30)]",
       "objective": 45.637078690876,
       "grad_inf_norm": 5.3291e-15,
-      "solve_ms": 11.97
+      "solve_ms": 13.52
     },
     {
       "name": "blowup",
@@ -308,7 +308,7 @@
       "solver": "newton(30)",
       "objective": 0.000000000000,
       "grad_inf_norm": 3.2477e-13,
-      "solve_ms": 28.43
+      "solve_ms": 29.88
     },
     {
       "name": "nls3d",
@@ -324,8 +324,8 @@
       "lines_added": 0,
       "solver": "newton(30)",
       "objective": 0.000004692776,
-      "grad_inf_norm": 3.1564e-10,
-      "solve_ms": 181.57
+      "grad_inf_norm": 1.4434e-10,
+      "solve_ms": 191.36
     },
     {
       "name": "stokes",
@@ -336,13 +336,13 @@
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/stokes/stokes.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/stokes/README.md",
       "status": "stationary",
-      "program_changed": true,
-      "lines_removed": 1,
-      "lines_added": 1,
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
       "solver": "AL[newton(30)]",
-      "objective": -0.004137571442,
-      "grad_inf_norm": 2.8966e-12,
-      "solve_ms": 1210.56
+      "objective": -0.004137573484,
+      "grad_inf_norm": 4.3817e-12,
+      "solve_ms": 2983.82
     },
     {
       "name": "trefoil",
@@ -353,13 +353,13 @@
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/trefoil/trefoil.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/trefoil/README.md",
       "status": "stationary",
-      "program_changed": true,
-      "lines_removed": 1,
-      "lines_added": 1,
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
       "solver": "newton(30)",
-      "objective": -0.000002490323,
-      "grad_inf_norm": 6.3239e-11,
-      "solve_ms": 1142.79
+      "objective": -0.000002491185,
+      "grad_inf_norm": 2.7105e-19,
+      "solve_ms": 9394.81
     },
     {
       "name": "pendulum",
@@ -376,7 +376,24 @@
       "solver": "AL[newton(30)]",
       "objective": 0.000000147931,
       "grad_inf_norm": 6.6922e-13,
-      "solve_ms": 26.82
+      "solve_ms": 27.60
+    },
+    {
+      "name": "magnet",
+      "category": "Physics and PDEs",
+      "sel_file": "magnet/magnet.sel",
+      "target": "sx",
+      "image": "files/magnet/magnet.png",
+      "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/magnet/magnet.png",
+      "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/magnet/README.md",
+      "status": "evaluated",
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
+      "solver": "",
+      "objective": 0.000000000000,
+      "grad_inf_norm": 0.0000e+00,
+      "solve_ms": 13792.42
     },
     {
       "name": "raytrace",
@@ -392,8 +409,8 @@
       "lines_added": 0,
       "solver": "lbfgs(2500)",
       "objective": 0.000000000000,
-      "grad_inf_norm": 7.6471e-13,
-      "solve_ms": 78.41
+      "grad_inf_norm": 9.0121e-13,
+      "solve_ms": 59.12
     },
     {
       "name": "ct",
@@ -403,14 +420,14 @@
       "image": "files/ct/ct.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/ct/ct.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/ct/README.md",
-      "status": "converged",
-      "program_changed": true,
-      "lines_removed": 2,
-      "lines_added": 2,
-      "solver": "lbfgs(55)",
-      "objective": 1.666555406238,
-      "grad_inf_norm": 5.1422e-04,
-      "solve_ms": 1137.90
+      "status": "stationary",
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
+      "solver": "lbfgs(2500)",
+      "objective": 1.666555040393,
+      "grad_inf_norm": 1.6615e-07,
+      "solve_ms": 4650.22
     },
     {
       "name": "dicom",
@@ -420,14 +437,14 @@
       "image": "files/dicom/dicom.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/dicom/dicom.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/dicom/README.md",
-      "status": "converged",
+      "status": "not converged",
       "program_changed": true,
       "lines_removed": 2,
       "lines_added": 2,
       "solver": "lbfgs(55)",
       "objective": 0.170659903287,
-      "grad_inf_norm": 4.8212e-05,
-      "solve_ms": 2250.98
+      "grad_inf_norm": 4.8213e-05,
+      "solve_ms": 30718.14
     },
     {
       "name": "xray",
@@ -443,8 +460,8 @@
       "lines_added": 0,
       "solver": "AL[lbfgs(2500) >> lbfgs(2500) >> newton(30) >> newton(30)]",
       "objective": 0.370518252567,
-      "grad_inf_norm": 7.0535e-13,
-      "solve_ms": 251.19
+      "grad_inf_norm": 4.4364e-13,
+      "solve_ms": 839.95
     },
     {
       "name": "denoise",
@@ -459,9 +476,26 @@
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "lbfgs(2500)",
-      "objective": 236.392555584835,
-      "grad_inf_norm": 2.0874e-08,
-      "solve_ms": 670.46
+      "objective": 236.392555584836,
+      "grad_inf_norm": 1.5378e-06,
+      "solve_ms": 227.34
+    },
+    {
+      "name": "thinfilm",
+      "category": "Imaging",
+      "sel_file": "thinfilm/thinfilm.sel",
+      "target": "red",
+      "image": "files/thinfilm/thinfilm.png",
+      "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/thinfilm/thinfilm.png",
+      "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/thinfilm/README.md",
+      "status": "evaluated",
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
+      "solver": "",
+      "objective": 0.000000000000,
+      "grad_inf_norm": 0.0000e+00,
+      "solve_ms": 59.07
     },
     {
       "name": "color",
@@ -478,7 +512,7 @@
       "solver": "AL[newton(30)]",
       "objective": 1.015373099973,
       "grad_inf_norm": 2.5709e-15,
-      "solve_ms": 11.57
+      "solve_ms": 12.42
     },
     {
       "name": "teapot",
@@ -495,7 +529,7 @@
       "solver": "",
       "objective": 0.000000000000,
       "grad_inf_norm": 0.0000e+00,
-      "solve_ms": 6354.67
+      "solve_ms": 99772.61
     },
     {
       "name": "schwarz",
@@ -511,8 +545,8 @@
       "lines_added": 0,
       "solver": "lbfgs(200)",
       "objective": 3.521604920304,
-      "grad_inf_norm": 6.8509e-13,
-      "solve_ms": 5691.01
+      "grad_inf_norm": 1.2657e-10,
+      "solve_ms": 5104.36
     },
     {
       "name": "dualcontour",
@@ -522,14 +556,14 @@
       "image": "files/dualcontour/dualcontour.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/dualcontour/dualcontour.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/dualcontour/README.md",
-      "status": "converged",
+      "status": "stationary",
       "program_changed": false,
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "lbfgs(300)",
-      "objective": 14.073698728867,
-      "grad_inf_norm": 2.0325e-06,
-      "solve_ms": 1734.55
+      "objective": 14.073698728577,
+      "grad_inf_norm": 7.8973e-14,
+      "solve_ms": 7200.10
     },
     {
       "name": "transport",
@@ -545,8 +579,8 @@
       "lines_added": 0,
       "solver": "lbfgs(2500)",
       "objective": 0.157407780383,
-      "grad_inf_norm": 1.2390e-10,
-      "solve_ms": 922.36
+      "grad_inf_norm": 6.4776e-10,
+      "solve_ms": 716.05
     },
     {
       "name": "elastica",
@@ -563,7 +597,7 @@
       "solver": "AL[newton(30)]",
       "objective": 10.461568989742,
       "grad_inf_norm": 2.6992e-15,
-      "solve_ms": 2.48
+      "solve_ms": 2.98
     },
     {
       "name": "catenoid",
@@ -579,8 +613,8 @@
       "lines_added": 0,
       "solver": "lbfgs(600) >> newton(30)",
       "objective": 5.991796975802,
-      "grad_inf_norm": 2.0521e-15,
-      "solve_ms": 110.88
+      "grad_inf_norm": 2.7570e-13,
+      "solve_ms": 6.44
     },
     {
       "name": "heavyfilm",
@@ -596,8 +630,8 @@
       "lines_added": 1,
       "solver": "newton(30)",
       "objective": 0.922297291479,
-      "grad_inf_norm": 2.0817e-17,
-      "solve_ms": 154.02
+      "grad_inf_norm": 2.7756e-17,
+      "solve_ms": 116.63
     },
     {
       "name": "arbitrage",
@@ -614,7 +648,7 @@
       "solver": "AL[lbfgs(2500)]",
       "objective": 0.003997362273,
       "grad_inf_norm": 3.8543e-16,
-      "solve_ms": 1.31
+      "solve_ms": 1.64
     },
     {
       "name": "allencahn",
@@ -625,13 +659,13 @@
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/allencahn/allencahn.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/allencahn/README.md",
       "status": "stationary",
-      "program_changed": true,
-      "lines_removed": 2,
-      "lines_added": 2,
-      "solver": "lbfgs(200) >> newton(30)",
-      "objective": 0.495513369549,
-      "grad_inf_norm": 1.6653e-16,
-      "solve_ms": 76.02
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
+      "solver": "lbfgs(500) >> newton(30)",
+      "objective": 0.495376411113,
+      "grad_inf_norm": 5.8564e-15,
+      "solve_ms": 145.45
     },
     {
       "name": "routes",
@@ -642,13 +676,13 @@
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/routes/routes.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/routes/README.md",
       "status": "stationary",
-      "program_changed": true,
-      "lines_removed": 4,
-      "lines_added": 4,
-      "solver": "lbfgs(160) >> newton(30)",
-      "objective": 1.335682254761,
-      "grad_inf_norm": 4.4409e-16,
-      "solve_ms": 54.62
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
+      "solver": "lbfgs(400) >> newton(30)",
+      "objective": 1.324450168553,
+      "grad_inf_norm": 6.6960e-16,
+      "solve_ms": 102.22
     },
     {
       "name": "geodesic",
@@ -659,13 +693,13 @@
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/geodesic/geodesic.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/geodesic/README.md",
       "status": "stationary",
-      "program_changed": true,
-      "lines_removed": 2,
-      "lines_added": 2,
-      "solver": "AL[lbfgs(220)]",
-      "objective": 7.111012605231,
-      "grad_inf_norm": 1.9378e-08,
-      "solve_ms": 572.70
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
+      "solver": "AL[lbfgs(2500)]",
+      "objective": 1.999976230014,
+      "grad_inf_norm": 6.8806e-09,
+      "solve_ms": 2349.72
     },
     {
       "name": "paths",
@@ -682,7 +716,7 @@
       "solver": "AL[lbfgs(2500)]",
       "objective": 62.016754355841,
       "grad_inf_norm": 7.1450e-08,
-      "solve_ms": 3321.20
+      "solve_ms": 3662.73
     },
     {
       "name": "tsp",
@@ -698,8 +732,8 @@
       "lines_added": 0,
       "solver": "lbfgs(2500)",
       "objective": -1.359398196683,
-      "grad_inf_norm": 3.6994e-12,
-      "solve_ms": 103.57
+      "grad_inf_norm": 1.3406e-08,
+      "solve_ms": 52.54
     },
     {
       "name": "curves",
@@ -715,8 +749,8 @@
       "lines_added": 0,
       "solver": "newton(30)",
       "objective": 0.530883770336,
-      "grad_inf_norm": 1.4572e-16,
-      "solve_ms": 3.73
+      "grad_inf_norm": 1.6653e-16,
+      "solve_ms": 4.01
     },
     {
       "name": "nosecone",
@@ -732,8 +766,8 @@
       "lines_added": 0,
       "solver": "lbfgs(800) >> newton(30)",
       "objective": 0.239557628866,
-      "grad_inf_norm": 2.5191e-16,
-      "solve_ms": 42.14
+      "grad_inf_norm": 7.2422e-16,
+      "solve_ms": 41.03
     },
     {
       "name": "swarm",
@@ -747,10 +781,27 @@
       "program_changed": true,
       "lines_removed": 0,
       "lines_added": 3,
-      "solver": "AL[lbfgs(420)]",
-      "objective": 0.131106718870,
-      "grad_inf_norm": 3.3667e-07,
-      "solve_ms": 12482.50
+      "solver": "AL[lbfgs(2500)]",
+      "objective": 0.131634474079,
+      "grad_inf_norm": 9.9906e-09,
+      "solve_ms": 11950.60
+    },
+    {
+      "name": "nurbs",
+      "category": "Geometry and motion",
+      "sel_file": "nurbs/nurbs.sel",
+      "target": "nurbs",
+      "image": "files/nurbs/nurbs.png",
+      "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/nurbs/nurbs.png",
+      "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/nurbs/README.md",
+      "status": "stationary",
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
+      "solver": "lbfgs(600) >> newton(30)",
+      "objective": 0.000353275061,
+      "grad_inf_norm": 1.5058e-13,
+      "solve_ms": 529.20
     },
     {
       "name": "merton",
@@ -760,14 +811,14 @@
       "image": "files/merton/merton.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/merton/merton.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/merton/README.md",
-      "status": "converged",
-      "program_changed": true,
-      "lines_removed": 1,
-      "lines_added": 2,
-      "solver": "adam(lr=0.008, steps=2500) >> lbfgs(200) >> newton(30)",
-      "objective": 0.000006784773,
-      "grad_inf_norm": 1.1760e-02,
-      "solve_ms": 849.71
+      "status": "not converged",
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
+      "solver": "adam(lr=0.003, steps=20000)",
+      "objective": 0.000005540036,
+      "grad_inf_norm": 2.7236e-02,
+      "solve_ms": 1925.95
     },
     {
       "name": "wiener",
@@ -777,14 +828,14 @@
       "image": "files/wiener/wiener.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/wiener/wiener.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/wiener/README.md",
-      "status": "converged",
-      "program_changed": true,
-      "lines_removed": 1,
-      "lines_added": 1,
-      "solver": "lbfgs(180)",
-      "objective": 0.000225372054,
-      "grad_inf_norm": 9.8005e-05,
-      "solve_ms": 1029.39
+      "status": "stationary",
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
+      "solver": "adam(lr=0.05, steps=1500) >> lbfgs(2500) >> adam(lr=0.001, steps=200)",
+      "objective": 0.000190777589,
+      "grad_inf_norm": 1.0253e-07,
+      "solve_ms": 44969.48
     },
     {
       "name": "frontier",
@@ -801,7 +852,7 @@
       "solver": "AL[lbfgs(2500)]",
       "objective": 0.016799228682,
       "grad_inf_norm": 1.0512e-13,
-      "solve_ms": 1.00
+      "solve_ms": 1.29
     },
     {
       "name": "kan",
@@ -811,14 +862,14 @@
       "image": "files/kan/kan.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/kan/kan.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/kan/README.md",
-      "status": "converged",
-      "program_changed": true,
-      "lines_removed": 1,
-      "lines_added": 1,
-      "solver": "lbfgs(700)",
-      "objective": 0.000030263136,
-      "grad_inf_norm": 7.2122e-03,
-      "solve_ms": 158.22
+      "status": "stationary",
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
+      "solver": "lbfgs(8000)",
+      "objective": 0.000001718626,
+      "grad_inf_norm": 1.7160e-09,
+      "solve_ms": 1005.36
     },
     {
       "name": "diffusion",
@@ -828,14 +879,14 @@
       "image": "files/diffusion/diffusion.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/diffusion/diffusion.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/diffusion/README.md",
-      "status": "converged",
+      "status": "not converged",
       "program_changed": false,
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "adam(lr=0.003, steps=2000)",
       "objective": 0.104050134165,
       "grad_inf_norm": 6.4898e-03,
-      "solve_ms": 2209.35
+      "solve_ms": 3885.93
     },
     {
       "name": "stories",
@@ -845,14 +896,14 @@
       "image": "files/stories/stories.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/stories/stories.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/stories/README.md",
-      "status": "converged",
+      "status": "not converged",
       "program_changed": false,
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "adam(lr=0.001, steps=350)",
-      "objective": 1.728999763727,
-      "grad_inf_norm": 2.7872e-02,
-      "solve_ms": 16023.90
+      "objective": 1.729918688536,
+      "grad_inf_norm": 2.6579e-02,
+      "solve_ms": 38966.96
     },
     {
       "name": "modern",
@@ -862,14 +913,14 @@
       "image": "files/modern/modern.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/modern/modern.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/modern/README.md",
-      "status": "converged",
+      "status": "not converged",
       "program_changed": false,
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "adam(lr=0.01, steps=500)",
       "objective": 0.479886784059,
       "grad_inf_norm": 9.4781e-03,
-      "solve_ms": 5856.26
+      "solve_ms": 3613.17
     },
     {
       "name": "video",
@@ -884,9 +935,9 @@
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "lbfgs(2500)",
-      "objective": 0.002947183512,
-      "grad_inf_norm": 6.5499e-11,
-      "solve_ms": 6354.87
+      "objective": 0.000409036966,
+      "grad_inf_norm": 1.5569e-14,
+      "solve_ms": 447.59
     },
     {
       "name": "circuit",
@@ -897,13 +948,13 @@
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/circuit/circuit.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/circuit/README.md",
       "status": "stationary",
-      "program_changed": true,
-      "lines_removed": 1,
-      "lines_added": 1,
-      "solver": "lbfgs(300) >> newton(30)",
-      "objective": 0.002764246999,
-      "grad_inf_norm": 4.8185e-13,
-      "solve_ms": 134.58
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
+      "solver": "lbfgs(1200) >> newton(30)",
+      "objective": 0.000437670987,
+      "grad_inf_norm": 7.8004e-13,
+      "solve_ms": 161.96
     },
     {
       "name": "tline",
@@ -920,7 +971,7 @@
       "solver": "AL[lbfgs(2500) >> newton(30)]",
       "objective": 0.000000000000,
       "grad_inf_norm": 5.6090e-15,
-      "solve_ms": 106.92
+      "solve_ms": 106.98
     },
     {
       "name": "overdrive",
@@ -931,13 +982,13 @@
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/overdrive/overdrive.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/overdrive/README.md",
       "status": "stationary",
-      "program_changed": true,
-      "lines_removed": 1,
-      "lines_added": 1,
-      "solver": "AL[lbfgs(250) >> newton(30)]",
-      "objective": 0.000000000001,
-      "grad_inf_norm": 3.5828e-15,
-      "solve_ms": 164.37
+      "program_changed": false,
+      "lines_removed": 0,
+      "lines_added": 0,
+      "solver": "AL[lbfgs(600) >> newton(30)]",
+      "objective": 0.000000000000,
+      "grad_inf_norm": 4.8616e-16,
+      "solve_ms": 607.68
     },
     {
       "name": "schmitt",
@@ -947,14 +998,14 @@
       "image": "files/schmitt/schmitt.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/schmitt/schmitt.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/schmitt/README.md",
-      "status": "converged",
+      "status": "stationary",
       "program_changed": true,
-      "lines_removed": 2,
-      "lines_added": 2,
-      "solver": "lbfgs(220)",
-      "objective": 0.006140044866,
-      "grad_inf_norm": 3.2138e-04,
-      "solve_ms": 30.25
+      "lines_removed": 1,
+      "lines_added": 1,
+      "solver": "lbfgs(1500) >> newton(30)",
+      "objective": 0.000025898779,
+      "grad_inf_norm": 1.1132e-15,
+      "solve_ms": 548.47
     },
     {
       "name": "pll",
@@ -970,8 +1021,8 @@
       "lines_added": 0,
       "solver": "lbfgs(2500)",
       "objective": 0.047823248632,
-      "grad_inf_norm": 9.5757e-15,
-      "solve_ms": 203.57
+      "grad_inf_norm": 1.4751e-12,
+      "solve_ms": 258.92
     },
     {
       "name": "lqr",
@@ -988,7 +1039,7 @@
       "solver": "newton(30)",
       "objective": 69.217901896977,
       "grad_inf_norm": 2.4425e-14,
-      "solve_ms": 34.38
+      "solve_ms": 43.53
     },
     {
       "name": "bec",
@@ -998,14 +1049,14 @@
       "image": "files/bec/bec.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/bec/bec.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/bec/README.md",
-      "status": "converged",
+      "status": "stationary",
       "program_changed": true,
       "lines_removed": 1,
       "lines_added": 1,
       "solver": "AL[lbfgs(360)]",
-      "objective": 2.626325077619,
-      "grad_inf_norm": 3.6321e-01,
-      "solve_ms": 17529.64
+      "objective": 2.626325080235,
+      "grad_inf_norm": 3.5495e-08,
+      "solve_ms": 6138.07
     },
     {
       "name": "codec",
@@ -1015,14 +1066,14 @@
       "image": "files/codec/codec.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/codec/codec.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/codec/README.md",
-      "status": "converged",
+      "status": "not converged",
       "program_changed": false,
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "adam(lr=0.002, steps=12000)",
-      "objective": 656.245167511846,
-      "grad_inf_norm": 5.7416e+01,
-      "solve_ms": 18253.76
+      "objective": 71.741693060189,
+      "grad_inf_norm": 2.0032e+01,
+      "solve_ms": 32949.11
     },
     {
       "name": "transformer",
@@ -1032,14 +1083,14 @@
       "image": "files/transformer/transformer.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/transformer/transformer.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/transformer/README.md",
-      "status": "converged",
+      "status": "not converged",
       "program_changed": false,
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "adam(lr=0.01, steps=500)",
       "objective": 0.461558413244,
       "grad_inf_norm": 7.4477e-03,
-      "solve_ms": 362.05
+      "solve_ms": 167.95
     },
     {
       "name": "router",
@@ -1049,14 +1100,14 @@
       "image": "files/router/router.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/router/router.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/router/README.md",
-      "status": "converged",
+      "status": "not converged",
       "program_changed": false,
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "adam(lr=0.01, steps=2000)",
-      "objective": 0.816009694220,
-      "grad_inf_norm": 4.0821e-02,
-      "solve_ms": 5613.22
+      "objective": 0.815661889841,
+      "grad_inf_norm": 3.9362e-02,
+      "solve_ms": 10627.02
     },
     {
       "name": "slowrl",
@@ -1066,14 +1117,14 @@
       "image": "files/slowrl/slowrl.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/slowrl/slowrl.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/slowrl/README.md",
-      "status": "converged",
+      "status": "not converged",
       "program_changed": false,
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "adam(lr=0.01, steps=250)",
       "objective": 1.387153267898,
       "grad_inf_norm": 6.6387e-02,
-      "solve_ms": 1148.28
+      "solve_ms": 1356.12
     },
     {
       "name": "grpo",
@@ -1083,14 +1134,14 @@
       "image": "files/grpo/grpo.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/grpo/grpo.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/grpo/README.md",
-      "status": "converged",
+      "status": "not converged",
       "program_changed": false,
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "adam(lr=0.05, steps=4)",
       "objective": 0.012353423791,
       "grad_inf_norm": 7.8044e-03,
-      "solve_ms": 69.70
+      "solve_ms": 75.38
     },
     {
       "name": "zoo",
@@ -1100,14 +1151,14 @@
       "image": "files/zoo/zoo.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/zoo/zoo.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/zoo/README.md",
-      "status": "converged",
+      "status": "not converged",
       "program_changed": false,
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "adam(lr=0.1, steps=120)",
-      "objective": 0.909506397195,
-      "grad_inf_norm": 1.6260e-04,
-      "solve_ms": 67.76
+      "objective": 0.947638053747,
+      "grad_inf_norm": 1.6812e-04,
+      "solve_ms": 75.45
     },
     {
       "name": "hello",
@@ -1117,14 +1168,14 @@
       "image": "files/hello/hello.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/hello/hello.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/hello/README.md",
-      "status": "converged",
+      "status": "not converged",
       "program_changed": false,
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "adam(lr=0.05, steps=3000)",
       "objective": 2.464118790823,
       "grad_inf_norm": 2.6049e-03,
-      "solve_ms": 1854.32
+      "solve_ms": 3152.03
     },
     {
       "name": "wells",
@@ -1140,8 +1191,8 @@
       "lines_added": 0,
       "solver": "lbfgs(2500) >> newton(30)",
       "objective": -2.067344326079,
-      "grad_inf_norm": 4.4020e-14,
-      "solve_ms": 1.53
+      "grad_inf_norm": 1.6653e-16,
+      "solve_ms": 1.87
     },
     {
       "name": "chirp",
@@ -1157,8 +1208,8 @@
       "lines_added": 0,
       "solver": "lbfgs(2500) >> newton(30)",
       "objective": 0.127132161666,
-      "grad_inf_norm": 3.4044e-13,
-      "solve_ms": 5.32
+      "grad_inf_norm": 8.0021e-14,
+      "solve_ms": 5.35
     },
     {
       "name": "optimizers",
@@ -1168,14 +1219,14 @@
       "image": "files/optimizers/optimizers.png",
       "sel_ref_image": "https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/optimizers/optimizers.png",
       "sel_readme": "https://github.com/tjamescouch/sel/blob/main/examples/files/optimizers/README.md",
-      "status": "converged",
+      "status": "not converged",
       "program_changed": false,
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "rule(500)",
       "objective": 0.000000000744,
       "grad_inf_norm": 1.0779e-03,
-      "solve_ms": 4.44
+      "solve_ms": 5.61
     },
     {
       "name": "bilevel",
@@ -1190,9 +1241,9 @@
       "lines_removed": 0,
       "lines_added": 0,
       "solver": "lbfgs(2500)",
-      "objective": 10.390321336339,
-      "grad_inf_norm": 7.3275e-15,
-      "solve_ms": 4.10
+      "objective": 149.748195775598,
+      "grad_inf_norm": 2.9645e-13,
+      "solve_ms": 4.56
     }
   ]
 }

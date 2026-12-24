@@ -22,6 +22,11 @@ std::vector<std::vector<double>> execute_ir_cpu(const IRGraph& g, const Executio
 // either way, which tests/test_main.cpp checks.
 void set_cpu_parallel(bool on);
 
+// A node's values are freed once nothing later reads them (on by default).
+// Off, every node's values are kept until the graph has run, as they used to
+// be; the results are the same bits either way, which the tests check.
+void set_cpu_free_early(bool on);
+
 // Evaluates parameter- and input-independent subgraphs once at compile time and replaces
 // their frontier outputs with OpKind::Const nodes.
 void fold_constants(IRGraph& g);

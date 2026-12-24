@@ -11,6 +11,7 @@ namespace sel2metal {
 enum class Precision {
   F32,   // Native IEEE-754 float32 (`float`)
   DF64,  // Double-float (`struct df64 { float hi; float lo; };`) ~48-bit mantissa via hardware FMA
+  F64,   // Native IEEE-754 float64 (`double`) — supported by CUDA target (refused by Metal)
 };
 
 struct MetalBufferSpec {
@@ -75,7 +76,12 @@ struct MetalGraphPlan {
 
 struct CompiledMSL {
   Precision precision = Precision::F32;
+  bool reuse_buffers = true;
   std::string msl_source;
+  // msl_source begins with this many characters that are the same for every
+  // graph at this precision: the header, the scalar helpers and the k_util_*
+  // kernels. A file of several graphs holds them once (emit_targets_source).
+  size_t preamble_size = 0;
   MetalGraphPlan root_plan;
 };
 
@@ -86,6 +92,16 @@ struct CodegenOptions {
   // Compute a chain of elementwise operations in one kernel (see fused_into_reader).
   // Off gives one kernel and one buffer per node, as before; the two must agree.
   bool fuse_elementwise = true;
+  // Pack non-overlapping transient intermediate buffers into shared physical MTLBuffer slots.
+  bool reuse_buffers = true;
+  // Emit hardware simdgroup_matrix<float, 8, 8> (Metal) or 64x64/32x32 register-tiled (CUDA) GEMM / BatchedMatMul.
+  bool use_simdgroup_matmul = true;
+  // Emit NVIDIA Tensor Core mixed-precision wmma (FP16 multiply -> FP32 accumulate) GEMM / BatchedMatMul in F32.
+  bool use_cuda_tensor_cores = false;
+  // Goes in front of every graph prefix in a kernel's name: with "t1" the
+  // kernels are k_t1g0_n7, not k_g0_n7. Empty by default. It keeps the names
+  // of several graphs apart when they share one source file.
+  std::string kernel_scope = "";
 };
 
 CompiledMSL compile_msl(const IRGraph& g, const CodegenOptions& opts = {});

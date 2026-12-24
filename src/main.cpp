@@ -1,4 +1,6 @@
 #include "ast.hpp"
+#include "cuda_codegen.hpp"
+#include "cuda_runtime.hpp"
 #include "data_loader.hpp"
 #include "ir.hpp"
 #include "lower.hpp"
@@ -76,26 +78,26 @@ std::string discover_companion_npz(const std::string& sel_file, const std::strin
     return "";
   };
 
+  if (std::string found = try_dir(dir.empty() ? fs::path(".") : dir); !found.empty()) {
+    return found;
+  }
   if (!fallback_dir.empty()) {
     if (std::string found = try_dir(fs::path(fallback_dir)); !found.empty()) {
       return found;
     }
   }
-  if (std::string found = try_dir(dir.empty() ? fs::path(".") : dir); !found.empty()) {
-    return found;
-  }
   return "";
 }
 
 void print_usage(std::ostream& os) {
-  os << "sel2metal — native Selection Calculus (.sel) to Metal Shading Language (.metal) compiler\n"
+  os << "sel2metal — native Selection Calculus (.sel) to Metal (.metal) & CUDA (.cu) compiler\n"
      << "Zero Python, zero JAX, zero external runtime dependencies.\n\n"
      << "Usage:\n"
      << (sel2metal::built_to_force_gpu()
              ? "  (built with FORCE_GPU_COMPUTATION: every graph runs on Metal; --backend cpu is an error)\n"
              : "")
-     << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cpu] [--out out.npz]\n"
-     << "  sel2metal emit  <file.sel> [target] [-o out.metal] [--precision df64|f32] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
+     << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cuda-f64|cuda-df64|cuda-f32|cuda-tc|cpu] [--out out.npz]\n"
+     << "  sel2metal emit  <file.sel> [target] [-o out.metal|out.cu] [--target metal|cuda] [--precision df64|f64|f32] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal ir    <file.sel> [target] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal parse <file.sel> [--unicode]\n"
      << "  sel2metal info\n";
@@ -105,15 +107,21 @@ sel2metal::EvalBackend parse_backend(const std::string& s) {
   if (s == "auto") return sel2metal::EvalBackend::Auto;
   if (s == "metal-df64" || s == "df64" || s == "metal") return sel2metal::EvalBackend::MetalDF64;
   if (s == "metal-f32" || s == "f32") return sel2metal::EvalBackend::MetalF32;
+  if (s == "cuda-f64" || s == "cuda") return sel2metal::EvalBackend::CudaF64;
+  if (s == "cuda-df64") return sel2metal::EvalBackend::CudaDF64;
+  if (s == "cuda-f32") return sel2metal::EvalBackend::CudaF32;
+  if (s == "cuda-tc" || s == "cuda-tensorcore") return sel2metal::EvalBackend::CudaTC;
   if (s == "cpu" || s == "accelerate") return sel2metal::EvalBackend::CpuRef;
-  throw std::runtime_error("unknown --backend '" + s +
-                           "' (expected auto, metal-df64, metal-f32, or cpu)");
+  throw std::runtime_error(
+      "unknown --backend '" + s +
+      "' (expected auto, metal-df64, metal-f32, cuda-f64, cuda-df64, cuda-f32, cuda-tc, or cpu)");
 }
 
 sel2metal::Precision parse_precision(const std::string& s) {
   if (s == "df64") return sel2metal::Precision::DF64;
+  if (s == "f64") return sel2metal::Precision::F64;
   if (s == "f32") return sel2metal::Precision::F32;
-  throw std::runtime_error("unknown --precision '" + s + "' (expected df64 or f32)");
+  throw std::runtime_error("unknown --precision '" + s + "' (expected df64, f64, or f32)");
 }
 
 }  // namespace
@@ -132,9 +140,20 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (cmd == "info" || cmd == "--version" || cmd == "version") {
+#ifdef SEL2METAL_PORTABLE
+    if (cuda_device_name().rfind("none:", 0) == 0) {
+      std::cout << "sel2metal 0.2.0 (C++20, portable build: CPU reference only, no Metal/CUDA)\n";
+    } else {
+      std::cout << "sel2metal 0.2.0 (C++20, portable CUDA Driver/NVRTC + OpenBLAS build)\n";
+    }
+#else
     std::cout << "sel2metal 0.2.0 (C++20 / Objective-C++ / Metal.framework + Accelerate.framework)\n";
+#endif
+    std::cout << "Codegen targets: metal (df64, f32), cuda (f64, f32, df64)\n";
     std::cout << "Metal GPU available: " << (metal_gpu_available() ? "yes" : "no") << " ("
               << metal_device_name() << ")\n";
+    std::cout << "CUDA GPU available:  " << (cuda_gpu_available() ? "yes" : "no") << " ("
+              << cuda_device_name() << ")\n";
     std::string sel_repo = discover_sel_repo();
     std::cout << "Discovered sel repo: " << (sel_repo.empty() ? "(not found)" : sel_repo) << "\n";
     return 0;
@@ -147,7 +166,8 @@ int main(int argc, char** argv) {
     std::string data_dir;
     std::string out_path;
     std::string backend_str = "auto";
-    std::string prec_str = "df64";
+    std::string emit_target = "metal";
+    std::string prec_str;
     std::vector<std::string> via_overrides;
     int seed_val = 0;
     bool unicode = false;
@@ -167,6 +187,8 @@ int main(int argc, char** argv) {
         out_path = argv[++i];
       } else if (a == "--backend" && i + 1 < argc) {
         backend_str = argv[++i];
+      } else if ((a == "--target" || a == "-t") && i + 1 < argc) {
+        emit_target = argv[++i];
       } else if (a == "--precision" && i + 1 < argc) {
         prec_str = argv[++i];
       } else if (a == "--via" && i + 1 < argc) {
@@ -285,21 +307,23 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "emit") {
-      CodegenOptions cg;
-      cg.precision = parse_precision(prec_str);
-      std::ostringstream all_msl;
-      for (size_t i = 0; i < prog.targets.size(); ++i) {
-        const auto& t = prog.targets[i];
-        const IRGraph& g = (t.kind == TaskKind::Evaluate) ? t.forward_graph : t.val_grad_graph;
-        CompiledMSL msl = compile_msl(g, cg);
-        validate_msl_static(msl);
-        if (i > 0) all_msl << "\n// ==== Target: " << t.name << " ====\n";
-        all_msl << msl.msl_source;
+      if (emit_target != "metal" && emit_target != "cuda") {
+        throw std::runtime_error("unknown --target '" + emit_target + "' (expected metal or cuda)");
       }
+      CodegenOptions cg;
+      std::string eff_prec = prec_str.empty() ? (emit_target == "cuda" ? "f64" : "df64") : prec_str;
+      cg.precision = parse_precision(eff_prec);
+      std::vector<const IRGraph*> graphs;
+      std::vector<std::string> names;
+      for (const auto& t : prog.targets) {
+        graphs.push_back(t.kind == TaskKind::Evaluate ? &t.forward_graph : &t.val_grad_graph);
+        names.push_back(t.name);
+      }
+      const std::string all_src = emit_targets_source(graphs, names, emit_target == "cuda", cg);
       if (!out_path.empty()) {
-        write_text_file(out_path, all_msl.str());
+        write_text_file(out_path, all_src);
       } else {
-        std::cout << all_msl.str();
+        std::cout << all_src;
       }
       return 0;
     }

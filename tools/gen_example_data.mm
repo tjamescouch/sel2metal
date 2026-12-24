@@ -1325,39 +1325,40 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
   write_swarm_instance(ex / "swarm" / "swarm.npz", 8, 24, 0.75 * kPi, 0.46);
   write_swarm_instance(ex / "swarm" / "swarm_gallery.npz", 24, 40, 0.98 * kPi, 0.90);
 
-  // 16. teapot/teapot.npz (160x120 ray bundle for crisp 3-panel gallery rendering)
+  // 16. teapot/teapot.npz: the rays sel's own picture is drawn from
+  // (examples/files/teapot/reference.py, rays): 720 x 540 pixels, four rays a
+  // pixel a quarter-pixel off centre, which the figure averages.
   if (should_write(ex / "teapot" / "teapot.npz", force)) {
-    const int cols = 160, rows = 120;
-    const double ex0 = 0.15, ey0 = 0.85, ez0 = 4.15;
-    const double tx0 = 0.05, ty0 = 0.0, tz0 = 0.0;
-    double fx = tx0 - ex0, fy = ty0 - ey0, fz = tz0 - ez0;
-    double fl = std::sqrt(fx * fx + fy * fy + fz * fz);
-    fx /= fl;
-    fy /= fl;
-    fz /= fl;
-    double rx = -fz, ry = 0.0, rz = fx;
-    double rl = std::sqrt(rx * rx + rz * rz);
-    rx /= rl;
-    rz /= rl;
-    double ux = ry * fz - rz * fy;
-    double uy = rz * fx - rx * fz;
-    double uz = rx * fy - ry * fx;
-
-    const double aspect = static_cast<double>(cols) / static_cast<double>(rows);
-    const double scale = 0.36;
-    std::vector<double> dx(rows * cols), dy(rows * cols), dz(rows * cols);
-    for (int i = 0; i < rows; ++i) {
-      for (int j = 0; j < cols; ++j) {
-        double px = (2.0 * (j + 0.5) / cols - 1.0) * aspect * scale;
-        double py = (1.0 - 2.0 * (i + 0.5) / rows) * scale;
-        double vx = fx + px * rx + py * ux;
-        double vy = fy + px * ry + py * uy;
-        double vz = fz + px * rz + py * uz;
-        double vl = std::sqrt(vx * vx + vy * vy + vz * vz);
-        size_t idx = static_cast<size_t>(i * cols + j);
-        dx[idx] = vx / vl;
-        dy[idx] = vy / vl;
-        dz[idx] = vz / vl;
+    const int cols = 720, rows = 540, samples = 4;
+    const double eye[3] = {0.15, 0.85, 4.15};
+    double ahead[3] = {0.12 - eye[0], 0.10 - eye[1], 0.0 - eye[2]};
+    const double al = std::sqrt(ahead[0] * ahead[0] + ahead[1] * ahead[1] + ahead[2] * ahead[2]);
+    for (double& v : ahead) v /= al;
+    // right = ahead x (0, 1, 0), up = right x ahead
+    double right[3] = {-ahead[2], 0.0, ahead[0]};
+    const double rl = std::sqrt(right[0] * right[0] + right[2] * right[2]);
+    for (double& v : right) v /= rl;
+    const double up[3] = {right[1] * ahead[2] - right[2] * ahead[1],
+                          right[2] * ahead[0] - right[0] * ahead[2],
+                          right[0] * ahead[1] - right[1] * ahead[0]};
+    const double step = 2.0 / (rows - 1);
+    const double shifts[4][2] = {{-0.25, -0.25}, {-0.25, 0.25}, {0.25, -0.25}, {0.25, 0.25}};
+    const size_t npix = static_cast<size_t>(rows) * static_cast<size_t>(cols);
+    std::vector<double> dx(samples * npix), dy(samples * npix), dz(samples * npix);
+    for (int s = 0; s < samples; ++s) {
+      for (int i = 0; i < rows; ++i) {
+        for (int j = 0; j < cols; ++j) {
+          const double u = (j - (cols - 1) / 2.0 + shifts[s][0]) * step;
+          const double v = ((rows - 1) / 2.0 - i + shifts[s][1]) * step;
+          const double d[3] = {u * right[0] + v * up[0] + 2.35 * ahead[0],
+                               u * right[1] + v * up[1] + 2.35 * ahead[1],
+                               u * right[2] + v * up[2] + 2.35 * ahead[2]};
+          const double dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+          const size_t idx = static_cast<size_t>(s) * npix + static_cast<size_t>(i) * cols + j;
+          dx[idx] = d[0] / dl;
+          dy[idx] = d[1] / dl;
+          dz[idx] = d[2] / dl;
+        }
       }
     }
     DataMap dm;
@@ -1366,6 +1367,7 @@ void gen_domain_npz_files(const fs::path& ex, const std::string& sel_repo, bool 
     dm["dz"] = vec_td(std::move(dz));
     dm["rows"] = scalar_td(static_cast<double>(rows));
     dm["cols"] = scalar_td(static_cast<double>(cols));
+    dm["samples"] = scalar_td(static_cast<double>(samples));
     save_npz(ex / "teapot" / "teapot.npz", dm);
   }
 

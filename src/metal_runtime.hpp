@@ -41,6 +41,10 @@ class MetalCompiledGraph {
   MetalCompiledGraph& operator=(MetalCompiledGraph&&) noexcept;
 
   Precision precision() const;
+  size_t logical_buffer_count() const;
+  size_t physical_buffer_count() const;
+  size_t logical_buffer_bytes() const;
+  size_t physical_buffer_bytes() const;
 
   // Executes the compiled Metal compute pipeline on Apple Silicon Unified Memory and reads
   // back the graph outputs as float64 vectors matching `g.outputs`.
@@ -54,6 +58,9 @@ class MetalCompiledGraph {
       double beta1,
       double beta2,
       double eps,
+      double weight_decay,
+      double grad_clip,
+      const std::vector<char>& param_decay_mask,
       const std::vector<MetalParamBounds>& param_bounds,
       double* flat_x,
       double* flat_m,

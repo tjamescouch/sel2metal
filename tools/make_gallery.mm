@@ -1980,7 +1980,7 @@ void bind_params_to_datamap(DataMap& dm, const TargetResult& r,
 }
 
 // ============================================================================
-// Section 2: All 70 Live Gallery Examples (Imported Read-Only from $SEL_REPO)
+// Section 2: The Live Gallery Examples (Imported Read-Only from $SEL_REPO)
 // ============================================================================
 
 struct GallerySpec {
@@ -2012,11 +2012,28 @@ struct GalleryOutcome {
   std::string drawing_lines;
   std::string data_note;
   bool program_changed() const { return !removed.empty() || !added.empty() || !data_changes.empty(); }
+  // sel's program whole, with lines after it that read the answer out for the
+  // figure: nothing of sel's was taken away or altered.
+  bool program_only_extended() const {
+    // a line that says how to solve (`name via ...`) is a change, not a read-out
+    for (const auto& l : added) {
+      if (l.find(" via ") != std::string::npos) return false;
+    }
+    return removed.empty() && data_changes.empty() && !added.empty();
+  }
+  bool program_altered() const { return program_changed() && !program_only_extended(); }
+  std::string program_word() const {
+    if (program_only_extended()) {
+      return "sel's, with " + std::to_string(added.size()) +
+             (added.size() == 1 ? " line" : " lines") + " added to read the answer out";
+    }
+    return program_changed() ? "**changed from sel's** before it ran" : "sel's, unchanged";
+  }
 };
 
 const std::vector<GallerySpec>& all_gallery_specs() {
   static const std::vector<GallerySpec> specs = {
-      // 1. Physics and PDEs (22)
+      // 1. Physics and PDEs (23)
       {"orbitals", "Physics and PDEs", "orbitals/orbitals.sel", "d3", "",
        "3D quantum harmonic oscillator 1s, 2p, 3d orbitals via spectral Chebyshev deflation"},
       {"vortex", "Physics and PDEs", "vortex/vortex.sel", "stretched", "",
@@ -2062,7 +2079,10 @@ const std::vector<GallerySpec>& all_gallery_specs() {
       {"pendulum", "Physics and PDEs", "pendulum/pendulum.sel", "swing", "",
        "Large-amplitude damped nonlinear pendulum trajectory and phase portrait as a trajectory argmin"},
 
-      // 2. Imaging (6)
+      {"magnet", "Physics and PDEs", "magnet/magnet.sel", "sx", "",
+       "A damped pendulum over three magnets: which magnet each starting point ends over"},
+
+      // 2. Imaging (7)
       {"raytrace", "Imaging", "raytrace/raytrace.sel", "fit", "raytrace/raytrace.npz",
        "Inverse differentiable ray tracing: target render vs start vs recovered 3D sphere & albedo"},
       {"ct", "Imaging", "ct/ct.sel", "tvct", "ct/ct.npz",
@@ -2073,10 +2093,12 @@ const std::vector<GallerySpec>& all_gallery_specs() {
        "120 kVp tungsten X-ray tube spectrum recovered from Al/Cu attenuation measurements"},
       {"denoise", "Imaging", "denoise/denoise.sel", "l1_tv", "",
        "Variational image denoising under impulse corruption: Tikhonov, Laplacian, TV, and L1-TV"},
+      {"thinfilm", "Imaging", "thinfilm/thinfilm.sel", "red", "",
+       "The colour of a soap film in white light, from its reflectance at 36 wavelengths"},
       {"color", "Imaging", "color/upsample.sel", "upsample", "",
        "CIE tristimulus spectral upsampling: smoothest bounded reflectance [0, 1] matching XYZ"},
 
-      // 3. Geometry and motion (16)
+      // 3. Geometry and motion (17)
       {"teapot", "Geometry and motion", "teapot/teapot.sel", "picture", "teapot/teapot.npz",
        "Constructive solid geometry Utah teapot sphere-traced & shaded purely in SEL"},
       {"schwarz", "Geometry and motion", "schwarz/schwarz.sel", "schwarz", "",
@@ -2109,6 +2131,9 @@ const std::vector<GallerySpec>& all_gallery_specs() {
        "Newton's 1685 minimal-resistance supersonic nose cone with free flat-tip radius r0"},
       {"swarm", "Geometry and motion", "swarm/swarm.sel", "traj", "swarm/swarm.npz",
        "8-agent antipodal ring crossing with pairwise collision-avoidance vortex trajectories"},
+
+      {"nurbs", "Geometry and motion", "nurbs/nurbs.sel", "nurbs", "",
+       "A rational NURBS surface fitted to a calla lily: 126 control coordinates and 42 weights"},
 
       // 4. Finance and stochastics (3)
       {"merton", "Finance and stochastics", "merton/hjb.sel", "hjb", "",
@@ -2269,8 +2294,16 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     dm = sel2metal::load_data_file((data_root / spec.npz_rel).string());
   }
 
-  // Gallery-only discretization / step budgets for interactive gallery build speed (`make bench`
-  // runs unmodified full-scale benchmark programs):
+  // Programs the gallery does not yet run as sel ships them. Each was tried
+  // uncut on 22 Dec 2026; these are the ones left, with what happened:
+  //   orbitals   204.6 s as shipped (cheb(16,16,16)), against 1.2 s cut
+  //   bec        82 s as shipped and still not stationary
+  //   helium     over 240 s as shipped
+  //   elastica   sel's start is the straight rod, where the solve stays (refuted)
+  //   dicom, heavyfilm, stories   their data or a constant is changed, not tried
+  //   swarm      sel's program, with the start sel's run.py passes in and
+  //              `via lbfgs` (it had `lbfgs(420)`: too few to pass sel's test)
+  // Every other example runs sel's program, with at most lines added.
   auto repl_all = [&](const std::string& from, const std::string& to) {
     size_t pos = 0;
     while ((pos = src.find(from, pos)) != std::string::npos) {
@@ -2284,15 +2317,10 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
   } else if (nm == "bec") {
     repl_all("lbfgs >> lbfgs >> lbfgs disc u: cheb(34, 34), v: cheb(34, 34) quad 50",
              "lbfgs(360) disc u: cheb(22, 22), v: cheb(22, 22) quad 32");
-  } else if (nm == "maxwell") {
-    repl_all("cheb(12, 16, 16)", "cheb(10, 12, 12)");
-    repl_all("quad 22", "quad 18");
-  } else if (nm == "trefoil") {
-    repl_all("cheb(12, 12, 12) quad 32", "cheb(10, 10, 10) quad 20");
-  } else if (nm == "ct" || nm == "dicom") {
+  } else if (nm == "dicom") {
     repl_all("ridge via newton", "ridge via lbfgs(55)");
     repl_all("tvct  via lbfgs", "tvct  via lbfgs(55)");
-    if (nm == "dicom" && dm.count("I") && dm.count("th") && dm["I"].shape.size() == 2 &&
+    if ( dm.count("I") && dm.count("th") && dm["I"].shape.size() == 2 &&
         dm["I"].shape[0] == 90) {
       int64_t S = dm["I"].shape[1];
       std::vector<double> I_sub(static_cast<size_t>(30 * S)), th_sub(30);
@@ -2311,11 +2339,6 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       dm["ltv"] = TensorData{{}, {0.008}};
       dm["eps"] = TensorData{{}, {1e-5}};
     }
-  } else if (nm == "allencahn") {
-    repl_all("lbfgs(500) >> newton disc v: cheb(18, 18) quad 28",
-             "lbfgs(200) >> newton disc v: cheb(12, 12) quad 18");
-    repl_all("lbfgs(400) seeds 3 disc u: cheb(16, 16) quad 24",
-             "lbfgs(160) seeds 3 disc u: cheb(12, 12) quad 16");
   } else if (nm == "helium") {
     repl_all("lbfgs >> newton disc v: cheb(6, 6, 6) quad 20 start v: one",
              "eigen disc v: cheb(6, 6, 6) quad 12");
@@ -2323,18 +2346,6 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
              "eigen disc w: cheb(6, 6, 6) quad 12");
     repl_all("lbfgs >> newton disc va: cheb(6, 6, 6) quad 20 start va: one",
              "eigen disc va: cheb(6, 6, 6) quad 12");
-  } else if (nm == "h2plus") {
-    repl_all("cheb(20, 10) quad 56", "cheb(12, 8) quad 28");
-  } else if (nm == "aufbau") {
-    repl_all("cheb(88) quad 150", "cheb(44) quad 80");
-  } else if (nm == "stokes") {
-    repl_all("cheb(14, 12)", "cheb(10, 10) quad 22");
-  } else if (nm == "geodesic") {
-    repl_all("T   = 128", "T   = 36");
-    repl_all("via lbfgs", "via lbfgs(220)");
-  } else if (nm == "routes") {
-    repl_all("lbfgs(400) >> newton disc h: cheb(28) quad 240",
-             "lbfgs(160) >> newton disc h: cheb(24) quad 120");
   } else if (nm == "elastica") {
     repl_all("elastica via newton disc th: cheb(20) quad 48",
              "b0(s) = 2.1 * sqrt(max(0.01, 1.0 - 9.8696044 / lam)) * cos(pi * s)\nelastica via newton disc th: cheb(20) quad 48 start th: b0");
@@ -2394,23 +2405,6 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     // runs as sel wrote it: the full step count takes seconds
   } else if (nm == "modern" || nm == "transformer") {
     // runs as sel wrote it: the full step count takes seconds
-  } else if (nm == "merton") {
-    repl_all("hjb via adam(0.003, 20000) disc h: cheb(6, 6) disc pc: cheb(4, 4) disc qc: cheb(6, 6) quad 20",
-             "h0(t, x) = exp(-rho)\nhjb via adam(0.008, 2500) >> lbfgs(200) >> newton disc h: cheb(6, 6) disc pc: cheb(4, 4) disc qc: cheb(6, 6) quad 20 start h: h0");
-  } else if (nm == "wiener") {
-    repl_all("adam(0.05, 1500) >> lbfgs >> adam(0.001, 200)", "lbfgs(180)");
-    repl_all("samples 2048", "samples 1024");
-  } else if (nm == "kan") {
-    repl_all("lbfgs(8000)", "lbfgs(700)");
-  } else if (nm == "schmitt") {
-    repl_all("lbfgs(1500) >> newton disc h: cheb(256) quad 640",
-             "lbfgs(220) disc h: cheb(88) quad 180");
-  } else if (nm == "overdrive") {
-    repl_all("lbfgs(600) >> newton disc u: cheb(128) quad 320",
-             "lbfgs(250) >> newton disc u: cheb(96) quad 220");
-  } else if (nm == "circuit") {
-    repl_all("lbfgs(1200) >> newton disc h: cheb(128) quad 300",
-             "lbfgs(300) >> newton disc h: cheb(96) quad 220");
   }
 
   LowerOptions lopts;
@@ -2461,6 +2455,18 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     lopts.target_name.clear();
     lopts.target_names = {"tikhonov", "laplacian", "tv", "l1_tv"};
     lopts.extra_eval_targets = {"clean", "y"};
+  } else if (nm == "thinfilm") {
+    lopts.target_name.clear();
+    lopts.target_names = {"red", "green", "blue"};
+  } else if (nm == "magnet") {
+    lopts.target_name.clear();
+    lopts.target_names = {"sx", "sy"};
+  } else if (nm == "nurbs") {
+    // the file's picture is the surface's height; its other two coordinates
+    lopts.post_solve_sel =
+        "pic_x[a: 0..G-1, b: 0..G-1] = sx(gs[a], gs[b])\n"
+        "pic_y[a: 0..G-1, b: 0..G-1] = sy(gs[a], gs[b])\n";
+    lopts.extra_eval_targets = {"picture", "pic_x", "pic_y"};
   } else if (nm == "orbitals") {
     lopts.target_name.clear();
     lopts.target_names = {"s1", "p2", "d3"};
@@ -2649,9 +2655,9 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     auto pos = src.find("schmitt via ");
     if (pos != std::string::npos) {
       auto eol = src.find('\n', pos);
+      // sel's line, started from the plain gate's answer, as sel's run.py stages it
       std::string rest = (eol == std::string::npos) ? "" : src.substr(eol);
-      src = src.substr(0, pos) +
-            "schmitt via lbfgs(220) disc h: cheb(88) quad 180 start h: plain" + rest;
+      src = src.substr(0, eol == std::string::npos ? src.size() : eol) + " start h: plain" + rest;
     }
     lopts.target_name.clear();
     lopts.target_names = {"plain", "schmitt"};
@@ -2734,7 +2740,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
       }
     }
     dm["p_seed"] = TensorData{{T_sw + 1, N_sw, 2}, std::move(p_seed)};
-    src = "p_seed : [T1, N, 2]\n" + src + "\ntraj via lbfgs(420) start p: p_seed\n";
+    src = "p_seed : [T1, N, 2]\n" + src + "\ntraj via lbfgs start p: p_seed\n";
   } else if (nm == "optimizers") {
     lopts.post_solve_sel =
         "rosen[i: 0..80, j: 0..80] = log(1 + lo([-2.0 + 3.5 * j / 80, -0.6 + 2.7 * i / 80]))\n";
@@ -2824,7 +2830,7 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
         nm == "blowup" || nm == "pendulum" || nm == "color" || nm == "raytrace" ||
         nm == "elastica" || nm == "merton"))) {
     // Keep small 1D spectral, 7-param raytrace & 200-step SDF kernels on Accelerate float64 so
-    // Metal's per-process AGX variant cache stays well under footprint limits across 70 examples.
+    // Metal's per-process AGX variant cache stays well under footprint limits across the examples.
     eff_ropts.backend = EvalBackend::CpuRef;
     eff_ropts.require_gpu = false;
   }
@@ -2858,7 +2864,39 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     }
   }
   const std::string ran_src = src;
-  auto results = sel2metal::execute_sel_program(src, dm, lopts, eff_ropts);
+  std::vector<TargetResult> results;
+  if (nm == "teapot") {
+    // 1.5 million rays, each marched 200 steps: traced a band of rays at a
+    // time, since all of them at once needs 60 GB. A ray depends on no other,
+    // so the bands are the same numbers as one pass.
+    const size_t total = dm.at("dx").values.size();
+    const size_t band = 720 * 120;   // 86,400 rays: about 2 GB and 5 s a band
+    std::vector<double> all(7 * total);
+    for (size_t at = 0; at < total; at += band) {
+      const size_t n = std::min(band, total - at);
+      DataMap part = dm;
+      for (const char* key : {"dx", "dy", "dz"}) {
+        const auto& v = dm.at(key).values;
+        part[key] = TensorData{{static_cast<int64_t>(n)},
+                               std::vector<double>(v.begin() + static_cast<ptrdiff_t>(at),
+                                                   v.begin() + static_cast<ptrdiff_t>(at + n))};
+      }
+      auto got = sel2metal::execute_sel_program(src, part, lopts, eff_ropts);
+      if (got.empty() || got[0].value.size() != 7 * n) {
+        throw std::runtime_error("teapot: a band did not come back as 7 x rays");
+      }
+      for (size_t c = 0; c < 7; ++c) {
+        std::copy(got[0].value.begin() + static_cast<ptrdiff_t>(c * n),
+                  got[0].value.begin() + static_cast<ptrdiff_t>((c + 1) * n),
+                  all.begin() + static_cast<ptrdiff_t>(c * total + at));
+      }
+      if (results.empty()) results = std::move(got);
+    }
+    results[0].value = std::move(all);
+    results[0].value_shape = {7, static_cast<int64_t>(total)};
+  } else {
+    results = sel2metal::execute_sel_program(src, dm, lopts, eff_ropts);
+  }
   double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
   if (results.empty()) throw std::runtime_error("no results returned for " + spec.name);
 
@@ -2893,6 +2931,8 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     fig_w = 1320; fig_h = 500;
   } else if (nm == "raytrace") {
     fig_w = 1180; fig_h = 460;
+  } else if (nm == "thinfilm" || nm == "magnet") {
+    fig_w = 780; fig_h = 840;
   } else if (nm == "soapfilm" || nm == "trefoil" || nm == "stokes" || nm == "wells" || nm == "optimizers") {
     fig_w = 920; fig_h = 680;
   }
@@ -2941,10 +2981,19 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     int rows = static_cast<int>(dm.at("rows").values[0]);
     int cols = static_cast<int>(dm.at("cols").values[0]);
     size_t npix = static_cast<size_t>(rows * cols);
+    const size_t samples = dm.count("samples") ? static_cast<size_t>(dm.at("samples").values[0]) : 1;
     const auto& a7 = by_name.at("all7")->value;
+    if (a7.size() != 7 * samples * npix) throw std::runtime_error("teapot: all7 is not 7 x samples x pixels");
+    // colour is the mean of the rays through each pixel; the normal and the
+    // light are those of the first ray, as in sel's figure
     auto ch = [&](size_t c) {
-      return std::vector<double>(a7.begin() + static_cast<ptrdiff_t>(c * npix),
-                                 a7.begin() + static_cast<ptrdiff_t>((c + 1) * npix));
+      std::vector<double> out(npix, 0.0);
+      const size_t take = c < 3 ? samples : 1;
+      for (size_t s = 0; s < take; ++s) {
+        const double* src = a7.data() + c * samples * npix + s * npix;
+        for (size_t k = 0; k < npix; ++k) out[k] += src[k] / static_cast<double>(take);
+      }
+      return out;
     };
     double lw = body.size.width * 0.63;
     CGRect lbox = CGRectMake(body.origin.x, body.origin.y, lw, body.size.height);
@@ -2953,10 +3002,10 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     CGRect rt_box = CGRectMake(body.origin.x + lw + 16.0, body.origin.y + rh + 16.0, rw, rh);
     CGRect rb_box = CGRectMake(body.origin.x + lw + 16.0, body.origin.y, rw, rh);
     fig.draw_rgb_panel(lbox, ch(0), ch(1), ch(2), rows, cols,
-                       "sphere-traced CSG Utah teapot");
-    fig.draw_rgb_panel(rt_box, ch(3), ch(4), ch(5), rows, cols, "normals from '[x, y, z] scene");
+                       "every part a formula, welded by a soft minimum");
+    fig.draw_rgb_panel(rt_box, ch(3), ch(4), ch(5), rows, cols, "normals: the derivative of the distance");
     fig.draw_heatmap_panel(rb_box, ch(6), rows, cols, Colormap::Gray,
-                           "soft shadow x ambient occlusion", false, false, false, true);
+                           "light left after shadow and dark corners", false, false, false, true);
   } else if (nm == "orbitals") {
     auto panels = split_cols(body, 3, 12.0);
     const char* gnames[3] = {"g_s", "g_p", "g_d"};
@@ -3057,6 +3106,118 @@ GalleryOutcome render_single_gallery_example(const GallerySpec& spec, const fs::
     fig.draw_rgb_panel(panels[2], by_name.at("fit_r")->value, by_name.at("fit_g")->value,
                        by_name.at("fit_b")->value, 32, 32, "The fit: all seven numbers", false,
                        true);
+  } else if (nm == "thinfilm") {
+    const auto* r = by_name.at("red");
+    int n = static_cast<int>(r->value_shape[0]);
+    fig.draw_rgb_panel(body, r->value, by_name.at("green")->value, by_name.at("blue")->value, n, n,
+                       "A soap film in white light: thinnest at the top");
+  } else if (nm == "magnet") {
+    // the last frame kept: each pendulum takes the colour of the magnet it
+    // is nearest, darker the further from it it still is
+    // the file is one band of 40 rows; sel's run.py solves it sixteen times
+    // with i0 moved down the picture, and so does this
+    const auto* sx0 = by_name.at("sx");
+    const int band = static_cast<int>(sx0->value_shape[1]);
+    const int cols = static_cast<int>(sx0->value_shape[2]);
+    const int rows = cols;
+    const size_t N = static_cast<size_t>(rows) * static_cast<size_t>(cols);
+    const size_t BN = static_cast<size_t>(band) * static_cast<size_t>(cols);
+    std::vector<double> fx(N), fy(N);
+    for (int i0 = 0; i0 < rows; i0 += band) {
+      std::vector<TargetResult> owned;
+      const TargetResult* bx = sx0;
+      const TargetResult* by = by_name.at("sy");
+      if (i0 > 0) {
+        std::string band_src = src;
+        const std::string was = "i0 = 0\n";
+        const size_t at = band_src.find(was);
+        if (at == std::string::npos) throw std::runtime_error("magnet: no 'i0 = 0' line to move");
+        band_src.replace(at, was.size(), "i0 = " + std::to_string(i0) + "\n");
+        owned = sel2metal::execute_sel_program(band_src, dm, lopts, eff_ropts);
+        for (const auto& tr : owned) {
+          if (tr.name == "sx") bx = &tr;
+          if (tr.name == "sy") by = &tr;
+        }
+      }
+      const size_t last = bx->value.size() - BN;
+      std::copy_n(bx->value.begin() + static_cast<long>(last), BN,
+                  fx.begin() + static_cast<long>(static_cast<size_t>(i0) * cols));
+      std::copy_n(by->value.begin() + static_cast<long>(last), BN,
+                  fy.begin() + static_cast<long>(static_cast<size_t>(i0) * cols));
+    }
+    const double mx[3] = {1.0, -0.5, -0.5}, my[3] = {0.0, 0.8660254, -0.8660254};
+    const double tint[3][3] = {{0.96, 0.62, 0.18}, {0.20, 0.74, 0.86}, {0.80, 0.30, 0.62}};
+    std::vector<double> cr(N), cg(N), cb(N);
+    for (size_t i = 0; i < N; ++i) {
+      const double x = fx[i], y = fy[i];
+      int best = 0;
+      double bd = 1e300;
+      for (int m = 0; m < 3; ++m) {
+        const double d = std::hypot(x - mx[m], y - my[m]);
+        if (d < bd) { bd = d; best = m; }
+      }
+      const double lit = 1.0 / (1.0 + 2.5 * bd);
+      cr[i] = tint[best][0] * lit;
+      cg[i] = tint[best][1] * lit;
+      cb[i] = tint[best][2] * lit;
+    }
+    fig.draw_rgb_panel(body, cr, cg, cb, rows, cols,
+                       "Which magnet each starting point ends over (the program, 16 times: i0 = 0, 40, ... 600)");
+  } else if (nm == "nurbs") {
+    // the fitted surface, and beside it the control net that makes it
+    auto panels = split_cols(body, 2, 20.0);
+    const auto& gx = by_name.at("pic_x")->value;
+    const auto& gy = by_name.at("pic_y")->value;
+    const auto& gz = by_name.at("picture")->value;
+    const int G = static_cast<int>(by_name.at("picture")->value_shape[0]);
+    double zlo = 1e300, zhi = -1e300;
+    for (double z : gz) { zlo = std::min(zlo, z); zhi = std::max(zhi, z); }
+    auto pt = [&](int a, int b) {
+      const size_t k = static_cast<size_t>(a * G + b);
+      return Vec3{gx[k], gy[k], gz[k]};
+    };
+    auto surface = [&](Colormap cm, double alpha) {
+      std::vector<Tri3D> tris;
+      for (int a = 0; a + 1 < G; ++a) {
+        for (int b = 0; b + 1 < G; ++b) {
+          const double zm = 0.25 * (pt(a, b).z + pt(a + 1, b).z + pt(a, b + 1).z + pt(a + 1, b + 1).z);
+          RGBA c = sample_cmap(cm, (zm - zlo) / std::max(1e-12, zhi - zlo));
+          c.a = alpha;
+          tris.push_back(Tri3D{pt(a, b), pt(a + 1, b), pt(a + 1, b + 1), c, true, false, 0.0});
+          tris.push_back(Tri3D{pt(a, b), pt(a + 1, b + 1), pt(a, b + 1), c, true, false, 0.0});
+        }
+      }
+      return tris;
+    };
+    fig.draw_3d_panel(panels[0], surface(Colormap::Magma, 1.0), {}, {}, 22.0, -58.0,
+                      "bicubic rational NURBS fit", true);
+    std::vector<double> P;
+    for (const auto& p : primary.params) {
+      if (p.name == "P") P = p.values;
+    }
+    std::vector<Poly3D> net;
+    if (P.size() == 7 * 6 * 3) {
+      auto at = [&](int i, int j) {
+        const size_t k = static_cast<size_t>((i * 6 + j) * 3);
+        return Vec3{P[k], P[k + 1], P[k + 2]};
+      };
+      for (int i = 0; i < 7; ++i) {
+        Poly3D l;
+        l.color = {0.66, 0.85, 0.86, 0.95};
+        l.width = 1.3;
+        for (int j = 0; j < 6; ++j) l.pts.push_back(at(i, j));
+        net.push_back(l);
+      }
+      for (int j = 0; j < 6; ++j) {
+        Poly3D l;
+        l.color = {0.66, 0.85, 0.86, 0.95};
+        l.width = 1.3;
+        for (int i = 0; i < 7; ++i) l.pts.push_back(at(i, j));
+        net.push_back(l);
+      }
+    }
+    fig.draw_3d_panel(panels[1], surface(Colormap::Inferno, 0.55), net, {}, 22.0, -58.0,
+                      "the solved control net", true);
   } else if (nm == "ct" || nm == "dicom") {
     auto cells = split_grid(body, 2, 2, 18.0, 18.0);
     const auto* r_blur = by_name.at("blur");
@@ -5830,7 +5991,9 @@ Every solve reports one of these about itself. They are sel2metal's words, not s
 |---|---|
 | `stationary` | The gradient test passed, the constraints hold to 1e-6, and a search around the answer found no lower feasible point. |
 | `refuted` | The gradient test passed, and a lower feasible point **was** found next to the answer. Not a minimum. |
-| `converged` | The solver stopped, and the gradient test did **not** pass (or the constraints do not hold). Not a claim about the answer. |
+| `not converged` | The solver stopped, and the gradient test did **not** pass. Not a claim about the answer. |
+| `not finite` | The objective, its gradient or a constraint is `nan` or infinite where the solver stopped. Nothing is claimed. |
+| `infeasible` | The bounds leave an unknown no value at all (`x >= 1` with `x <= -1`), or the constraints still fail by more than 1e-6 where the solver stopped. Nothing is claimed. |
 | `saddle` | The solver found a saddle point where it was asked for one. |
 | `eigen` | A dense eigensolve. Exact to rounding; nothing iterative to converge. |
 | `evaluated` | Nothing was solved: the program only computes values. |
@@ -5866,7 +6029,7 @@ measures what is left, on random small problems with a known structure
 The 2 left are objectives in very small units (variables of size 1e-4, or an
 objective of size 1e-8) where the answer sits in a basin narrower than the
 search's steps. In the same run 892 answers broke a constraint by more than
-1e-6 and were reported `converged`: most of the constrained problems.
+1e-6 and were not called `stationary` (reported `infeasible`): most of the constrained problems.
 
 )MD";
 
@@ -5880,6 +6043,9 @@ std::string sels_description_md(const std::string& nm, const std::string& story,
     return md.str();
   }
   md << "**" << nm << "**, in sel's words about its own example: " << story << "\n\n";
+  if (nm == "codec" || nm == "video") {
+    md << "Photo credit: the portrait is the official U.S. Navy photograph of Commodore Grace M. Hopper by James S. Davis, 20 January 1984 (Naval History and Heritage Command, NH 96919-KN), in the public domain, as bundled with matplotlib.\n\n";
+  }
   if (changed) {
     md << "> sel2metal ran a **changed** program here, so sizes and results quoted in sel's "
           "description are sel's, not this page's.\n\n";
@@ -5894,9 +6060,13 @@ std::string program_that_ran_md(const GalleryOutcome& it) {
   if (!it.program_changed()) {
     md << "sel's `" << it.spec.sel_rel << "`, unchanged.\n\n";
   } else {
-    md << "**Changed from sel's `" << it.spec.sel_rel << "`.** The gallery makes it smaller "
-       << "or shorter so that all 70 figures build in a few minutes. The figure, the status "
-       << "and the time on this page are for the changed program.\n\n";
+    if (it.program_only_extended()) {
+      md << "sel's `" << it.spec.sel_rel << "`, with lines added. Nothing of sel's is "
+         << "removed or altered: the added lines read the answer out for the figure.\n\n";
+    } else {
+      md << "**Changed from sel's `" << it.spec.sel_rel << "`.** The lines below differ; the "
+         << "figure, the status and the time on this page are for the changed program.\n\n";
+    }
     if (!it.removed.empty() || !it.added.empty()) {
       md << "```diff\n";
       for (const auto& l : it.removed) md << "- " << l << "\n";
@@ -6010,7 +6180,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
         << " | <img src=\"" << nm << ".png\" width=\"440\" alt=\"" << nm
         << ", drawn by sel2metal\"> |\n\n";
 
-    pmd << sels_description_md(nm, meta.story, it.spec.subtitle, it.program_changed());
+    pmd << sels_description_md(nm, meta.story, it.spec.subtitle, it.program_altered());
 
     pmd << "*" << it.witness_line << " · backend `" << it.active_backend << "`*\n\n";
 
@@ -6022,7 +6192,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
         << "| | |\n|---|---|\n"
         << "| program | "
         << (it.program_changed()
-                ? "**changed from sel's**: see [the program that ran](#the-program-that-ran)"
+                ? it.program_word() + ": see [the program that ran](#the-program-that-ran)"
                 : "sel's, unchanged")
         << " |\n"
         << "| input data | "
@@ -6045,9 +6215,10 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
           << "| time | " << fmt_sec(it.solve_ms / 1000.0) << " to solve and draw |\n\n";
       if (it.status == "max_iter") {
         pmd << "> The solver stopped at its iteration limit. The figure is of where it stopped.\n\n";
-      } else if (it.status == "converged") {
-        pmd << "> `converged` is weaker than `stationary`: the solver stopped, and the gradient "
-               "or constraint test did not pass.\n\n";
+      } else if (it.status == "not converged") {
+        pmd << "> The solver stopped without passing the gradient test. The figure is of where it stopped.\n\n";
+      } else if (it.status == "infeasible") {
+        pmd << "> The constraints were not satisfied where the solver stopped (or the bounds admit no point). Nothing is claimed.\n\n";
       } else if (it.status == "refuted") {
         pmd << "> The gradient test passed, and a lower feasible point was found next to the "
                "answer. The figure is of a point that is not a minimum.\n\n";
@@ -6102,9 +6273,9 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
                "the input data.\n"
             << "  - sel's numbers were not measured in this run. They are the ones sel "
                "publishes, read from its `results.json`.\n";
-        if (it.program_changed()) {
+        if (it.program_altered()) {
           pmd << "  - The timed case runs sel's program as written. The figure above is of the "
-                 "changed, smaller program, so the two solves on this page are not the same.\n";
+                 "changed program, so the two solves on this page are not the same.\n";
         }
         if (own) {
           pmd << "  - **This case does not run sel's inputs.** sel2metal makes its own data of "
@@ -6189,11 +6360,11 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
          << "- **Figures:** " << items.size() << " examples, solved and drawn on "
          << this_machine_line() << ".\n"
          << "- **" << std::count_if(items.begin(), items.end(), [](const GalleryOutcome& g) {
-              return g.program_changed();
+              return g.program_altered();
             })
          << " of the " << items.size() << " figures are of a program changed from sel's** "
-         << "(a smaller grid, fewer steps, less data), so that the gallery builds in a few "
-         << "minutes. Each such page prints the change line by line. The timed cases in the "
+         << "(a smaller grid, less data, a different start). Each such page prints the change "
+         << "line by line, and the rest run sel's program as shipped. The timed cases in the "
          << "table below run sel's programs as written.\n"
          << "- **" << std::count_if(items.begin(), items.end(), [](const GalleryOutcome& g) {
               return !g.spec.npz_rel.empty() && g.data_note.empty();
@@ -6239,7 +6410,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
           vs = "not timed by sel";
         }
         md << "| [" << nm << "](files/" << nm << "/README.md) | "
-           << (it.program_changed() ? "**changed**" : "sel's") << " | `" << it.active_backend
+           << (it.program_altered() ? "**changed**" : "sel's") << " | `" << it.active_backend
            << "` | `" << (it.solver_chain.empty() ? "none" : it.solver_chain) << "` | `"
            << it.status << "` | "
            << ((it.status == "evaluated") ? std::string("") : std::string(g)) << " | "
@@ -6285,7 +6456,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
       const SelReadmeMeta meta = readme_meta.count(nm) ? readme_meta[nm] : SelReadmeMeta{};
 
       md << "### [" << nm << "](files/" << nm << "/README.md)\n\n";
-      md << sels_description_md(nm, meta.story, it.spec.subtitle, it.program_changed());
+      md << sels_description_md(nm, meta.story, it.spec.subtitle, it.program_altered());
 
       md << "*" << it.witness_line << "*";
       if (bench_by_example.count(nm)) {
@@ -6314,7 +6485,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
       }
 
       md << "Program: "
-         << (it.program_changed() ? "**changed from sel's** before it ran" : "sel's, unchanged")
+         << it.program_word()
          << ". [What ran](files/" << nm << "/README.md#the-program-that-ran).\n\n";
     }
     write_text_file(out_dir / "README.md", md.str());
@@ -6322,7 +6493,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
 }
 
 // ============================================================================
-// Section 5: All 29 Benchmark Cases & Independent C++ Accuracy Verifiers
+// Section 5: The Benchmark Cases & Independent C++ Accuracy Verifiers
 // ============================================================================
 
 struct BenchCaseDef {
@@ -6335,7 +6506,7 @@ struct BenchCaseDef {
 
 const std::vector<BenchCaseDef>& all_bench_cases() {
   static const std::vector<BenchCaseDef> cases = {
-      // Fair (like-for-like) cases (16)
+      // Fair (like-for-like) cases
       {"ring", "fair", "max", 1e-12, false},
       {"lqr", "fair", "max", 1e-9, false},
       {"chirp", "fair", "max", 1e-6, false},
@@ -6352,7 +6523,10 @@ const std::vector<BenchCaseDef>& all_bench_cases() {
       {"ct", "fair", "max", 1e-5, true},
       {"paths-lp", "fair", "max", 1e-4, true},
       {"momentum", "fair", "max", 1e-12, false},
-      // Different-method (caveat) cases (13)
+      {"nurbs", "fair", "max", 1e-4, false},
+      {"magnet", "fair", "max", 1e-6, false},
+      {"thinfilm", "fair", "max", 1e-9, false},
+      // Different-method (caveat) cases
       {"bell", "caveat", "max", 1e-3, false},
       {"overdrive", "caveat", "max", 1e-3, false},
       {"schmitt", "caveat", "max", 0.05, false},
@@ -6703,7 +6877,7 @@ struct CellRunResult {
   bool agreed = false;
   std::string verify_source;
   std::string convergence;   // what each solve said of itself
-  std::string statuses;      // the distinct statuses, e.g. "stationary" or "stationary, converged"
+  std::string statuses;      // the distinct statuses, e.g. "stationary" or "stationary, not converged"
   int warm_reps = 0;
 };
 
@@ -7122,6 +7296,59 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
       note(res);
       return res[0].params[0].values;
+    }
+    if (case_name == "nurbs") {
+      // sel's answer: the objective, the control points, the weights exp(lw)
+      std::string src = read_text_file(files / "nurbs" / "nurbs.sel");
+      lo.target_name = "nurbs";
+      auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
+      note(res);
+      std::vector<double> out{res[0].objective};
+      for (const auto& p : res[0].params) {
+        if (p.name == "P") out.insert(out.end(), p.values.begin(), p.values.end());
+      }
+      for (const auto& p : res[0].params) {
+        if (p.name == "lw") {
+          for (double v : p.values) out.push_back(std::exp(v));
+        }
+      }
+      return out;
+    }
+    if (case_name == "magnet") {
+      // sel's answer: where each pendulum is at the last frame kept, x then
+      // y, every 8th row and every 16th column of the 40 by 640 band
+      std::string src = read_text_file(files / "magnet" / "magnet.sel");
+      lo.target_names = {"sx", "sy"};
+      auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
+      note(res);
+      const size_t rows = 40, cols = 640;
+      std::vector<double> out;
+      for (const auto& r : res) {
+        if (r.value.size() % (rows * cols) != 0 || r.value.empty()) {
+          throw std::runtime_error("magnet: " + r.name + " is not frames of 40 by 640");
+        }
+        const size_t last = r.value.size() - rows * cols;
+        for (size_t i = 0; i < rows; i += 8) {
+          for (size_t j = 0; j < cols; j += 16) out.push_back(r.value[last + i * cols + j]);
+        }
+      }
+      return out;
+    }
+    if (case_name == "thinfilm") {
+      // sel's answer: red, green, blue at every 32nd pixel each way
+      std::string src = read_text_file(files / "thinfilm" / "thinfilm.sel");
+      lo.target_names = {"red", "green", "blue"};
+      auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
+      note(res);
+      const size_t n = 512;
+      if (res.size() != 3) throw std::runtime_error("thinfilm: expected red, green and blue");
+      std::vector<double> out;
+      for (size_t i = 0; i < n; i += 32) {
+        for (size_t j = 0; j < n; j += 32) {
+          for (const auto& r : res) out.push_back(r.value.at(i * n + j));
+        }
+      }
+      return out;
     }
     throw std::runtime_error("unhandled benchmark case: " + case_name);
   };

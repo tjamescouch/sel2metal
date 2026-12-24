@@ -15,14 +15,45 @@
 
 namespace sel2metal {
 
+// The CPU reference, named for the BLAS it is linked with: Accelerate on a
+// Mac, and whatever a portable build was given (the Makefile says which).
+#ifndef SEL2METAL_CPU_LABEL
+#define SEL2METAL_CPU_LABEL "cpu-accelerate-f64"
+#endif
+
 std::string backend_name(EvalBackend b) {
   switch (b) {
     case EvalBackend::Auto: return "auto";
     case EvalBackend::MetalDF64: return "metal-df64";
     case EvalBackend::MetalF32: return "metal-f32";
-    case EvalBackend::CpuRef: return "cpu-accelerate-f64";
+    case EvalBackend::CudaF64: return "cuda-f64";
+    case EvalBackend::CudaDF64: return "cuda-df64";
+    case EvalBackend::CudaF32: return "cuda-f32";
+    case EvalBackend::CudaTC: return "cuda-tc";
+    case EvalBackend::CpuRef: return SEL2METAL_CPU_LABEL;
   }
   return "unknown";
+}
+
+namespace {
+
+inline bool is_f32_backend(EvalBackend b) {
+  return b == EvalBackend::MetalF32 || b == EvalBackend::CudaF32 || b == EvalBackend::CudaTC;
+}
+
+inline bool is_df64_backend(EvalBackend b) {
+  return b == EvalBackend::MetalDF64 || b == EvalBackend::CudaDF64;
+}
+
+}  // namespace
+
+// sel's test of stationarity, with sel's numbers (sel/values.py, Precision;
+// sel/solvers/methods.py, grad_converged): the gradient's 2-norm against a
+// tolerance that grows with the objective's size, floored and capped.
+bool sel_gradient_test(double grad_2norm, double objective, bool f32) {
+  const double tol = f32 ? 1e-4 : 1e-6, floor = f32 ? 1e-7 : 1e-9, cap = f32 ? 1e-2 : 1e-3;
+  return std::isfinite(grad_2norm) && std::isfinite(objective) &&
+         grad_2norm <= std::max(floor, std::min(tol * (1.0 + std::abs(objective)), cap));
 }
 
 namespace {
@@ -98,37 +129,65 @@ namespace {
 
 EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
                             bool has_serial_hessian_probes = false) {
-  bool has_gpu = metal_gpu_available();
+  const bool has_metal = metal_gpu_available();
+  const bool has_cuda = cuda_gpu_available();
+  const bool has_any_gpu = has_metal || has_cuda;
 #ifdef FORCE_GPU_COMPUTATION
   // No route to the CPU: not by request, not by size, not for want of a GPU.
   (void)g;
   (void)has_serial_hessian_probes;
-  if (!has_gpu) {
+  if (!has_any_gpu) {
     throw std::runtime_error(
-        "built with FORCE_GPU_COMPUTATION, but no Metal GPU is available to this process");
+        "built with FORCE_GPU_COMPUTATION, but no Metal or CUDA GPU is available to this process");
   }
   if (opts.backend == EvalBackend::CpuRef) {
     throw std::runtime_error(
         "built with FORCE_GPU_COMPUTATION: the CPU backend is not available in this build");
   }
-  return opts.backend == EvalBackend::MetalF32 ? EvalBackend::MetalF32 : EvalBackend::MetalDF64;
+  if (has_metal) {
+    return opts.backend == EvalBackend::MetalF32 ? EvalBackend::MetalF32 : EvalBackend::MetalDF64;
+  }
+  if (opts.backend == EvalBackend::CudaTC) return EvalBackend::CudaTC;
+  if (opts.backend == EvalBackend::CudaF32 || opts.backend == EvalBackend::MetalF32) {
+    return EvalBackend::CudaF32;
+  }
+  if (opts.backend == EvalBackend::CudaDF64) return EvalBackend::CudaDF64;
+  return EvalBackend::CudaF64;
 #else
-  if (opts.require_gpu && !has_gpu) {
+  if (opts.require_gpu && !has_any_gpu) {
     throw std::runtime_error(
-        "Metal GPU required (SEL2METAL_REQUIRE_GPU=1 or explicit metal backend), "
-        "but MTLCreateSystemDefaultDevice() returned nil");
+        "GPU required (SEL2METAL_REQUIRE_GPU=1 or --require-gpu), "
+        "but neither Metal nor CUDA GPU is available");
   }
   if (opts.backend == EvalBackend::MetalDF64 || opts.backend == EvalBackend::MetalF32) {
-    if (!has_gpu) {
+    if (!has_metal) {
       throw std::runtime_error("Requested " + backend_name(opts.backend) +
                                ", but Metal GPU is unavailable in this process sandbox");
     }
     return opts.backend;
   }
-  if (opts.backend == EvalBackend::CpuRef || !has_gpu) {
+  if (opts.backend == EvalBackend::CudaF64 || opts.backend == EvalBackend::CudaDF64 ||
+      opts.backend == EvalBackend::CudaF32 || opts.backend == EvalBackend::CudaTC) {
+    if (!has_cuda) {
+      if (cuda_device_name().rfind("none:", 0) == 0) {
+        throw RefuseError("this build has no CUDA execution backend (build with CUDA=1 on Linux); "
+                          "use --backend cpu");
+      }
+      throw std::runtime_error("Requested " + backend_name(opts.backend) +
+                               ", but CUDA GPU is unavailable (" + cuda_device_name() + ")");
+    }
+    return opts.backend;
+  }
+  if (opts.backend == EvalBackend::CpuRef || !has_any_gpu) {
     return EvalBackend::CpuRef;
   }
-  return should_auto_use_metal(g, has_serial_hessian_probes) ? EvalBackend::MetalDF64
+  if (has_metal) {
+    if (opts.require_gpu) return EvalBackend::MetalDF64;
+    return should_auto_use_metal(g, has_serial_hessian_probes) ? EvalBackend::MetalDF64
+                                                               : EvalBackend::CpuRef;
+  }
+  if (opts.require_gpu) return EvalBackend::CudaF64;
+  return should_auto_use_metal(g, has_serial_hessian_probes) ? EvalBackend::CudaF64
                                                              : EvalBackend::CpuRef;
 #endif
 }
@@ -138,6 +197,7 @@ class GraphRunner {
   const IRGraph& graph;
   EvalBackend resolved;
   std::unique_ptr<MetalCompiledGraph> metal_runner;
+  std::unique_ptr<CudaCompiledGraph> cuda_runner;
   int calls = 0;
 
   GraphRunner(const IRGraph& g, const RunOptions& opts,
@@ -152,6 +212,23 @@ class GraphRunner {
       cg.precision = Precision::F32;
       CompiledMSL msl = compile_msl(g, cg);
       metal_runner = std::make_unique<MetalCompiledGraph>(g, msl);
+    } else if (resolved == EvalBackend::CudaF64) {
+      cg.precision = Precision::F64;
+      CompiledCUDA cu = compile_cuda(g, cg);
+      cuda_runner = std::make_unique<CudaCompiledGraph>(g, cu);
+    } else if (resolved == EvalBackend::CudaDF64) {
+      cg.precision = Precision::DF64;
+      CompiledCUDA cu = compile_cuda(g, cg);
+      cuda_runner = std::make_unique<CudaCompiledGraph>(g, cu);
+    } else if (resolved == EvalBackend::CudaF32) {
+      cg.precision = Precision::F32;
+      CompiledCUDA cu = compile_cuda(g, cg);
+      cuda_runner = std::make_unique<CudaCompiledGraph>(g, cu);
+    } else if (resolved == EvalBackend::CudaTC) {
+      cg.precision = Precision::F32;
+      cg.use_cuda_tensor_cores = true;
+      CompiledCUDA cu = compile_cuda(g, cg);
+      cuda_runner = std::make_unique<CudaCompiledGraph>(g, cu);
     } else {
       // Statically validate both F32 and DF64 emitted MSL shaders even on CpuRef!
       CodegenOptions f32_opts = cg;
@@ -171,24 +248,40 @@ class GraphRunner {
     if (resolved == EvalBackend::MetalF32) {
       return "metal-f32 (" + metal_device_name() + ")";
     }
-    return "cpu-accelerate-f64";
+    if (resolved == EvalBackend::CudaF64) {
+      return "cuda-f64 (" + cuda_device_name() + ")";
+    }
+    if (resolved == EvalBackend::CudaDF64) {
+      return "cuda-df64 (" + cuda_device_name() + ")";
+    }
+    if (resolved == EvalBackend::CudaF32) {
+      return "cuda-f32 (" + cuda_device_name() + ")";
+    }
+    if (resolved == EvalBackend::CudaTC) {
+      return "cuda-tc (" + cuda_device_name() + ")";
+    }
+    return SEL2METAL_CPU_LABEL;
   }
 
   double fd_step_for_hessian() const {
-    if (resolved == EvalBackend::MetalF32) return 1e-3;
-    if (resolved == EvalBackend::MetalDF64) return 2e-5;
+    if (is_f32_backend(resolved)) return 1e-3;
+    if (is_df64_backend(resolved)) return 2e-5;
     return 1e-6;
   }
 
+  bool sel_gradient_test(double grad_2norm, double objective) const {
+    return sel2metal::sel_gradient_test(grad_2norm, objective, is_f32_backend(resolved));
+  }
+
   double grad_tol() const {
-    if (resolved == EvalBackend::MetalF32) return 5e-5;
-    if (resolved == EvalBackend::MetalDF64) return 1e-11;
+    if (is_f32_backend(resolved)) return 5e-5;
+    if (is_df64_backend(resolved)) return 1e-11;
     return 1e-12;
   }
 
   double line_search_ulp_tol() const {
-    if (resolved == EvalBackend::MetalF32) return 1e-5;
-    if (resolved == EvalBackend::MetalDF64) return 1e-11;
+    if (is_f32_backend(resolved)) return 1e-5;
+    if (is_df64_backend(resolved)) return 1e-11;
     return 1e-13;
   }
 
@@ -196,6 +289,9 @@ class GraphRunner {
     ++calls;
     if (metal_runner) {
       return metal_runner->run(in);
+    }
+    if (cuda_runner) {
+      return cuda_runner->run(in);
     }
 #ifdef FORCE_GPU_COMPUTATION
     throw std::logic_error("FORCE_GPU_COMPUTATION: a graph reached the CPU executor");
@@ -213,6 +309,7 @@ struct FlatParamLayout {
   std::vector<double> lo;
   std::vector<double> hi;
   bool any_bounds = false;
+  bool empty_box = false;      // some unknown's lower bound is above its upper bound
 
   explicit FlatParamLayout(const std::vector<ParamSpec>& params) {
     offsets.reserve(params.size());
@@ -225,6 +322,7 @@ struct FlatParamLayout {
       param_bounds.push_back(MetalParamBounds{p.lower_bound, p.upper_bound});
       total_dim += sz;
       if (p.has_bounds()) any_bounds = true;
+      if (p.lower_bound > p.upper_bound) empty_box = true;
     }
     if (any_bounds || total_dim == 1) {
       lo.resize(total_dim);
@@ -251,6 +349,14 @@ struct FlatParamLayout {
     if (std::isfinite(lo[i]) && xi <= lo[i] + 1e-12 && gi > 0.0) return true;
     if (std::isfinite(hi[i]) && xi >= hi[i] - 1e-12 && gi < 0.0) return true;
     return false;
+  }
+
+  double projected_grad_2norm(const std::vector<double>& x, const std::vector<double>& g) const {
+    double ss = 0.0;
+    for (size_t i = 0; i < total_dim; ++i) {
+      if (!is_active_bound(i, x[i], g[i])) ss += g[i] * g[i];
+    }
+    return std::sqrt(ss);
   }
 
   double projected_grad_inf(const std::vector<double>& x, const std::vector<double>& g) const {
@@ -435,12 +541,21 @@ ValGrad eval_full_dataset_val_grad(GraphRunner& runner,
     if (t == 0) {
       acc.eq_res = step_vg.eq_res;
       acc.ineq_res = step_vg.ineq_res;
+    } else {
+      for (size_t i = 0; i < acc.eq_res.size() && i < step_vg.eq_res.size(); ++i) {
+        acc.eq_res[i] += step_vg.eq_res[i];
+      }
+      for (size_t i = 0; i < acc.ineq_res.size() && i < step_vg.ineq_res.size(); ++i) {
+        acc.ineq_res[i] += step_vg.ineq_res[i];
+      }
     }
   }
   double inv = 1.0 / static_cast<double>(num_tiles);
   acc.loss *= inv;
   acc.raw_obj *= inv;
   for (double& v : acc.grad) v *= inv;
+  for (double& v : acc.eq_res) v *= inv;
+  for (double& v : acc.ineq_res) v *= inv;
   return acc;
 }
 
@@ -464,7 +579,7 @@ bool objective_is_quadratic(GraphRunner& runner,
                             bool has_eq,
                             bool has_ineq) {
   const size_t D = layout.total_dim;
-  if (layout.any_bounds || has_ineq || runner.resolved == EvalBackend::MetalF32) return false;
+  if (layout.any_bounds || has_ineq || is_f32_backend(runner.resolved)) return false;
   std::vector<double> vp(D), x1(D), x2(D);
   double vn2 = 0.0;
   for (size_t i = 0; i < D; ++i) {
@@ -517,6 +632,14 @@ int run_lbfgs_stage(GraphRunner& runner,
                     bool has_ineq = false) {
   const size_t D = layout.total_dim;
   const size_t m_hist = 24;
+  // A curvature pair (s, y) is kept while s.y is positive at all, as scipy's
+  // L-BFGS-B keeps it. The cosine of the angle between s and y is about
+  // 2 / sqrt(condition number) at worst, so asking for 1e-4 threw away the
+  // pairs an ill-conditioned problem is solved by: kan.sel took 23,455
+  // iterations where sel takes 3,525, and ran out of its 8,000. Inside an
+  // augmented Lagrangian the old bar stays: without it one of the fuzzer's
+  // constrained problems (bilin, seed 18) stops infeasible.
+  const double pair_angle = al ? 1e-4 : 1e-12;
   struct Pair {
     std::vector<double> s;
     std::vector<double> y;
@@ -538,7 +661,7 @@ int run_lbfgs_stage(GraphRunner& runner,
   // augmented Lagrangian the loss changes meaning between rounds and the
   // rule is not applied: two of the fuzzer's constrained problems stopped
   // short with it.
-  const double ftol = runner.resolved == EvalBackend::MetalF32 ? 3e-8 : 1e-15;
+  const double ftol = is_f32_backend(runner.resolved) ? 3e-8 : 1e-15;
 
   // A quadratic with no constraints is conjugate gradients' problem: each CG
   // step costs one gradient, as an L-BFGS step does, and no method that
@@ -548,7 +671,10 @@ int run_lbfgs_stage(GraphRunner& runner,
   if (!al && objective_is_quadratic(runner, layout, x, vg, al, has_eq, has_ineq)) {
     int steps = 0;
     run_newton_cg_stage(runner, layout, x, vg, 2, tol, al, has_eq, has_ineq, max_iters, &steps);
-    return steps;
+    if (layout.projected_grad_inf(x, vg.grad) <= tol) {
+      return steps;
+    }
+    iters_used += steps;
   }
 
   for (int it = 0; it < max_iters; ++it) {
@@ -579,7 +705,7 @@ int run_lbfgs_stage(GraphRunner& runner,
           yy_f += pr.y[i] * pr.y[i];
         }
       }
-      if (sy_f > 1e-4 * std::sqrt(ss_f * yy_f)) {
+      if (sy_f > pair_angle * std::sqrt(ss_f * yy_f)) {
         rho_h[j] = 1.0 / sy_f;
       }
     }
@@ -812,7 +938,7 @@ int run_lbfgs_stage(GraphRunner& runner,
     x = std::move(x_cand);
     vg = std::move(vg_cand);
 
-    if (sy > 1e-6 * sn * yn) {
+    if (sy > (al ? 1e-6 : pair_angle) * sn * yn) {
       if (hist.size() >= m_hist) hist.pop_front();
       hist.push_back(Pair{std::move(s_vec), std::move(y_vec), 1.0 / sy});
     }
@@ -931,13 +1057,15 @@ int run_newton_cg_stage(GraphRunner& runner,
   int iters_used = 0;
   const double base_h = runner.fd_step_for_hessian();
 
-  const bool is_quadratic =
+  bool is_quadratic =
       objective_is_quadratic(runner, layout, x, vg, al, has_eq, has_ineq);
 
-  int eff_max_iters = is_quadratic ? std::min(max_iters, 2) : max_iters;
-  for (int it = 0; it < eff_max_iters; ++it) {
+  for (int it = 0; it < max_iters; ++it) {
     double pg_inf = layout.projected_grad_inf(x, vg.grad);
     if (pg_inf <= tol) break;
+    if (is_quadratic && it >= 2) {
+      is_quadratic = false;
+    }
     ++iters_used;
 
     std::vector<bool> active(D, false);
@@ -975,7 +1103,7 @@ int run_newton_cg_stage(GraphRunner& runner,
         for (size_t i = 0; i < D; ++i) {
           if (!active[i]) Hp[i] = (vgp.grad[i] - vg.grad[i]) * pn;
         }
-      } else if (runner.resolved != EvalBackend::MetalF32) {
+      } else if (!is_f32_backend(runner.resolved)) {
         double h = 1e-7 * (1.0 + norm2_vec(x)) / pn;
         for (size_t i = 0; i < D; ++i) xp[i] = x[i] + h * p[i];
         ValGrad vgp = eval_full_dataset_val_grad(runner, layout, xp, al, has_eq, has_ineq);
@@ -1062,6 +1190,9 @@ int run_newton_cg_stage(GraphRunner& runner,
   return iters_used;
 }
 
+void sym_eigh(size_t n, const std::vector<double>& sym_mat, std::vector<double>& evals,
+              std::vector<double>& evecs_cm);
+
 int run_newton_stage(GraphRunner& runner,
                      const FlatParamLayout& layout,
                      std::vector<double>& x,
@@ -1128,6 +1259,47 @@ int run_newton_stage(GraphRunner& runner,
     __LAPACK_int nrhs = 1;
 
     for (double damp : damps) {
+      if (damp > 0.0 && !solved) {
+        // The Hessian is not positive definite. Adding a multiple of the
+        // identity until it is makes the step along a direction of negative
+        // curvature tiny (curvature -2 needs a shift of 10, and the step is
+        // then an eighth of the gradient), so a start a hair off a saddle
+        // crept away from it and ran out of iterations. Take the Newton step
+        // in the Hessian's own directions with each curvature's size instead
+        // (|lambda| for lambda): downhill along every one of them, and a
+        // full step away from the saddle along the negative ones.
+        std::vector<double> w, V;
+        bool have = true;
+        try {
+          sym_eigh(D, H, w, V);
+        } catch (const std::exception&) {
+          have = false;
+        }
+        double wmax = 0.0;
+        for (double e : w) wmax = std::max(wmax, std::abs(e));
+        if (have && std::isfinite(wmax) && wmax > 0.0) {
+          const double floor = 1e-8 * wmax;
+          std::vector<double> rhs(D, 0.0);
+          for (size_t k = 0; k < D; ++k) {
+            double proj = 0.0;
+            for (size_t i = 0; i < D; ++i) {
+              if (!active[i]) proj += V[k * D + i] * vg.grad[i];
+            }
+            const double scale = proj / std::max(std::abs(w[k]), floor);
+            for (size_t i = 0; i < D; ++i) rhs[i] -= V[k * D + i] * scale;
+          }
+          bool finite = true;
+          for (size_t i = 0; i < D; ++i) {
+            if (active[i]) rhs[i] = 0.0;
+            finite = finite && std::isfinite(rhs[i]);
+          }
+          if (finite && dot_vec(vg.grad, rhs) < 0.0) {
+            dir = std::move(rhs);
+            solved = true;
+            break;
+          }
+        }
+      }
       std::vector<double> A = H;
       for (size_t i = 0; i < D; ++i) {
         if (!active[i]) A[i * D + i] += damp;
@@ -1240,11 +1412,11 @@ int run_first_order_stage(GraphRunner& runner,
                           FirstOrderState* opt_state = nullptr) {
   const size_t D = layout.total_dim;
   const bool is_adam = (method == "adam");
-  std::vector<double> m;
+  std::vector<double> m =
+      (opt_state != nullptr && opt_state->m.size() == D) ? std::move(opt_state->m)
+                                                           : std::vector<double>(D, 0.0);
   std::vector<double> v;
   if (is_adam) {
-    m = (opt_state != nullptr && opt_state->m.size() == D) ? std::move(opt_state->m)
-                                                           : std::vector<double>(D, 0.0);
     v = (opt_state != nullptr && opt_state->v.size() == D) ? std::move(opt_state->v)
                                                            : std::vector<double>(D, 0.0);
   }
@@ -1277,39 +1449,56 @@ int run_first_order_stage(GraphRunner& runner,
     }
   }
 
-  if (runner.metal_runner && D > 0 && steps > 0) {
+  std::vector<char> param_decay_mask(runner.graph.params.size(), 0);
+  for (size_t p = 0; p < runner.graph.params.size(); ++p) {
+    const auto& ps = runner.graph.params[p];
+    if (ps.shape.size() >= 2 && ps.name.find("posenc") == std::string::npos) {
+      param_decay_mask[p] = 1;
+    }
+  }
+
+  if ((runner.metal_runner || runner.cuda_runner) && D > 0 && steps > 0) {
     std::unordered_map<std::string, std::vector<double>> static_in;
     if (al && al->active) al->apply_to(static_in);
     std::vector<std::string> dyn_names;
     dyn_names.reserve(mb_specs.size());
     for (const auto* spec : mb_specs) dyn_names.push_back(spec->name);
 
-    runner.metal_runner->run_first_order_steps(
-        is_adam, steps, beta1, beta2, eps, layout.param_bounds, x.data(),
-        is_adam ? m.data() : nullptr, is_adam ? v.data() : nullptr, D, static_in, dyn_names,
-        [&](int step_zero_based, double& lr_out, double& bc1_out, double& bc2_out,
-            std::vector<std::vector<double>>& dyn_vals) {
-          const int g_step = step_offset + step_zero_based + 1;
-          lr_out = scheduled_lr(base_lr, g_step, schedule_total, strat.warmup_steps,
-                                strat.cosine_decay, strat.opt_min_lr_ratio);
-          if (is_adam) {
-            bc1_out = 1.0 - std::pow(beta1, static_cast<double>(g_step));
-            bc2_out = 1.0 - std::pow(beta2, static_cast<double>(g_step));
-          } else {
-            bc1_out = 1.0;
-            bc2_out = 1.0;
-          }
-          for (size_t k = 0; k < mb_specs.size(); ++k) {
-            const auto* spec = mb_specs[k];
-            int64_t bsz = shape_numel(spec->shape);
-            std::uniform_int_distribution<int64_t> dist(0, spec->dataset_rows - 1);
-            auto& idx = dyn_vals[k];
-            idx.resize(static_cast<size_t>(bsz));
-            for (int64_t b = 0; b < bsz; ++b) {
-              idx[static_cast<size_t>(b)] = static_cast<double>(dist(rng));
-            }
-          }
-        });
+    auto step_cb = [&](int step_zero_based, double& lr_out, double& bc1_out, double& bc2_out,
+                       std::vector<std::vector<double>>& dyn_vals) {
+      const int g_step = step_offset + step_zero_based + 1;
+      lr_out = scheduled_lr(base_lr, g_step, schedule_total, strat.warmup_steps,
+                            strat.cosine_decay, strat.opt_min_lr_ratio);
+      if (is_adam) {
+        bc1_out = 1.0 - std::pow(beta1, static_cast<double>(g_step));
+        bc2_out = 1.0 - std::pow(beta2, static_cast<double>(g_step));
+      } else {
+        bc1_out = 1.0;
+        bc2_out = 1.0;
+      }
+      for (size_t k = 0; k < mb_specs.size(); ++k) {
+        const auto* spec = mb_specs[k];
+        int64_t bsz = shape_numel(spec->shape);
+        std::uniform_int_distribution<int64_t> dist(0, spec->dataset_rows - 1);
+        auto& idx = dyn_vals[k];
+        idx.resize(static_cast<size_t>(bsz));
+        for (int64_t b = 0; b < bsz; ++b) {
+          idx[static_cast<size_t>(b)] = static_cast<double>(dist(rng));
+        }
+      }
+    };
+
+    if (runner.metal_runner) {
+      runner.metal_runner->run_first_order_steps(
+          is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
+          layout.param_bounds, x.data(), m.data(), is_adam ? v.data() : nullptr, D, static_in,
+          dyn_names, step_cb);
+    } else {
+      runner.cuda_runner->run_first_order_steps(
+          is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
+          layout.param_bounds, x.data(), m.data(), is_adam ? v.data() : nullptr, D, static_in,
+          dyn_names, step_cb);
+    }
     runner.calls += steps;
   } else {
     for (int t = 1; t <= steps; ++t) {
@@ -1328,20 +1517,45 @@ int run_first_order_stage(GraphRunner& runner,
       }
 
       vg = eval_val_grad(runner, layout, x, mb_in, al, has_eq, has_ineq);
+      double clip_scale = 1.0;
+      if (strat.grad_clip > 0.0) {
+        double sq = 0.0;
+        for (size_t i = 0; i < D; ++i) sq += vg.grad[i] * vg.grad[i];
+        double gnorm = std::sqrt(sq);
+        clip_scale = std::min(1.0, strat.grad_clip / (gnorm + 1e-12));
+      }
       if (is_adam) {
         double bc1 = 1.0 - std::pow(beta1, static_cast<double>(g_step));
         double bc2 = 1.0 - std::pow(beta2, static_cast<double>(g_step));
-        for (size_t i = 0; i < D; ++i) {
-          double gi = vg.grad[i];
-          m[i] = beta1 * m[i] + (1.0 - beta1) * gi;
-          v[i] = beta2 * v[i] + (1.0 - beta2) * (gi * gi);
-          double m_hat = m[i] / bc1;
-          double v_hat = v[i] / bc2;
-          x[i] -= lr * m_hat / (std::sqrt(v_hat) + eps);
+        for (size_t p = 0; p < layout.sizes.size(); ++p) {
+          const size_t off = layout.offsets[p];
+          const size_t sz = layout.sizes[p];
+          const bool do_wd = (strat.weight_decay > 0.0) && (param_decay_mask[p] != 0);
+          const double wd_keep = do_wd ? (1.0 - lr * strat.weight_decay) : 1.0;
+          for (size_t k = 0; k < sz; ++k) {
+            const size_t i = off + k;
+            double gi = (strat.grad_clip > 0.0) ? (vg.grad[i] * clip_scale) : vg.grad[i];
+            m[i] = beta1 * m[i] + (1.0 - beta1) * gi;
+            v[i] = beta2 * v[i] + (1.0 - beta2) * (gi * gi);
+            double m_hat = m[i] / bc1;
+            double v_hat = v[i] / bc2;
+            if (do_wd) x[i] *= wd_keep;
+            x[i] -= lr * m_hat / (std::sqrt(v_hat) + eps);
+          }
         }
       } else {
-        for (size_t i = 0; i < D; ++i) {
-          x[i] -= lr * vg.grad[i];
+        for (size_t p = 0; p < layout.sizes.size(); ++p) {
+          const size_t off = layout.offsets[p];
+          const size_t sz = layout.sizes[p];
+          const bool do_wd = (strat.weight_decay > 0.0) && (param_decay_mask[p] != 0);
+          const double wd_keep = do_wd ? (1.0 - lr * strat.weight_decay) : 1.0;
+          for (size_t k = 0; k < sz; ++k) {
+            const size_t i = off + k;
+            double gi = (strat.grad_clip > 0.0) ? (vg.grad[i] * clip_scale) : vg.grad[i];
+            m[i] = 0.9 * m[i] + gi;
+            if (do_wd) x[i] *= wd_keep;
+            x[i] -= lr * m[i];
+          }
         }
       }
       layout.project(x);
@@ -1977,7 +2191,7 @@ int run_augmented_lagrangian(GraphRunner& runner,
 
   int total_iters = 0;
   double prev_viol = std::numeric_limits<double>::infinity();
-  const double c_tol = (runner.resolved == EvalBackend::MetalF32) ? 1e-4 : 1e-9;
+  const double c_tol = is_f32_backend(runner.resolved) ? 1e-4 : 1e-9;
 
   for (int outer = 0; outer < 25; ++outer) {
     double inner_tol = std::max(tol, 1e-7 * std::pow(0.2, static_cast<double>(outer)));
@@ -2015,7 +2229,7 @@ int run_augmented_lagrangian(GraphRunner& runner,
     };
     auto slack_met = [&](double gap) {
       double bar = std::max(1e-9, std::min(1e-6 * (1.0 + std::abs(vg_out.raw_obj)), 1e-2));
-      return gap <= ((runner.resolved == EvalBackend::MetalF32) ? 1e-3 : bar);
+      return gap <= (is_f32_backend(runner.resolved) ? 1e-3 : bar);
     };
 
     ALContext pol_al = al;
@@ -2236,7 +2450,7 @@ TargetResult solve_eigen_target(const CompiledTarget& target, const RunOptions& 
   if (sA == 0.0 || !std::isfinite(sA)) {
     throw RefuseError("eigen: objective has zero quadratic curvature");
   }
-  double hom_tol = (runner.resolved == EvalBackend::MetalF32) ? 1e-4 : 1e-8;
+  double hom_tol = is_f32_backend(runner.resolved) ? 1e-4 : 1e-8;
   if (std::abs(vg0.loss) > hom_tol * (1.0 + sA) || max_abs_vec(vg0.grad) > hom_tol * (1.0 + sA)) {
     throw RefuseError("eigen requires a homogeneous quadratic objective q(v) with q(0) = 0 and grad q(0) = 0");
   }
@@ -2253,7 +2467,7 @@ TargetResult solve_eigen_target(const CompiledTarget& target, const RunOptions& 
       quad_pred += 0.5 * u[i] * A[j * N + i] * u[j];
     }
   }
-  double q_tol = (runner.resolved == EvalBackend::MetalF32) ? 1e-3 : 1e-7;
+  double q_tol = is_f32_backend(runner.resolved) ? 1e-3 : 1e-7;
   if (std::abs(vgu.loss - quad_pred) > q_tol * (1.0 + std::abs(quad_pred))) {
     throw RefuseError("eigen requires a pure quadratic objective");
   }
@@ -2663,6 +2877,9 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
 // ------------------------------------------------------------------ Saddle Solver
 
 TargetResult solve_saddle_target(const CompiledTarget& target, const RunOptions& opts) {
+  if (target.num_eq > 0 || target.num_ineq > 0) {
+    throw RefuseError("'" + target.name + "': constraints on a min-max game are not supported");
+  }
   const auto& g = target.val_grad_graph;
   FlatParamLayout layout(g.params);
   GraphRunner runner(g, opts, layout.total_dim <= 128);
@@ -2685,6 +2902,9 @@ TargetResult solve_saddle_target(const CompiledTarget& target, const RunOptions&
     method = target.strategy.stages[0].method;
     lr = target.strategy.stages[0].lr;
     steps = target.strategy.stages[0].steps > 0 ? target.strategy.stages[0].steps : 1000;
+    if (method != "eg" && method != "gda" && method != "adam" && method != "sgd") {
+      throw RefuseError("'" + target.name + "': min-max game does not support solver '" + method + "'");
+    }
   }
 
   std::vector<const InputSpec*> mb_specs;
@@ -3039,6 +3259,155 @@ Probe probe_around(GraphRunner& runner, const CompiledTarget& target,
   return Probe::nothing;
 }
 
+// sel's certificate for a point that sits within its objective's own float64
+// noise of a minimum (sel/solvers/methods.py, resolution_certified, ported
+// line for line). Such a point can hold a gradient a little above the bar for
+// ever: no step can lower the objective by more than its noise. It is not a
+// looser bar. It demands (a) the gradient within sel's loose tolerance, (b)
+// that no step along -g lowers the objective by what the gradient predicts,
+// above the measured noise, and (c) that neither a short L-BFGS restart nor
+// the Newton direction finds a decrease above that noise.
+bool resolution_certified(GraphRunner& runner, const FlatParamLayout& layout,
+                          const std::vector<double>& xs, const std::vector<double>& gs,
+                          double fx, double gn, double lbfgs_tol) {
+  if (!(std::isfinite(gn) && std::isfinite(fx) && gn > 0.0)) return false;
+  // sel's loose tolerance: 1e-4 (1 + |f|), floored at 1e-9 and capped at 1e-3
+  if (!(gn <= std::max(1e-9, std::min(1e-4 * (1.0 + std::abs(fx)), 1e-3)))) return false;
+  const size_t n = xs.size();
+  auto norm = [](const std::vector<double>& v) {
+    double ss = 0.0;
+    for (double e : v) ss += e * e;
+    return std::sqrt(ss);
+  };
+  auto dot = [](const std::vector<double>& u, const std::vector<double>& v) {
+    double ss = 0.0;
+    for (size_t i = 0; i < u.size(); ++i) ss += u[i] * v[i];
+    return ss;
+  };
+  auto along = [&](double t, const std::vector<double>& d) {
+    std::vector<double> z(n);
+    for (size_t i = 0; i < n; ++i) z[i] = xs[i] + t * d[i];
+    return z;
+  };
+  auto probe = [&](const std::vector<double>& z) { return eval_val_grad(runner, layout, z); };
+  auto val = [&](const std::vector<double>& z) {
+    const double v = probe(z).loss;
+    return std::isfinite(v) ? v : fx;
+  };
+  const double xn = norm(xs);
+
+  // the objective's own noise, measured where the true change is nil, with
+  // the smooth part (predicted from the gradients) taken out
+  std::vector<double> gdir(n), alt(n);
+  for (size_t i = 0; i < n; ++i) {
+    gdir[i] = gs[i] / gn;
+    alt[i] = (i % 2 == 0 ? 1.0 : -1.0) / std::sqrt(static_cast<double>(n));
+  }
+  double noise = 64.0 * std::numeric_limits<double>::epsilon() * (1.0 + std::abs(fx));
+  for (const auto* d : {&gdir, &alt}) {
+    for (double sc : {1.0, 2.0, 4.0}) {
+      const double delta = sc * 1e-9 * (1.0 + xn);
+      const ValGrad vp = probe(along(delta, *d)), vm = probe(along(-delta, *d));
+      const double mp = (std::isfinite(vp.loss) ? vp.loss : fx) - fx;
+      const double mm = (std::isfinite(vm.loss) ? vm.loss : fx) - fx;
+      double gpd = 0.0, gmd = 0.0, g0d = 0.0;
+      for (size_t i = 0; i < n; ++i) {
+        gpd += vp.grad[i] * (*d)[i];
+        gmd += vm.grad[i] * (*d)[i];
+        g0d += gs[i] * (*d)[i];
+      }
+      const double even = 0.5 * (mp + mm) - delta * (gpd - gmd) / 4.0;
+      const double odd = 0.5 * (mp - mm) - delta * (gmd + 4.0 * g0d + gpd) / 6.0;
+      noise = std::max({noise, std::abs(even), std::abs(odd)});
+    }
+  }
+
+  for (double c : {1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8}) {
+    const double t = c * (1.0 + xn) / gn;
+    const double predicted = t * gn * gn;
+    if (predicted < 4.0 * noise) continue;                     // a noise dip is not a descent
+    if (val(along(-t, gs)) < fx - std::max(2.0 * noise, 0.5 * predicted)) return false;
+  }
+
+  const double resolvable = std::max(4.0 * noise, 1e-10 * (1.0 + std::abs(fx)));
+  {
+    std::vector<double> z = xs;                                // a short restart
+    ValGrad vg;
+    run_lbfgs_stage(runner, layout, z, vg, 25, lbfgs_tol);
+    if (std::isfinite(vg.loss) && vg.loss < fx - resolvable) return false;
+  }
+
+  // the Newton direction follows a curved valley's floor where -g sees only
+  // its walls: a finite-difference Hessian up to 64 unknowns, conjugate
+  // gradients on Hessian-vector products above
+  const double h = 1e-6 * (1.0 + xn);
+  const std::vector<double> g0 = probe(xs).grad;
+  std::vector<double> p(n, 0.0);
+  if (n <= 64) {
+    std::vector<double> H(n * n, 0.0);
+    for (size_t i = 0; i < n; ++i) {
+      std::vector<double> zi = xs;
+      zi[i] += h;
+      const std::vector<double> gi = probe(zi).grad;
+      for (size_t r = 0; r < n; ++r) H[r * n + i] = (gi[r] - g0[r]) / h;
+    }
+    for (size_t r = 0; r < n; ++r) {
+      for (size_t c2 = r + 1; c2 < n; ++c2) {
+        const double m = 0.5 * (H[r * n + c2] + H[c2 * n + r]);
+        H[r * n + c2] = H[c2 * n + r] = m;
+      }
+    }
+    // least squares, as numpy's lstsq with its default cut: the pseudo-inverse
+    std::vector<double> w, V;
+    sym_eigh(n, H, w, V);
+    double wmax = 0.0;
+    for (double e : w) wmax = std::max(wmax, std::abs(e));
+    const double cut = std::numeric_limits<double>::epsilon() * static_cast<double>(n) * wmax;
+    for (size_t k = 0; k < n; ++k) {
+      if (!(std::abs(w[k]) > cut)) continue;
+      double proj = 0.0;
+      for (size_t i = 0; i < n; ++i) proj += V[k * n + i] * (-g0[i]);
+      for (size_t i = 0; i < n; ++i) p[i] += V[k * n + i] * proj / w[k];
+    }
+  } else {
+    auto hv = [&](const std::vector<double>& v) {
+      const double vn = norm(v);
+      std::vector<double> out(n, 0.0);
+      if (!(vn > 0.0)) return out;
+      const std::vector<double> gz = probe(along(h / vn, v)).grad;
+      for (size_t i = 0; i < n; ++i) out[i] = (gz[i] - g0[i]) * (vn / h);
+      return out;
+    };
+    std::vector<double> r(n), dcg(n);
+    for (size_t i = 0; i < n; ++i) r[i] = dcg[i] = -g0[i];
+    double rr = dot(r, r);
+    for (size_t it = 0; it < std::min<size_t>(40, n); ++it) {
+      if (!std::isfinite(rr) || rr <= 1e-20 * (gn * gn)) break;
+      const std::vector<double> Hd = hv(dcg);
+      const double dHd = dot(dcg, Hd);
+      if (!std::isfinite(dHd) || std::abs(dHd) <= 1e-300) break;
+      const double a = rr / dHd;
+      for (size_t i = 0; i < n; ++i) {
+        p[i] += a * dcg[i];
+        r[i] -= a * Hd[i];
+      }
+      const double rr2 = dot(r, r);
+      for (size_t i = 0; i < n; ++i) dcg[i] = r[i] + (rr2 / rr) * dcg[i];
+      rr = rr2;
+    }
+  }
+  bool finite = true;
+  for (double e : p) finite = finite && std::isfinite(e);
+  if (finite && norm(p) > 0.0) {
+    for (double sign : {1.0, -1.0}) {                          // an indefinite H can flip the step
+      for (double t : {1.0, 0.5, 0.1, 1e-2, 1e-3}) {
+        if (val(along(sign * t, p)) < fx - resolvable) return false;
+      }
+    }
+  }
+  return true;
+}
+
 TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   if (target.kind == TaskKind::Evaluate) {
     GraphRunner runner(target.forward_graph, opts);
@@ -3057,7 +3426,18 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   }
 
   if (target.kind == TaskKind::Eigen) {
-    return solve_eigen_target(target, opts);
+    try {
+      return solve_eigen_target(target, opts);
+    } catch (const RefuseError&) {
+      if (!target.strategy.stages.empty() && target.strategy.stages[0].method == "eigen") {
+        throw;
+      }
+      // If eigen was auto-selected (e.g. a . b = 1), fall back to general constrained selection
+      CompiledTarget fallback = target;
+      fallback.kind = TaskKind::Selection;
+      fallback.strategy.stages = {SolverStageSpec{"auto", 1e-2, 0}};
+      return run_target(fallback, opts);
+    }
   }
 
   if (target.kind == TaskKind::Saddle) {
@@ -3158,6 +3538,19 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
         }
       }
     }
+    // An objective that is not a number where the solve starts gives a
+    // gradient method nothing to follow: say so, as sel does, and do not run.
+    if (!random_seed && !is_constrained && target.strategy.batch_size == 0) {
+      const ValGrad at_start = eval_val_grad(runner, layout, x);
+      if (!std::isfinite(at_start.raw_obj)) {
+        std::ostringstream why;
+        why << "the objective of '" << target.name << "' is " << at_start.raw_obj
+            << " at its starting point, so a gradient method cannot begin; it is probably "
+               "undefined there (a log or a division at zero, or an overflow): shift the "
+               "start or rewrite the objective";
+        throw RefuseError(why.str());
+      }
+    }
     ValGrad vg;
 
     bool seed_not_minimum = false;
@@ -3172,8 +3565,10 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
     double viol = max_constraint_viol(vg);
     double merit = vg.raw_obj * (target.maximize ? -1.0 : 1.0) + 1e6 * viol;
     if (!is_constrained) merit = vg.loss;
+    if (!std::isfinite(merit)) merit = std::numeric_limits<double>::infinity();
 
-    if (merit < best_merit || best_x.empty()) {
+    if (best_x.empty() || merit < best_merit ||
+        (std::isfinite(merit) && !std::isfinite(best_merit))) {
       best_merit = merit;
       best_x = x;
       best_vg = vg;
@@ -3202,7 +3597,38 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   if (best_opt_state.active) {
     res.opt_step = best_opt_state.step_offset;
   }
-  res.status = (pg_inf <= std::max(1e-6, tol * 20.0) && c_viol <= 1e-6) ? "stationary" : "converged";
+  // The gradient test is sel's, so that the two say the same of the same point.
+  const double pg_2 = layout.projected_grad_2norm(best_x, best_vg.grad);
+  res.status = (runner.sel_gradient_test(pg_2, best_vg.raw_obj) && c_viol <= 1e-6)
+                   ? "stationary" : "not converged";
+  // sel's second way to pass, where sel offers it: a deterministic L-BFGS
+  // solve with no bounds or constraints, in float64, stopped within its
+  // objective's own noise of a minimum.
+  if (res.status == "not converged" && !is_constrained && !layout.any_bounds &&
+      target.strategy.batch_size == 0 && !target.strategy.has_seeds && !stages.empty() &&
+      (stages.back().method == "lbfgs" || stages.back().method == "auto") &&
+      !is_f32_backend(runner.resolved)) {
+    try {
+      if (resolution_certified(runner, layout, best_x, best_vg.grad, best_vg.loss, pg_2, tol)) {
+        res.status = "stationary";
+        res.resolution_certified = true;
+      }
+    } catch (const std::exception&) {
+      // a point that cannot be probed earns no certificate
+    }
+  }
+  // Checks no test above may pass over: an objective or gradient that is
+  // not a number (the comparisons above are false for nan, and a zero
+  // gradient beside a nan objective read as stationary), bounds that leave
+  // an unknown no value at all (x >= 1 with x <= -1), and constraints that
+  // still fail where the solver stopped (x = 0 with x = 1).
+  if (!std::isfinite(best_vg.raw_obj) || !std::isfinite(pg_inf) || !std::isfinite(c_viol)) {
+    res.status = "not finite";
+  } else if (layout.empty_box) {
+    res.status = "infeasible";
+  } else if (c_viol > 1e-6) {
+    res.status = (pg_inf <= 1.0 && c_viol <= 1e6) ? "infeasible" : "not converged";
+  }
   // The gradient test passed. Before saying so, look for a lower point next to
   // the answer: one is there when the tolerance does not suit the objective's
   // scale, and at an inflection. Not for stochastic objectives, whose value
@@ -3211,7 +3637,7 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   if (res.status == "stationary" && opts.probe_lower_point && target.strategy.batch_size == 0) {
     Probe found = probe_around(runner, target, layout, best_x, best_vg, pg_inf);
     if (found == Probe::lower_point) res.status = "refuted";
-    if (found == Probe::gradient_not_small) res.status = "converged";
+    if (found == Probe::gradient_not_small) res.status = "not converged";
   }
 
   auto unflat = layout.unflatten(best_x);

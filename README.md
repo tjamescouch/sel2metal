@@ -6,7 +6,7 @@ directly to standalone **Metal Shading Language (`.metal`)** compute shaders and
 solves optimization targets on Apple Silicon Unified Memory — with **zero
 Python, zero JAX, zero XLA, and zero `MPSGraph`**.
 
-**How much faster than sel: 32x on sel's small benchmark problems, 4.1x on a
+**How much faster than sel: 20x on sel's small benchmark problems, 4.1x on a
 transformer's training step.** On an M3 Ultra, against sel on JAX on the same
 machine's CPU; what each figure does and does not compare is at the top of
 [the benchmark page](examples/files/benchmark/README.md).
@@ -58,26 +58,30 @@ Links only macOS system frameworks (`Foundation`, `Metal`, `Accelerate`,
   step by step, so a second derivative through it works; `convection/rolls.sel`
   needs this.
 
-## Held to sel's conformance suite
+## Held to sel's conformance and adversarial suites
 
-sel publishes [`conformance/suite.json`](https://github.com/tjamescouch/sel/tree/main/conformance):
-104 small programs, each with what must be true of it (a value within a
-tolerance, a verdict, a refusal, a syntax error). `make test` runs every one
-through this compiler on the CPU reference, after the unit tests; `make
-conformance ONLY=root/` runs the ones that match. 101 pass. The three that do
-not are in [`tests/conformance_gaps.txt`](tests/conformance_gaps.txt), each
-refused by name: `sort`, `logdet`, and a selection through a `via root`. A
-case that fails and is not on that list fails the build, and so does a listed
-case that starts passing.
+sel publishes [`conformance/suite.json`](https://github.com/tjamescouch/sel/tree/main/conformance)
+and [`adversarial/suite.json`](https://github.com/tjamescouch/sel/tree/main/adversarial):
+small programs, each with what must be true of it (a value within a tolerance,
+a verdict, a refusal, a syntax error). `make test` runs both suites through
+this compiler on the CPU reference, after the unit tests; `make conformance
+ONLY=root/` or `make adversarial ONLY=infeasible` runs matching cases. On the
+conformance suite, the three gaps are in
+[`tests/conformance_gaps.txt`](tests/conformance_gaps.txt), each refused by
+name (`sort`, `logdet`, and a selection through a `via root`). On the 34
+adversarial programs, 33 match sel's expectations and the one entry in
+[`tests/adversarial_gaps.txt`](tests/adversarial_gaps.txt) is `long-chain`,
+where sel's `via lbfgs` hits its iteration limit while sel2metal recognises the
+quadratic and solves it by conjugate gradients. A case that fails and is not on
+its list fails the build, and so does a listed case that starts passing.
 
 ## Build & Verify
 
-Requires macOS on Apple Silicon with Xcode Command Line Tools (`clang++` with
-C++20, `Metal.framework`, `Accelerate.framework`).
+Requires macOS with Xcode Command Line Tools (`clang++` with C++20, `Metal.framework`, `Accelerate.framework`) for Metal execution; see [Without a Mac](#without-a-mac-the-cpu-reference-on-linux) below for Linux CPU builds.
 
 ```sh
 make -j8
-SEL2METAL_REQUIRE_GPU=1 make -j8 test
+SEL2METAL_REQUIRE_GPU=1 make -j8 test   # runs check-closed + 37 test suites + conformance
 ```
 
 ### Benchmarking the GPU alone: `FORCE_GPU_COMPUTATION`
@@ -110,26 +114,74 @@ make FORCE_GPU=1 gallery
 synthesize all gitignored `.npz`, text, and PNG example fixtures into
 `build/sel_data/` using `CoreGraphics` + `ImageIO` + `libz` with zero Python.
 
+### Without a Mac: Linux CPU reference (`PORTABLE=1`) and NVIDIA CUDA (`CUDA=1`)
+
+`make PORTABLE=1` builds the same sources with no Apple framework in them, and
+it is the default on Linux. Without `CUDA=1`, what you get is the CPU reference
+backend: the whole language, every solver and the witness, in float64.
+
+With an NVIDIA GPU and the CUDA toolkit (`libcuda` + `libnvrtc`), `make CUDA=1`
+compiles and links the closed C++20 NVRTC + CUDA Driver API runtime
+(`src/cuda_runtime.cpp`), enabling live GPU execution across `--backend cuda-f64`
+(native IEEE-754 `double`), `--backend cuda-df64` (hardware-FMA double-float),
+`--backend cuda-f32` (64x64/32x32 register-tiled IEEE-754 `float`), and
+`--backend cuda-tc` (block-exponent-scaled inline-PTX Tensor Core `wmma`
+FP16->FP32 accumulate with FP32 master state), including live-range buffer arena
+reuse and zero-stall pre-staged multi-tensor `adam`/`sgd` updates:
+
+```sh
+sudo apt-get install -y libopenblas-dev liblapack-dev zlib1g-dev
+
+# CPU-only portable build & verification
+SEL_REPO=/path/to/sel make -j4 portable-check
+./build-portable/sel2metal run program.sel
+
+# NVIDIA CUDA GPU build & live hardware verification (f64 + df64 + f32)
+SEL_REPO=/path/to/sel SEL2METAL_REQUIRE_GPU=1 make CUDA=1 -j4 cuda-test
+./build-cuda/sel2metal run program.sel --backend cuda-f64
+./build-cuda/sel2metal run program.sel --backend cuda-f32
+./build-cuda/sel2metal run program.sel --backend cuda-tc
+```
+
+- Metal is a stub that reports no GPU (`src/metal_stub.cpp`); asking for
+  `--backend metal-f32` or `metal-df64` is refused. `emit` still writes the
+  shaders.
+- `Accelerate` and `dispatch` are the stand-ins in `portable/`: BLAS and
+  LAPACK come from OpenBLAS, and the elementwise loops the Mac build splits
+  across cores run on one thread, so it is slower than the Mac's CPU
+  reference.
+- The witness names the BLAS: `backend: "cpu-openblas-f64"`.
+- `images(...)` is refused: image files are decoded by Apple's ImageIO.
+- Answers are not bit-for-bit a Mac's: the compiler, the maths library and
+  the BLAS differ. Over the fuzzer's 200 programs the objectives agree to
+  1.5e-9; where a problem has a flat set of minima (the bilinear families),
+  the two builds can stop at different points of it.
+- `make test`, the gallery and the benchmark need Metal and are Mac only.
+
+CI builds this on Ubuntu and runs sel's conformance suite and the witness
+fuzzer on it. On a Mac, `make PORTABLE=1 portable-check` checks the same
+sources against Accelerate.
+
 ## [`examples/`](examples/README.md): Side-by-Side Visual & Performance Comparison vs `sel`
 
 Modeled after `sellab/examples`, [`examples/README.md`](examples/README.md)
-imports all **70 gallery examples** and **29 benchmark cases** live and
+imports all **73 gallery examples** and **33 benchmark cases** live and
 read-only from `$SEL_REPO` (auto-discovered from `SEL_REPO` or sibling
 `../selection-calculus/sel` / `../sel`) so no copied `.sel` files ever drift
 stale:
 
 ```sh
-# 1. Run all 29 benchmark cases (cold + warm) against sel's published Apple M3 Ultra
+# 1. Run all 33 benchmark cases (cold + warm) against sel's published Apple M3 Ultra
 #    timings ($SEL_REPO/examples/files/benchmark/results.json) without invoking Python sel
 make bench
 
-# 2. Solve and render all 70 :dark comparison figures + examples/README.md
+# 2. Solve and render all 73 :dark comparison figures + examples/README.md
 make gallery
 ```
 
-- [`examples/README.md`](examples/README.md): embeds the 29-case performance
+- [`examples/README.md`](examples/README.md): embeds the 33-case performance
   comparison against `sel`, the alphabetical 6-column thumbnail grid, and all
-  70 side-by-side `| sel, by hand | sel2metal |` visual comparisons with math,
+  73 side-by-side `| sel, by hand | sel2metal |` visual comparisons with math,
   certified witnesses, and collapsible live-imported `.sel` programs.
 - [`examples/files/benchmark/README.md`](examples/files/benchmark/README.md) &
   [`examples/benchmark.json`](examples/benchmark.json): full cold/warm timing
@@ -149,9 +201,10 @@ make gallery
 ./build/sel2metal run ../selection-calculus/sel/examples/files/schrodinger/schrodinger.sel
 ./build/sel2metal run examples/attn.sel attn --out build/attn_out.npz
 
-# Emit standalone Metal Shading Language (.metal) compute shaders
-./build/sel2metal emit examples/ols.sel w_ols --precision df64 -o build/ols_df64.metal
-./build/sel2metal emit examples/attn.sel attn --precision f32 -o build/attn_f32.metal
+# Emit standalone Metal (.metal) or CUDA (.cu) compute shaders
+./build/sel2metal emit examples/ols.sel w_ols --target metal --precision df64 -o build/ols_df64.metal
+./build/sel2metal emit examples/ols.sel w_ols --target cuda --precision f64 -o build/ols_f64.cu
+./build/sel2metal emit examples/attn.sel attn --target cuda --precision f32 -o build/attn_f32.cu
 
 # Inspect pruned Ranked Tensor SSA IR (forward + analytical VJP backward graph)
 ./build/sel2metal ir examples/ols.sel w_ols
@@ -169,7 +222,8 @@ make gallery
 | **Tensor SSA & Lowering** | `src/ir.hpp`, `src/ir_ops.hpp`, `src/lower.*` | Multi-pass `?param` shape discovery, Chebyshev `disc` bases (1D/2D/3D + exact spectral derivatives), `vmap` batch-axis lifting, multi-axis `MatMul`/`BatchedMatMul` contraction fusion, Gauss-Legendre quadrature, transitive outer-thunk capture across `Scan` recurrences, and unrolled inner bilevel solves. |
 | **Analytical AD (VJP + JVP)** | `src/autodiff.*` | Tensor-level reverse-mode VJP across all 51 IR ops, 1D-separability-preserving forward-mode `build_jvp` for scalar derivatives, `ScanBwd` BPTT across arbitrary lag $K$, unified Augmented-Lagrangian & equality-Jacobian VJP graphs, dead-node pruning, and alias-safe constant folding. |
 | **MSL Codegen** | `src/msl_codegen.*` | Sole closed `.metal` emitter (`f32` and `df64`), 16x16 shared-memory tiled GEMM & Batched GEMM, 256-thread parallel reductions, race-free `ScatterAdd`, and on-GPU `Scan`/`ScanBwd` utility kernels. |
-| **Runtimes, Solvers & Examples** | `src/metal_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, `Accelerate` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, `adam`/`sgd`, custom `via rule(step)`, native 70-figure `:dark` comparison generator, and 29-case benchmark runner. |
+| **CUDA Codegen** | `src/cuda_codegen.*` | Sole closed `.cu` emitter (`f64`, `f32`, `df64`, and block-scaled Tensor Core `wmma` `cuda-tc`), covering all 51 IR ops, elementwise fusion, zero-bank-conflict `64x64`/`32x32` register-tiled & inline-PTX Tensor Core GEMM / Batched GEMM, 2D coalesced column reductions, warp-compacted `ScatterAdd`, warp-shuffled `Softmax`/reductions, fused multi-tensor `AdamW`/`clip`, and `Scan`/`ScanBwd` utility kernels. |
+| **Runtimes, Solvers & Examples** | `src/metal_runtime.*`, `src/cuda_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, closed NVRTC + CUDA Driver API (`libcuda` + `libnvrtc`) GPU executor (`cuda-f64`, `cuda-df64`, `cuda-f32`, `cuda-tc`), `Accelerate` / `OpenBLAS` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, device-resident `adam`/`sgd` (`wd` + `clip`), custom `via rule(step)`, native 73-figure `:dark` comparison generator, and 33-case benchmark runner. |
 
 See [`THESIS.md`](THESIS.md) for the verification criteria, planted-bug
 falsifiability checks, and design invariants.

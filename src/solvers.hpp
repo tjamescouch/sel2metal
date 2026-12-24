@@ -1,4 +1,5 @@
 #pragma once
+#include "cuda_runtime.hpp"
 #include "exec_cpu.hpp"
 #include "ir.hpp"
 #include "metal_runtime.hpp"
@@ -9,10 +10,14 @@
 namespace sel2metal {
 
 enum class EvalBackend {
-  Auto,       // Metal DF64 when Apple GPU is accessible, otherwise Accelerate float64
+  Auto,       // Metal DF64 on Apple GPU, CUDA F64 on NVIDIA GPU, otherwise CPU float64
   MetalDF64,  // Metal GPU double-float (~48-bit mantissa via hardware FMA)
   MetalF32,   // Metal GPU native float32
-  CpuRef,     // Apple Accelerate.framework IEEE-754 float64 reference
+  CudaF64,    // NVIDIA CUDA GPU native IEEE-754 float64
+  CudaDF64,   // NVIDIA CUDA GPU double-float (~48-bit mantissa via hardware FMA)
+  CudaF32,    // NVIDIA CUDA GPU native IEEE-754 float32 (register-tiled 64x64/32x32 GEMM)
+  CudaTC,     // NVIDIA CUDA GPU Tensor Core AMP (FP16 wmma -> FP32 accumulate, FP32 master state)
+  CpuRef,     // Accelerate / OpenBLAS IEEE-754 float64 reference
 };
 
 std::string backend_name(EvalBackend b);
@@ -49,7 +54,9 @@ struct TargetResult {
   std::string sel_kind = "argmin";
   std::string active_backend;
   std::string solver_chain;
-  std::string status; // "evaluated", "stationary", "refuted", "converged", "eigen", "saddle", "root", "not a root"
+  std::string status; // "evaluated", "stationary", "refuted", "not converged", "infeasible", "not finite", "eigen", "saddle", "root", "not a root"
+  // `stationary` by sel's float64-resolution certificate, not by the gradient test
+  bool resolution_certified = false;
 
   // For TaskKind::Evaluate, min/max scalar value queries, or single-tensor selections:
   Shape value_shape;
@@ -70,6 +77,11 @@ struct TargetResult {
 
 // Executes or solves a single CompiledTarget and returns its certified witness / tensor output.
 TargetResult run_target(const CompiledTarget& target, const RunOptions& opts = {});
+
+// Is a gradient of this 2-norm, at this objective, small enough to call the
+// point stationary? sel's rule and sel's numbers, so that sel and sel2metal
+// say the same of the same point.
+bool sel_gradient_test(double grad_2norm, double objective, bool f32 = false);
 
 // Executes or solves all pre-compiled targets in a CompiledProgram.
 std::vector<TargetResult> run_program(const CompiledProgram& prog, const RunOptions& opts = {});
