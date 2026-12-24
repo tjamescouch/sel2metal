@@ -231,6 +231,11 @@ cd web && python3 -m http.server 8000     # then open http://localhost:8000
   Safari have not been tried.
 - **No files.** `text`, `csv`, `npz` and `images` are refused: a page has no
   disk. The thin film, least squares and k-means need none.
+- **Licences.** sel2metal's source is MIT and holds no third-party code, but
+  the compiled module contains Eigen (MPL-2.0, and only its MPL-2.0 files:
+  the build sets `EIGEN_MPL2_ONLY`), Emscripten's runtime, musl, LLVM's C++
+  library and zlib. [`web/THIRD-PARTY-NOTICES.md`](web/THIRD-PARTY-NOTICES.md)
+  is published beside it.
 - Nothing under `src/` knows about a page; the document is touched only by
   `web/page.mjs`.
 

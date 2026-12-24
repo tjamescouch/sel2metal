@@ -126,8 +126,9 @@ CORE_OBJS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(CORE_CPP)) \
              $(patsubst src/%.mm,$(BUILD)/%.mm.o,$(CORE_MM))
 ifeq ($(WASM),1)
 CORE_OBJS += $(BUILD)/lapack_eigen.o
+# EIGEN_MPL2_ONLY: the build fails if any of Eigen's LGPL files is included
 $(BUILD)/lapack_eigen.o: portable/wasm/lapack_eigen.cpp | $(BUILD)
-	$(CXX) $(CXXFLAGS) -I$(EIGEN) -MMD -MP -c $< -o $@
+	$(CXX) $(CXXFLAGS) -DEIGEN_MPL2_ONLY -I$(EIGEN) -MMD -MP -c $< -o $@
 
 # make WASM=1 web: the same reference as a module a page can import, with no
 # file system and no command line. web/sel2metal.mjs is its JavaScript side.

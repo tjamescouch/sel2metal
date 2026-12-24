@@ -82,6 +82,10 @@ if (selRepo) {
   const ours = fs.readFileSync(path.join(root, "web", "programs", "thinfilm.sel"), "utf8");
   check("web/programs/thinfilm.sel is sel's program, unchanged", theirs === ours);
 }
+// what is published beside the module must say what is compiled into it
+const notices = fs.readFileSync(path.join(root, "web", "THIRD-PARTY-NOTICES.md"), "utf8");
+check("the notices file names Eigen, Emscripten, musl, LLVM and zlib",
+      ["Eigen", "MPL-2.0", "Emscripten", "musl", "LLVM", "zlib"].every((w) => notices.includes(w)));
 fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expected));
 
 console.log(failed ? `web-check: ${failed} FAILED` : "web-check: PASS");
