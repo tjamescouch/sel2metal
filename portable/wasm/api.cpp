@@ -90,7 +90,14 @@ std::string result_json(const TargetResult& r) {
     }
     os << "], \"numel\": " << r.params[p].values.size() << "}";
   }
-  os << "], \"witness\": " << quoted(format_target_result(r)) << "}";
+  os << "]";
+  // via eigen: every level from the one solve, least first
+  if (!r.spectrum.empty()) {
+    os << ", \"spectrum\": [";
+    for (size_t k = 0; k < r.spectrum.size(); ++k) os << (k ? ", " : "") << number(r.spectrum[k]);
+    os << "]";
+  }
+  os << ", \"witness\": " << quoted(format_target_result(r)) << "}";
   return os.str();
 }
 

@@ -210,16 +210,19 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
     "g via newton disc v: cheb(6)",
     "k = 1.0",
     "h = @[z: R] (z - k)^2",
+    "Hm = [[2.0, -1.0], [-1.0, 2.0]]",
+    "eg = @[e: [2]] e . (Hm e) st e . e = 1",
+    "eg via eigen",
     "x[0] = 1.0",
     "x[n: 0..4] = x[n - 1] / 2",
   ].join("\n");
   check("the unknowns and the where-helpers of each selection are found",
-        JSON.stringify([...unknownsOf(program)]) === '[["a",["u"]],["b",["u"]],["g",["v"]],["h",["z"]]]' &&
+        JSON.stringify([...unknownsOf(program)]) === '[["a",["u"]],["b",["u"]],["g",["v"]],["h",["z"]],["eg",["e"]]]' &&
         JSON.stringify(helpersOf(program).get("g").names) === '["r"]' &&
         JSON.stringify(helpersOf("s = @[v: R -> R] int[t: 0..1] p(t)^2\n  st q(0) = 0\n  where\n    p(t) = v(t) - t\n    q(t) = 2 p(t)\ns via newton").get("s").names) === '["p","q"]');
   const { defaultScript } = await import("./figure-script.mjs");
   check("a program with no script gets one that draws its picture, after its selections",
-        defaultScript(program + "\n-- xaxis: n\npicture[i: 0..4] = x[i]\n") === "a\nb\ng\nh\n:panel picture ; n\n:add curve picture\n:figure" &&
+        defaultScript(program + "\n-- xaxis: n\npicture[i: 0..4] = x[i]\n") === "a\nb\ng\nh\neg\n:panel picture ; n\n:add curve picture\n:figure" &&
         defaultScript("picture[i: 0..1, j: 0..1] = i + j\n").includes(":add image picture ; origin=upper") &&
         defaultScript(program) === "" && defaultScript("picture[i: 0..1, j: 0..1, c: 0..2] = i\n") === "");
   const draw = async (script) => {
@@ -236,7 +239,7 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         for (let i = 0; i < got.results.length; i += 1) {
           const res = got.results[i], ps = [];
           for (let k = 0; k < (res.params || []).length; k += 1) ps.push({ name: res.params[k].name, shape: res.params[k].shape, data: await param(i, k) });
-          m.set(res.name, { data: await values(i), shape: res.shape, status: res.status, objective: res.objective, params: ps });
+          m.set(res.name, { data: await values(i), shape: res.shape, status: res.status, objective: res.objective, params: ps, spectrum: res.spectrum });
         }
         return { ok: true, get: (n) => m.get(n) };
       },
@@ -255,7 +258,7 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
     ":add image t + 10 y ; t=0..1, y=0..2, n=3 ; cmap=magma, bar",
     ":add lines t + 10 y ; t=0..1, y=0..2, n=3",
     ":add curve x",
-    ":add levels a",
+    ":add fixed a",
     ":figure",
   ].join("\n"));
   const f = d.figs[0], p1 = f && f.panels[0], p2 = f && f.panels[1];
@@ -275,7 +278,7 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         p2 && p2.layers[0].kind === "image" && p2.layers[0].w === 3 && near(p2.layers[0].z[0], 0) && near(p2.layers[0].z[8], 21) &&
         JSON.stringify(p2.layers[0].extent) === "[0,1,0,2]" && p2.layers[1].kind === "lines" &&
         p2.layers[2] && p2.layers[2].kind === "curve" && near(p2.layers[2].y[4], 1 / 16));
-  check("a layer the page cannot draw yet is named, not dropped in silence", f && f.skipped.join() === "levels");
+  check("a layer the page cannot draw yet is named, not dropped in silence", f && f.skipped.join() === "fixed");
   // sampled from the answer as it stands: the selection named last, and a constant as it is then
   d = await draw([
     "a", ":add curve u", "b", ":add curve u",
@@ -343,6 +346,12 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
           Math.abs(fresh.y - 4) < 1e-5 && fresh.notes.length === 0 && stale.y === 7 &&
           stale.notes.some((n) => n.startsWith("bu: read from the numbers exported")), `${fresh.y} ${stale.y} ${stale.notes.join(" | ")}`);
   }
+  d = await draw([":add levels eg ; as levels", ":add levels a", ":figure"].join("\n"));
+  const E = d.figs[0] && d.figs[0].panels[0].layers;
+  check("a levels layer gives every level of a selection solved via eigen, and says when one was not",
+        E && E.length === 1 && E[0].kind === "points" && E[0].y.length === 2 && Math.abs(E[0].y[0] - 1) < 1e-9 &&
+        Math.abs(E[0].y[1] - 3) < 1e-9 && E[0].label === "levels" && d.notes.some((n) => n.includes("'a' was not solved via eigen")),
+        d.notes.join(" | "));
   d = await draw([":add curve nosuch(t) ; t=0..1, n=3", ":add curve t ; t=0..1, n=3", ":follow a c = 1..2", ":figure"].join("\n"));
   check("one layer that fails leaves the others drawn, and says why",
         d.figs[0] && d.figs[0].panels[0].layers.length === 1 && d.figs[0].missing.length === 1 &&
