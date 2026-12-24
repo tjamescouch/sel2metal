@@ -6356,7 +6356,7 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
 }
 
 // ============================================================================
-// Section 5: All 29 Benchmark Cases & Independent C++ Accuracy Verifiers
+// Section 5: The Benchmark Cases & Independent C++ Accuracy Verifiers
 // ============================================================================
 
 struct BenchCaseDef {
@@ -6369,7 +6369,7 @@ struct BenchCaseDef {
 
 const std::vector<BenchCaseDef>& all_bench_cases() {
   static const std::vector<BenchCaseDef> cases = {
-      // Fair (like-for-like) cases (16)
+      // Fair (like-for-like) cases
       {"ring", "fair", "max", 1e-12, false},
       {"lqr", "fair", "max", 1e-9, false},
       {"chirp", "fair", "max", 1e-6, false},
@@ -6386,7 +6386,10 @@ const std::vector<BenchCaseDef>& all_bench_cases() {
       {"ct", "fair", "max", 1e-5, true},
       {"paths-lp", "fair", "max", 1e-4, true},
       {"momentum", "fair", "max", 1e-12, false},
-      // Different-method (caveat) cases (13)
+      {"nurbs", "fair", "max", 1e-4, false},
+      {"magnet", "fair", "max", 1e-6, false},
+      {"thinfilm", "fair", "max", 1e-9, false},
+      // Different-method (caveat) cases
       {"bell", "caveat", "max", 1e-3, false},
       {"overdrive", "caveat", "max", 1e-3, false},
       {"schmitt", "caveat", "max", 0.05, false},
@@ -7156,6 +7159,59 @@ CellRunResult execute_bench_cell(const std::string& case_name, const fs::path& s
       auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
       note(res);
       return res[0].params[0].values;
+    }
+    if (case_name == "nurbs") {
+      // sel's answer: the objective, the control points, the weights exp(lw)
+      std::string src = read_text_file(files / "nurbs" / "nurbs.sel");
+      lo.target_name = "nurbs";
+      auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
+      note(res);
+      std::vector<double> out{res[0].objective};
+      for (const auto& p : res[0].params) {
+        if (p.name == "P") out.insert(out.end(), p.values.begin(), p.values.end());
+      }
+      for (const auto& p : res[0].params) {
+        if (p.name == "lw") {
+          for (double v : p.values) out.push_back(std::exp(v));
+        }
+      }
+      return out;
+    }
+    if (case_name == "magnet") {
+      // sel's answer: where each pendulum is at the last frame kept, x then
+      // y, every 8th row and every 16th column of the 40 by 640 band
+      std::string src = read_text_file(files / "magnet" / "magnet.sel");
+      lo.target_names = {"sx", "sy"};
+      auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
+      note(res);
+      const size_t rows = 40, cols = 640;
+      std::vector<double> out;
+      for (const auto& r : res) {
+        if (r.value.size() % (rows * cols) != 0 || r.value.empty()) {
+          throw std::runtime_error("magnet: " + r.name + " is not frames of 40 by 640");
+        }
+        const size_t last = r.value.size() - rows * cols;
+        for (size_t i = 0; i < rows; i += 8) {
+          for (size_t j = 0; j < cols; j += 16) out.push_back(r.value[last + i * cols + j]);
+        }
+      }
+      return out;
+    }
+    if (case_name == "thinfilm") {
+      // sel's answer: red, green, blue at every 32nd pixel each way
+      std::string src = read_text_file(files / "thinfilm" / "thinfilm.sel");
+      lo.target_names = {"red", "green", "blue"};
+      auto res = sel2metal::execute_sel_program(src, {}, lo, ropts);
+      note(res);
+      const size_t n = 512;
+      if (res.size() != 3) throw std::runtime_error("thinfilm: expected red, green and blue");
+      std::vector<double> out;
+      for (size_t i = 0; i < n; i += 32) {
+        for (size_t j = 0; j < n; j += 32) {
+          for (const auto& r : res) out.push_back(r.value.at(i * n + j));
+        }
+      }
+      return out;
     }
     throw std::runtime_error("unhandled benchmark case: " + case_name);
   };
