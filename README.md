@@ -268,9 +268,9 @@ again replaces its entry; an entry that fails is not kept.
   program does. Stop ends the run.
 - **Examples carry a time.** The menu holds 36 of sel's examples, unchanged
   (`web/check.mjs` compares them with sel's), each with the seconds it took
-  on the CPU module on an M3 Ultra, one run each; those of five seconds or
-  more are grouped as long-running, and the elapsed time is shown against
-  that figure. The examples left out need what a browser does not have (a
+  on the CPU module on an M3 Ultra, one run each; the menu is in
+  alphabetical order, those of five seconds or more are marked long, and
+  the elapsed time is shown against that figure. The examples left out need what a browser does not have (a
   file to read, or names a Python driver supplies) or did not finish in
   the time they were given here: 40 seconds for `helium`, `maxwell`,
   `orbitals` and `trefoil`, seven minutes for `flow`.

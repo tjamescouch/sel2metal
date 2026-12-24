@@ -539,22 +539,14 @@ example.addEventListener("change", () => {
 startWorker();
 try {
   examples = await (await fetch("./examples.json")).json();
-  const groups = new Map();
-  for (const ex of examples) {
-    const g = ex.seconds === undefined ? "Not solved here: exported tensors" :
-              ex.seconds >= 5 ? "Long-running" : ex.section;
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(ex);
-  }
-  for (const [name, list] of groups) {
-    const og = document.createElement("optgroup");
-    og.label = name;
-    for (const ex of list) {
-      const o = el("option", "", ex.seconds === undefined ? ex.name : `${ex.name}: ${estimate(ex.seconds)}`);
-      o.value = ex.name;
-      og.append(o);
-    }
-    example.append(og);
+  // one list, by name; the time, or that it is not solved here, is in the label
+  const byName = [...examples].sort((x, y) => x.name.localeCompare(y.name));
+  for (const ex of byName) {
+    const what = ex.seconds === undefined ? "exported tensors, not solved here"
+               : ex.seconds >= 5 ? `long: ${estimate(ex.seconds)}` : estimate(ex.seconds);
+    const o = el("option", "", `${ex.name}: ${what}`);
+    o.value = ex.name;
+    example.append(o);
   }
 } catch {
   examples = [];
