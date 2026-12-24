@@ -3262,7 +3262,12 @@ Probe probe_around(GraphRunner& runner, const CompiledTarget& target,
   }
   const double spread = hi - lo;
   const double kDropRel = 1e-5;       // under this share of the local variation: solver precision
-  const double kRounding = 450.0 * std::numeric_limits<double>::epsilon();
+  // rounding in the arithmetic the objective was evaluated in: on a float32
+  // backend a probe one float32 step lower is rounding, not a lower point
+  const double kRounding =
+      450.0 * (is_f32_backend(runner.resolved)
+                   ? static_cast<double>(std::numeric_limits<float>::epsilon())
+                   : std::numeric_limits<double>::epsilon());
 
   std::vector<size_t> order(vals.size());
   std::iota(order.begin(), order.end(), size_t{0});

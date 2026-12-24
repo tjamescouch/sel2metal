@@ -2639,6 +2639,34 @@ void test_a_status_does_not_claim_what_was_not_found() {
   }
   // and an ordinary problem still is one
   CHECK(status_of("f = @[x: R] (x - 3)^2\n") == "stationary");
+
+  // On a float32 backend the search for a lower point measures a drop against
+  // float32's rounding. Without that, one float32 step below a true optimum
+  // refuted it: both of these came back `refuted` on metal-f32. A real saddle
+  // is still refuted there.
+  std::vector<EvalBackend> f32s;
+  if (metal_gpu_available()) f32s.push_back(EvalBackend::MetalF32);
+  if (cuda_gpu_available()) f32s.push_back(EvalBackend::CudaF32);
+  for (EvalBackend be : f32s) {
+    auto on = [&](const char* src) {
+      LowerOptions lo;
+      lo.target_name = "f";
+      RunOptions ro;
+      ro.backend = be;
+      return execute_sel_program(src, {}, lo, ro).at(0).status;
+    };
+    const std::string concave = on("c = [1.0, 2.0]\nf = @+[x: [2]] c . x - (x . x) / 2\n");
+    const std::string two = on("f = @[a: R, b: R] (a - 1)^2 + (b + 2)^2 + a b\n");
+    const std::string hill = on("f = @[x: R] x^4 / 4 - x^2\nf via lbfgs start x: 0.0\n");
+    const std::string saddle =
+        on("f = @[x: [2]] x[0]^2 - x[1]^2 + x[1]^4 / 4\nf via newton start x: [0.0, 0.0]\n");
+    std::cout << "    float32: concave maximum " << concave << ", two unknowns " << two
+              << ", started on a maximum " << hill << ", on a saddle " << saddle << "\n";
+    CHECK(concave == "stationary");
+    CHECK(two == "stationary");
+    CHECK(hill == "refuted");
+    CHECK(saddle == "refuted");
+  }
 }
 
 // `stationary` is judged by sel's gradient test. The verdicts below are what
