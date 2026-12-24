@@ -7,6 +7,7 @@ import { drawView, viewsFor, lineChart, heatmap, histogram, scatter, rgbImage, f
 const $ = (id) => document.getElementById(id);
 const log = $("log"), prompt = $("prompt"), go = $("go"), stop = $("stop");
 const example = $("example"), backend = $("backend");
+const hint = $("hint");
 const tensorList = $("tensors"), viewer = $("viewer"), viewing = $("viewing");
 
 const session = new Session();
@@ -346,6 +347,8 @@ function say(text, cls = "message plain") {
   scrollDown();
 }
 
+// Choosing an example only fills the box. Nothing is printed and nothing
+// runs until Run: the program is there to be read and changed first.
 async function load(name) {
   const ex = examples.find((x) => x.name === name);
   if (!ex) {
@@ -354,8 +357,33 @@ async function load(name) {
   }
   if (running) return;
   preset = null;
-  // an example is a whole program: it starts a session of its own, so that
-  // what was there before is not solved again beside it
+  let text = "";
+  const url = ex.program || (ex.seconds !== undefined ? `./programs/${name}.sel` : "");
+  if (url) {
+    const got = await fetch(url).catch(() => null);
+    if (got && got.ok) text = (await got.text()).trimEnd();
+    else if (ex.seconds !== undefined) {
+      say(`Could not fetch ${name}'s program.`, "message");
+      return;
+    }
+  }
+  preset = { ex, text };
+  prompt.value = text || `${name}`;
+  grow();
+  prompt.focus();
+  prompt.setSelectionRange(0, 0);
+  prompt.scrollTop = 0;
+  hint.textContent = ex.seconds !== undefined
+    ? `${name}: ${ex.about} Edit it if you like, then press Run (or Ctrl+Enter): ${estimate(ex.seconds)} as it stands.`
+    : `${name}: ${ex.about} Not solved in this tab: ${ex.why}. Run shows the tensors exported when sel solved it.`;
+}
+
+// Run the example in the box as a whole program, in a session of its own,
+// so that what was there before is not solved again beside it.
+function runPreset(text) {
+  const { ex, text: original } = preset;
+  preset = null;
+  hint.textContent = "";
   session.reset();
   tensors.clear();
   selected = "";
@@ -363,29 +391,9 @@ async function load(name) {
   viewing.textContent = "Viewer";
   viewer.replaceChildren(el("div", "none", "Pick a tensor above."));
   if (ex.seconds === undefined) {
-    await exported(ex);
+    exported(ex);
     return;
   }
-  const got = await fetch(ex.program || `./programs/${name}.sel`);
-  if (!got.ok) {
-    say(`Could not fetch ${name}'s program (${got.status}).`, "message");
-    return;
-  }
-  // the program goes into the box, to be read and changed before it runs
-  const text = (await got.text()).trimEnd();
-  preset = { ex, text };
-  prompt.value = text;
-  grow();
-  prompt.focus();
-  prompt.setSelectionRange(0, 0);
-  prompt.scrollTop = 0;
-  say(`${name}: ${ex.about}\nIts program is in the box below. Change it if you like, then press Run (or Ctrl+Enter; Enter alone adds a line here): ${estimate(ex.seconds)} as it stands.`);
-}
-
-// Run the example in the box as a whole program, in a session of its own.
-function runPreset(text) {
-  const { ex, text: original } = preset;
-  preset = null;
   const changed = text.trim() !== original.trim();
   const action = session.add(text, definitionsOf(text), [], null);
   run(action, { title: `${ex.name}${changed ? ", as you changed it" : ""}: ${estimate(ex.seconds)}${changed ? " before your changes" : ""}; click to read the program`,
@@ -488,7 +496,7 @@ function grow() {
 }
 
 prompt.addEventListener("input", () => {
-  if (!prompt.value.trim()) preset = null;   // the box was emptied: it is a prompt again
+  if (!prompt.value.trim()) { preset = null; hint.textContent = ""; }   // emptied: a prompt again
   grow();
 });
 prompt.addEventListener("keydown", (e) => {

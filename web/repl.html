@@ -34,6 +34,9 @@
   #log > * { flex: none; }
   #log > :first-child { margin-top: auto; }   /* a short transcript sits on the prompt */
   #entry { flex: none; }
+  #hint { flex: none; padding: 0 18px; color: var(--ink2); font-size: 12px; }
+  #hint:not(:empty) { padding: 8px 18px 0; border-top: 1px solid var(--line); }
+  #hint:not(:empty) + #entry { border-top: 0; }
   #entry { border-top: 1px solid var(--line); padding: 10px 18px 14px; display: flex; gap: 10px;
            align-items: flex-end; }
   #entry .mark { color: var(--accent); padding-bottom: 7px; }
@@ -116,6 +119,7 @@
 <div id="main">
   <div id="left">
     <div id="log" aria-live="polite"></div>
+    <div id="hint" aria-live="polite"></div>
     <div id="entry">
       <span class="mark mono">sel&gt;</span>
       <textarea id="prompt" rows="1" spellcheck="false" autocomplete="off"
