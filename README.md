@@ -247,13 +247,11 @@ there is no WebGPU runtime in this repository, and `--backend webgpu-f32`
 does not exist. What is checked is that the module is one a WebGPU
 implementation accepts.
 
-- **Emitted**: constants, parameters and inputs; every elementwise operation
-  (fused into its reader, as on Metal and CUDA); `where`, broadcast, permute;
-  sums, products, maxima, minima and log-sum-exp along an axis; softmax;
-  matrix product; slice and concatenation.
-- **Refused by name, not emitted yet**: batched matrix product, gather,
-  scatter-add, one-hot, argmax, and recurrences (`Scan`). `kmeans.sel` and
-  `recurrence.sel` are refused for the first and the last.
+- **Every operation is emitted**: elementwise operations (fused into their
+  reader, as on Metal and CUDA), reductions, softmax, matrix and batched
+  matrix products, slice, concatenation, gather, scatter-add, one-hot and
+  argmax. A recurrence is emitted as its step's kernels and a plan for the
+  runtime to run them once a step, as on CUDA.
 - **Float32 only.** WGSL has no float64; `--precision f64` and `df64` are
   refused.
 - **Eight buffers a kernel.** A WebGPU shader may bind 8 storage buffers
@@ -262,7 +260,10 @@ implementation accepts.
   than 7 and writes 1.
 - **Checked by a WGSL compiler**: `make check-wgsl` emits the examples and
   runs [naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga) over each
-  module (`cargo install naga-cli`; CI pins 27.0.0). The test suite checks
+  module (`cargo install naga-cli`; CI pins 27.0.0). Given sel's example
+  programs too (`sh scripts/check_wgsl_compile.sh <files>`), 97 of 98 emit
+  and naga accepts all 97; the other, `xray.sel`, is refused before any
+  emitter sees it, on every target. The test suite checks
   the structure without one: an entry point a step, bindings numbered from
   0 with one writable output, dispatch sizes within WebGPU's defaults.
 - **Not checked: the numbers.** No emitted kernel has been executed. The

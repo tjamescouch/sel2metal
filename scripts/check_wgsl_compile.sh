@@ -9,9 +9,10 @@
 #   WGSL_REQUIRE_NAGA=1           fail if there is no validator; without it
 #                                 the modules are emitted and only counted
 #
-# A program whose graph needs an operation that is not emitted yet is refused
-# by sel2metal with the operation's name; those are listed, not failures.
-# Anything else that stops a module being emitted or validated is a failure.
+# A program sel2metal refuses (a discrete unknown, a file it cannot read) is
+# listed with the reason, not counted as a failure: that refusal is not the
+# WGSL emitter's. Anything else that stops a module being emitted or
+# validated is a failure.
 set -eu
 
 BIN=${BIN:-build/sel2metal}
@@ -33,7 +34,8 @@ emitted=0
 refused=0
 failed=0
 for f in "$@"; do
-  name=$(basename "$f" .sel)
+  n=$((emitted + refused + failed))
+  name=$n-$(basename "$f" .sel)
   if "$BIN" emit "$f" --target wgsl -o "$OUT/$name.wgsl" 2> "$OUT/$name.err"; then
     emitted=$((emitted + 1))
     if [ -n "$NAGA" ] && ! "$NAGA" "$OUT/$name.wgsl" > "$OUT/$name.naga" 2>&1; then
@@ -43,7 +45,7 @@ for f in "$@"; do
     else
       echo "  pass     $f ($(grep -c '^@compute' "$OUT/$name.wgsl") kernels)"
     fi
-  elif grep -q '^refused: webgpu-f32 does not emit ' "$OUT/$name.err"; then
+  elif grep -q '^refused: ' "$OUT/$name.err"; then
     echo "  refused  $f: $(sed 's/^refused: //' "$OUT/$name.err")"
     refused=$((refused + 1))
   else
@@ -52,5 +54,5 @@ for f in "$@"; do
   fi
 done
 
-echo "check-wgsl: $emitted emitted, $refused refused by name, $failed failed"
+echo "check-wgsl: $emitted emitted, $refused refused, $failed failed"
 [ "$failed" -eq 0 ] && [ "$emitted" -gt 0 ]

@@ -317,7 +317,8 @@ class WgslGraphEmitter {
         const Shape& sx = g.node(n.inputs[0]).shape;
         const auto in_st = strides_of(sx);
         const auto out_st = strides_of(n.shape);
-        const std::string i = "i" + std::to_string(k.next++);
+        // "ix", not "i": the 32nd value of a kernel would be named i32
+        const std::string i = "ix" + std::to_string(k.next++);
         k.body << "  var " << i << " : u32 = 0u;\n  {\n    var rem : u32 = " << at << ";\n";
         for (size_t d = 0; d < n.shape.size(); ++d) {
           const bool permute = n.op == OpKind::Permute;
@@ -497,9 +498,171 @@ class WgslGraphEmitter {
           break;
         }
 
+        case OpKind::BatchedMatMul: {
+          const int a_b = plan.node_to_buf.at(n.inputs[0]);
+          const int b_b = plan.node_to_buf.at(n.inputs[1]);
+          const Shape& sa = g.node(n.inputs[0]).shape;
+          const Shape& sb = g.node(n.inputs[1]).shape;
+          const int64_t M = sa[1], K = sa[2], N = sb[2];
+          const bool same = a_b == b_b;
+          const std::string bn = same ? "$in0" : "$in1";
+          b << "  let c = gid % " << u(N) << ";\n  let t = gid / " << u(N) << ";\n"
+            << "  let r = t % " << u(M) << ";\n  let s = t / " << u(M) << ";\n"
+            << "  var acc : f32 = 0.0;\n"
+            << "  for (var k : u32 = 0u; k < " << u(K) << "; k++) { acc += $in0[(s * " << u(M)
+            << " + r) * " << u(K) << " + k] * " << bn << "[(s * " << u(K) << " + k) * " << u(N)
+            << " + c]; }\n  $out[gid] = acc;\n";
+          emit_kernel(plan, kname, same ? std::vector<int>{a_b} : std::vector<int>{a_b, b_b},
+                      out_buf, nelem, b.str());
+          break;
+        }
+
+        // An index is a float holding a whole number. As on the other
+        // backends: rounded, a negative one counts from the end, and it is
+        // held inside the axis.
+        case OpKind::Gather: {
+          const int tbl_b = plan.node_to_buf.at(n.inputs[0]);
+          const int idx_b = plan.node_to_buf.at(n.inputs[1]);
+          int64_t outer, dim, inner;
+          split_axis(g.node(n.inputs[0]).shape, n.axis, outer, dim, inner);
+          const int64_t idx_n = shape_numel(g.node(n.inputs[1]).shape);
+          const bool same = tbl_b == idx_b;
+          b << "  let i = gid % " << u(inner) << ";\n  let t = gid / " << u(inner) << ";\n"
+            << "  let k = t % " << u(idx_n) << ";\n  let o = t / " << u(idx_n) << ";\n"
+            << "  var ix : i32 = i32(round(" << (same ? "$in0" : "$in1") << "[k]));\n"
+            << "  if (ix < 0) { ix += " << dim << "; }\n"
+            << "  ix = clamp(ix, 0, " << (dim - 1) << ");\n"
+            << "  $out[gid] = $in0[(o * " << u(dim) << " + u32(ix)) * " << u(inner) << " + i];\n";
+          emit_kernel(plan, kname, same ? std::vector<int>{tbl_b} : std::vector<int>{tbl_b, idx_b},
+                      out_buf, nelem, b.str());
+          break;
+        }
+
+        case OpKind::ScatterAdd: {
+          // one thread an output element: it adds every update whose index
+          // names its place, so no two threads write one element
+          std::vector<int> reads;
+          auto slot = [&](ValueId id) {
+            const int buf = plan.node_to_buf.at(id);
+            size_t at = std::find(reads.begin(), reads.end(), buf) - reads.begin();
+            if (at == reads.size()) reads.push_back(buf);
+            return "$in" + std::to_string(at);
+          };
+          const std::string base = slot(n.inputs[0]), idx = slot(n.inputs[1]),
+                            upd = slot(n.inputs[2]);
+          int64_t outer, dim, inner;
+          split_axis(n.shape, n.axis, outer, dim, inner);
+          const int64_t idx_n = shape_numel(g.node(n.inputs[1]).shape);
+          b << "  let i = gid % " << u(inner) << ";\n  let t = gid / " << u(inner) << ";\n"
+            << "  let d = i32(t % " << u(dim) << ");\n  let o = t / " << u(dim) << ";\n"
+            << "  var acc : f32 = " << base << "[gid];\n"
+            << "  for (var k : u32 = 0u; k < " << u(idx_n) << "; k++) {\n"
+            << "    var ix : i32 = i32(round(" << idx << "[k]));\n"
+            << "    if (ix < 0) { ix += " << dim << "; }\n"
+            << "    ix = clamp(ix, 0, " << (dim - 1) << ");\n"
+            << "    if (ix == d) { acc += " << upd << "[(o * " << u(idx_n) << " + k) * " << u(inner)
+            << " + i]; }\n  }\n  $out[gid] = acc;\n";
+          emit_kernel(plan, kname, reads, out_buf, nelem, b.str());
+          break;
+        }
+
+        case OpKind::OneHot: {
+          const int idx_b = plan.node_to_buf.at(n.inputs[0]);
+          const int64_t V = n.num_classes;
+          // truncated, not rounded, as on the other backends
+          b << "  let k = gid / " << u(V) << ";\n  let c = i32(gid % " << u(V) << ");\n"
+            << "  $out[gid] = select(0.0, 1.0, i32($in0[k]) == c);\n";
+          emit_kernel(plan, kname, {idx_b}, out_buf, nelem, b.str());
+          break;
+        }
+
+        case OpKind::ArgMax: {
+          const int in0 = plan.node_to_buf.at(n.inputs[0]);
+          int64_t outer, dim, inner;
+          split_axis(g.node(n.inputs[0]).shape, n.axis, outer, dim, inner);
+          // the first of equal maxima
+          b << "  let o = gid / " << u(inner) << ";\n  let i = gid % " << u(inner) << ";\n"
+            << "  var best : f32 = $in0[o * " << u(dim * inner) << " + i];\n"
+            << "  var best_d : u32 = 0u;\n"
+            << "  for (var d : u32 = 1u; d < " << u(dim) << "; d++) {\n"
+            << "    let v = $in0[(o * " << u(dim) << " + d) * " << u(inner) << " + i];\n"
+            << "    if (best < v) { best = v; best_d = d; }\n  }\n"
+            << "  $out[gid] = f32(best_d);\n";
+          emit_kernel(plan, kname, {in0}, out_buf, nelem, b.str());
+          break;
+        }
+
+        // A recurrence is not a kernel: the runtime runs the step's own plan
+        // once a step, moving the carry between them. What is emitted here
+        // is that plan and where its buffers are, exactly as for CUDA.
+        case OpKind::Scan: {
+          const auto& sub = *n.scan_sub;
+          MetalStep st;
+          st.kind = MetalStep::Kind::Scan;
+          st.scan_steps = n.scan_steps;
+          st.scan_lag = n.scan_lag;
+          st.scan_carry_dim = n.scan_carry_dim;
+          st.init_window_buf = plan.node_to_buf.at(n.inputs[0]);
+          st.ys_buf = out_buf;
+          st.sub_plan = std::make_shared<MetalGraphPlan>(emit_graph(*sub.graph));
+          st.sub_carry_in_buf = st.sub_plan->node_to_buf.at(sub.carry_in);
+          st.sub_step_out_buf = st.sub_plan->node_to_buf.at(sub.step_out);
+          for (int m = 0; m < n.scan_num_seqs; ++m) {
+            st.outer_seq_bufs.push_back(plan.node_to_buf.at(n.inputs[static_cast<size_t>(1 + m)]));
+            const ValueId sub_seq = sub.seq_in[static_cast<size_t>(m)];
+            st.sub_seq_in_bufs.push_back(st.sub_plan->node_to_buf.at(sub_seq));
+            st.seq_elem_sizes.push_back(shape_numel(sub.graph->node(sub_seq).shape));
+          }
+          for (int c = 0; c < n.scan_num_caps; ++c) {
+            st.outer_cap_bufs.push_back(
+                plan.node_to_buf.at(n.inputs[static_cast<size_t>(1 + n.scan_num_seqs + c)]));
+            const ValueId sub_cap = sub.cap_in[static_cast<size_t>(c)];
+            st.sub_cap_in_bufs.push_back(st.sub_plan->node_to_buf.at(sub_cap));
+            st.cap_elem_sizes.push_back(shape_numel(sub.graph->node(sub_cap).shape));
+          }
+          plan.steps.push_back(std::move(st));
+          break;
+        }
+
+        case OpKind::ScanBwd: {
+          const auto& sub = *n.scan_sub;
+          MetalStep st;
+          st.kind = MetalStep::Kind::ScanBwd;
+          st.scan_steps = n.scan_steps;
+          st.scan_lag = n.scan_lag;
+          st.scan_carry_dim = n.scan_carry_dim;
+          st.init_window_buf = plan.node_to_buf.at(n.inputs[0]);
+          st.ys_buf = plan.node_to_buf.at(n.inputs[1]);
+          st.d_ys_buf = plan.node_to_buf.at(n.inputs[2]);
+          st.packed_out_buf = out_buf;
+          st.sub_plan = std::make_shared<MetalGraphPlan>(emit_graph(*sub.graph));
+          st.sub_carry_in_buf = st.sub_plan->node_to_buf.at(sub.carry_in);
+          st.sub_dy_in_buf = st.sub_plan->node_to_buf.at(sub.dy_in);
+          st.sub_d_carry_out_buf = st.sub_plan->node_to_buf.at(sub.d_carry_out);
+          for (int m = 0; m < n.scan_num_seqs; ++m) {
+            st.outer_seq_bufs.push_back(plan.node_to_buf.at(n.inputs[static_cast<size_t>(3 + m)]));
+            const ValueId sub_seq = sub.seq_in[static_cast<size_t>(m)];
+            st.sub_seq_in_bufs.push_back(st.sub_plan->node_to_buf.at(sub_seq));
+            st.sub_d_seq_out_bufs.push_back(
+                st.sub_plan->node_to_buf.at(sub.d_seq_out[static_cast<size_t>(m)]));
+            st.seq_elem_sizes.push_back(shape_numel(sub.graph->node(sub_seq).shape));
+          }
+          for (int c = 0; c < n.scan_num_caps; ++c) {
+            st.outer_cap_bufs.push_back(
+                plan.node_to_buf.at(n.inputs[static_cast<size_t>(3 + n.scan_num_seqs + c)]));
+            const ValueId sub_cap = sub.cap_in[static_cast<size_t>(c)];
+            st.sub_cap_in_bufs.push_back(st.sub_plan->node_to_buf.at(sub_cap));
+            st.sub_d_cap_out_bufs.push_back(
+                st.sub_plan->node_to_buf.at(sub.d_cap_out[static_cast<size_t>(c)]));
+            st.cap_elem_sizes.push_back(shape_numel(sub.graph->node(sub_cap).shape));
+          }
+          plan.steps.push_back(std::move(st));
+          break;
+        }
+
         default:
-          throw RefuseError(std::string("webgpu-f32 does not emit ") + op_kind_name(n.op) +
-                            " yet");
+          throw std::runtime_error(std::string("WGSL emitter: unhandled operation ") +
+                                   op_kind_name(n.op));
       }
     }
 
@@ -556,11 +719,24 @@ void validate_wgsl_static(const CompiledWGSL& compiled) {
   }
   if (braces != 0 || parens != 0 || brackets != 0) fail("unclosed delimiter");
   if (s.find('$') != std::string::npos) fail("a buffer placeholder was left in the source");
+  for (const char* type : {"i32", "u32", "f32", "f16", "bool"}) {
+    for (const char* decl : {"var ", "let "}) {
+      if (s.find(std::string(decl) + type + " ") != std::string::npos) {
+        fail(std::string("a value is named ") + type + ", a type's name");
+      }
+    }
+  }
 
-  const MetalGraphPlan& plan = compiled.root_plan;
   size_t kernels = 0;
+  std::function<void(const MetalGraphPlan&)> check_plan = [&](const MetalGraphPlan& plan) {
   for (const MetalStep& st : plan.steps) {
-    if (st.kind != MetalStep::Kind::Kernel) fail("a step that is not a kernel");
+    if (st.kind != MetalStep::Kind::Kernel) {
+      // a recurrence: its step is a plan of its own, in the same module
+      if (!st.sub_plan) fail("a recurrence step without its plan");
+      if (st.scan_steps < 0 || st.scan_lag < 1) fail("a recurrence step's counts");
+      check_plan(*st.sub_plan);
+      continue;
+    }
     ++kernels;
     const std::string& k = st.kernel_name;
     if (count_of(s, "fn " + k + "(@builtin(global_invocation_id)") != 1) {
@@ -592,6 +768,8 @@ void validate_wgsl_static(const CompiledWGSL& compiled) {
       fail("dispatch size on " + k);
     }
   }
+  };
+  check_plan(compiled.root_plan);
   if (count_of(s, "@compute") != kernels) fail("entry points and steps differ in number");
 }
 
