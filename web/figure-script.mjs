@@ -10,7 +10,7 @@
 // layer becomes sel definitions to sample (the module evaluates them), and
 // afterwards the numbers come back as layers for figure.mjs to draw.
 
-export const KINDS = ["surface", "floor", "zero", "curve", "fill", "path", "points", "bars", "image", "lines", "stream", "arrows"];
+export const KINDS = ["surface", "floor", "zero", "cloud", "curve", "fill", "path", "points", "bars", "image", "lines", "stream", "arrows"];
 // sellab draws these too; the page does not yet
 export const LATER = ["fixed"];
 import { literal, MOST } from "./data.mjs";
@@ -275,10 +275,10 @@ export class Figure {
       const n = Math.max(2, Math.min(opts.n || 61, 121));
       if (kind === "surface" && parts3(expr0) === 3 && expr0.trim().startsWith("[")) layer.need.xyz = grid(expr0, n, 3);
       else layer.need.z = grid(expr0, n, false);
-    } else if (kind === "zero") {
+    } else if (kind === "zero" || kind === "cloud") {
       // where a function of three variables is zero: sampled on a grid, crossings found here
-      if (doms.length !== 3) throw new Error("'zero' needs three ranges, e.g. x=0..1, y=0..1, z=0..1");
-      const n = Math.max(2, Math.min(opts.n || 44, 64));
+      if (doms.length !== 3) throw new Error(`'${kind}' needs three ranges, e.g. x=0..1, y=0..1, z=0..1`);
+      const n = Math.max(2, Math.min(opts.n || (kind === "cloud" ? 30 : 44), 64));
       doms.forEach((d, a) => { layer.need[`lo${a}`] = this.number(d.lo); layer.need[`hi${a}`] = this.number(d.hi); });
       const own = [along(doms[0], "i_", n), along(doms[1], "j_", n), along(doms[2], "k_", n)];
       layer.need.f = this.define((nm) => `${nm}[i_: 0..${n - 1}, j_: 0..${n - 1}, k_: 0..${n - 1}] = (${q(expr0)})${where(own, expr0)}`);
@@ -359,6 +359,20 @@ export class Figure {
             }
           }
           out.layers.push({ ...base, kind: L.kind, x, y, z, h, w });
+        } else if (L.kind === "cloud") {
+          // a function of three variables, where it is large: points, coloured by its sign
+          const f = got.f, n = f.shape[0], P = [[], [], []], sign = [];
+          const at = (a, i) => got[`lo${a}`].data[0] + (got[`hi${a}`].data[0] - got[`lo${a}`].data[0]) * i / (n - 1);
+          let top = 0;
+          for (let c = 0; c < f.data.length; c += 1) if (Math.abs(f.data[c]) > top) top = Math.abs(f.data[c]);
+          for (let i = 0; i < n; i += 1) for (let j = 0; j < n; j += 1) for (let k = 0; k < n; k += 1) {
+            const v = f.data[(i * n + j) * n + k];
+            if (!(Math.abs(v) > 0.3 * top)) continue;
+            P[0].push(at(0, i)); P[1].push(at(1, j)); P[2].push(at(2, k)); sign.push(v > 0 ? 1 : -1);
+          }
+          if (sign.every((v) => v === sign[0])) sign.push(-sign[0] || 1), P.forEach((q) => q.push(NaN));   // one sign: keep its colour
+          out.layers.push({ ...base, kind: "points3", x: Float64Array.from(P[0]), y: Float64Array.from(P[1]),
+                            z: Float64Array.from(P[2]), c: Float64Array.from(sign), opts: { size: 5, cmap: "coolwarm", ...opts } });
         } else if (L.kind === "zero") {
           const f = got.f, n = f.shape[0], P = [[], [], []];
           const at = (a, i) => got[`lo${a}`].data[0] + (got[`hi${a}`].data[0] - got[`lo${a}`].data[0]) * i / (n - 1);
@@ -585,6 +599,20 @@ export async function play(session, script, hooks, tag = "fig") {
         const sp = entry.search(/\s/), cmd = sp < 0 ? entry : entry.slice(0, sp), arg = sp < 0 ? "" : entry.slice(sp + 1);
         if (cmd === ":panel") fig.panel(arg);
         else if (cmd === ":follow") await sweep(arg);
+        else if (cmd === ":cloud") {
+          // each solved function of three variables, over the box it is integrated on
+          for (const sel of outside(arg.replace(/^\[|\]$/g, ""), ",").filter(Boolean)) {
+            const src = session.source(), from = src.search(new RegExp(`^${sel}\\s*=`, "mu"));
+            const box = from < 0 ? null : new RegExp(`int\\[\\s*(${NAME}):\\s*([^,\\]]+?)\\.\\.([^,\\]]+?),\\s*(${NAME}):\\s*([^,\\]]+?)\\.\\.([^,\\]]+?),\\s*(${NAME}):\\s*([^,\\]]+?)\\.\\.([^,\\]]+?)\\]`, "u").exec(src.slice(from));
+            if (!box) { hooks.note(`:cloud ${sel}: it is not a selection integrated over three variables.`); continue; }
+            recent.push(sel);
+            wanted.add(sel);
+            fig.panel(`${sel} ; ; ; bare, equal`);
+            fig.add(`cloud ${sel}(${box[1]}, ${box[4]}, ${box[7]}) ; ${box[1]}=${box[2]}..${box[3]}, ${box[4]}=${box[5]}..${box[6]}, ${box[7]}=${box[8]}..${box[9]}`,
+                    scopeFor(src, recent));
+          }
+          await done();
+        }
         else if (cmd === ":data") await bindData(arg);
         else if (cmd === ":add" && /^follow\s/.test(arg)) {
           const [head, ...parts] = outside(arg.replace(/^follow\s+/, ""), ";");
