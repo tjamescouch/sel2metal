@@ -5,6 +5,7 @@ import { Session, HELP, functionUnknowns } from "./session.mjs";
 import { pretty, ascii, afterInsert } from "./pretty.mjs";
 import { play, sections } from "./figure-script.mjs";
 import { drawFigure } from "./figure.mjs";
+import { bindings } from "./data.mjs";
 import { drawView, viewsFor, lineChart, heatmap, histogram, scatter, rgbImage, fmt } from "./plots.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -442,7 +443,7 @@ async function load(name) {
 
 // Run the example in the box as a whole program, in a session of its own,
 // so that what was there before is not solved again beside it.
-function runPreset(text) {
+async function runPreset(text) {
   const { ex, text: original } = preset;
   preset = null;
   hint.textContent = "";
@@ -456,6 +457,26 @@ function runPreset(text) {
   drawTensorList();
   viewing.textContent = "Viewer";
   viewer.replaceChildren(el("div", "none", "Pick a tensor above."));
+  // what the example's driver supplied, where sellab exported it
+  if (ex.data) {
+    hint.replaceChildren(el("span", "spin"), document.createTextNode(`Fetching ${ex.name}'s data…`));
+    try {
+      const got = await fetch(`${ex.data}/index.json`);
+      if (got.ok) {
+        const cut0 = text.indexOf(MARK), d = definitionsOf(cut0 >= 0 ? text.slice(0, cut0) : text);
+        const b = await bindings(await got.text(), [...d.values, ...d.functions],
+                                 async (f) => (await fetch(`${ex.data}/${f}`)).arrayBuffer());
+        session.bind(b.text, b.names);
+        if (b.names.length) {
+          say(`${ex.name} reads ${b.names.join(", ")} from outside the program. They are bound here from the ` +
+              "numbers sellab exported when it solved this example, which are in float32" +
+              (b.left.length ? `; not bound: ${b.left.map((l) => `${l.name} (${l.why})`).join(", ")}.` : "."));
+        }
+      }
+    } catch { /* it is run without them, and says what is missing */ }
+    hint.textContent = "";
+    if (running) return;
+  }
   const changed = text.trim() !== ascii(original).trim();
   const time0 = ex.seconds === undefined ? "no measured time" : estimate(ex.seconds) + (changed ? " before your changes" : "");
   const cut = text.indexOf(MARK);
@@ -601,7 +622,9 @@ function submit() {
     return;
   }
   if (name === "help") say(HELP);
-  else if (name === "show") say(session.entries.length ? session.source() : "The session is empty.");
+  else if (name === "show") say(session.entries.length
+    ? (session.bound.length ? `-- bound from the example's data: ${session.bound.join(", ")}\n` : "") + session.listing()
+    : "The session is empty.");
   else if (name === "clear") log.replaceChildren();
   else if (name === "reset") reset();
   else if (name === "load") load(args);

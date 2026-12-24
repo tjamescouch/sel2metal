@@ -284,6 +284,13 @@ again replaces its entry; an entry that fails is not kept.
   each; unlike sellab, each solve starts where the program says, not
   from the solve before. `surface`, `zero`, `levels` and `fixed` layers
   are not drawn yet, and the figure says so.
+- **An example's data.** Many of sel's examples read names their Python
+  driver supplies (a sinogram, a point cloud, a size). Where an entry of
+  `examples.json` has `data`, the page reads the `index.json` sellab
+  exported there and binds each `data.<name>` the program does not define
+  as a sel literal before it runs (`web/data.mjs`), and says which. The
+  export is float32, so those numbers are that exact; a tensor of more
+  than 400000 numbers is not bound.
 - **A solve says what it is doing.** While a selection runs, the page shows
   its objective against the count of evaluations, redrawn as it goes, and
   each target's answer appears when that target finishes, not when the
