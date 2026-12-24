@@ -299,9 +299,17 @@ void fail(Outcome& o, const std::string& detail, bool refused = false, bool solv
   o.detail = detail;
 }
 
+// The backend the cases run on: the CPU reference unless --backend names a
+// float32 one. On float32 a number is held to kF32Rel of its size, where the
+// suite's own tolerance is tighter than float32 can carry.
+EvalBackend g_backend = EvalBackend::CpuRef;
+constexpr double kF32Rel = 1e-5;
+
+bool on_f32() { return g_backend != EvalBackend::CpuRef; }
+
 RunOptions cpu() {
   RunOptions r;
-  r.backend = EvalBackend::CpuRef;
+  r.backend = g_backend;
   return r;
 }
 
@@ -420,13 +428,16 @@ Outcome run_case(const Json& c) {
     double worst = 0.0;
     for (size_t i = 0; i < want.size(); ++i) {
       double d = std::abs(have[i] - want[i]);
-      if (!(d <= atol)) worst = std::isnan(d) ? INFINITY : std::max(worst, d);
+      const double allow =
+          on_f32() ? std::max(atol, kF32Rel * std::max(1.0, std::abs(want[i]))) : atol;
+      if (!(d <= allow)) worst = std::isnan(d) ? INFINITY : std::max(worst, d);
     }
     if (worst > 0.0) {
       std::ostringstream ss;
       ss.precision(6);
       ss << name << (kind == "objective" ? " objective" : "") << ": off by " << worst
          << ", allowed " << atol;
+      if (on_f32()) ss << " (float32: " << kF32Rel << " of the value)";
       fail(o, ss.str());
     }
   }
@@ -439,17 +450,32 @@ int main(int argc, char** argv) {
   std::string suite_name = "conformance";
   std::string gaps_path;
   std::string only;
+  std::string backend_name = "cpu";
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg == "--suite" && i + 1 < argc) {
       suite_name = argv[++i];
     } else if (arg == "--gaps" && i + 1 < argc) {
       gaps_path = argv[++i];
+    } else if (arg == "--backend" && i + 1 < argc) {
+      backend_name = argv[++i];
+      if (backend_name == "cpu") {
+        g_backend = EvalBackend::CpuRef;
+      } else if (backend_name == "metal-f32") {
+        g_backend = EvalBackend::MetalF32;
+      } else if (backend_name == "webgpu-f32") {
+        g_backend = EvalBackend::WebGpuF32;
+      } else {
+        std::cerr << "conformance: --backend is cpu, metal-f32 or webgpu-f32\n";
+        return 2;
+      }
     } else {
       only = arg;
     }
   }
-  if (gaps_path.empty()) gaps_path = "tests/" + suite_name + "_gaps.txt";
+  if (gaps_path.empty()) {
+    gaps_path = "tests/" + suite_name + "_gaps" + (on_f32() ? "_" + backend_name : "") + ".txt";
+  }
   std::string repo = discover_sel_repo();
   fs::path suite_path = fs::path(repo) / suite_name / "suite.json";
   if (repo.empty() || !fs::exists(suite_path)) {
@@ -507,7 +533,7 @@ int main(int argc, char** argv) {
       }
     }
   }
-  std::cout << suite_name << " (language " << static_cast<int>(suite.at("language").num) << ", "
+  std::cout << suite_name << (on_f32() ? " on " + backend_name : "") << " (language " << static_cast<int>(suite.at("language").num) << ", "
             << suite_path.string() << "): " << ran << " cases, " << passed << " pass, " << known
             << " known gaps, " << bad << " wrong\n";
   return bad == 0 ? 0 : 1;

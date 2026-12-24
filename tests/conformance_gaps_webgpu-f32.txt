@@ -1,0 +1,9 @@
+# Cases of sel's conformance suite that sel2metal does not pass on webgpu-f32
+# (make conformance BACKEND=webgpu-f32). Numbers there are held to 1e-5 of their
+# size; a verdict is held as written. The first three are the CPU's gaps too.
+# id | refuses or differs | why. See tests/conformance.cpp.
+root/outer-selection-through-a-root | refuses | a selection solved via root inside another selection: every constrained inner selection is refused
+values/logdet | refuses | no logdet builtin
+values/sort | refuses | no sort builtin
+function/vector-valued | differs | the value agrees; newton stops at a gradient of 2.5e-5, which float32 does not take lower, and the status is `not converged`
+select/simplex-projection | differs | the value agrees; the constraints are met to 2.7e-5 where 1e-6 is asked, and the status is `infeasible`
