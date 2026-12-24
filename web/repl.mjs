@@ -142,6 +142,7 @@ function startWorker() {
 function setBusy(busy) {
   stop.disabled = !busy;
   go.disabled = busy;
+  go.classList.toggle("busy", busy);
   example.disabled = busy;
 }
 
@@ -179,7 +180,9 @@ function tick(r) {
   if (r.evals) parts.push(`${r.evals} evaluations, objective ${fmt(r.objective)}`);
   let time = seconds(performance.now() - r.t0);
   if (r.expect !== undefined) time += ` of ${estimate(r.expect)} (measured on an M3 Ultra, on the CPU)`;
-  r.status.replaceChildren(el("b", "", parts.join(": ")), document.createTextNode(` · ${time}`));
+  // the spinner is made once, so that redrawing the line does not restart its turn
+  if (!r.spin) { r.spin = el("span", "spin"); r.spin.setAttribute("aria-hidden", "true"); }
+  r.status.replaceChildren(r.spin, el("b", "", parts.join(": ")), document.createTextNode(` · ${time}`));
 }
 
 function onMessage(e) {
@@ -357,12 +360,14 @@ async function load(name) {
   }
   if (running) return;
   preset = null;
+  hint.replaceChildren(el("span", "spin"), document.createTextNode(`Fetching ${name}…`));
   let text = "";
   const url = ex.program || (ex.seconds !== undefined ? `./programs/${name}.sel` : "");
   if (url) {
     const got = await fetch(url).catch(() => null);
     if (got && got.ok) text = (await got.text()).trimEnd();
     else if (ex.seconds !== undefined) {
+      hint.textContent = "";
       say(`Could not fetch ${name}'s program.`, "message");
       return;
     }
