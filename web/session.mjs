@@ -132,6 +132,27 @@ export class Session {
     return { kind: "run", id, source: this.source(), targets, replaced, view, text: shown || body };
   }
 
+  // A whole program, one entry for each of its definitions, so that a
+  // later line can rebind one constant and leave the rest standing.
+  addProgram(text) {
+    const chunks = [];
+    for (const line of text.replace(/\r/g, "").split("\n")) {
+      if (chunks.length && (!line.trim() || /^\s/.test(line))) chunks[chunks.length - 1] += "\n" + line;
+      else chunks.push(line);
+    }
+    // the lines of a recurrence (its base case, its general equation) define
+    // one name between them and stay together
+    const merged = [];
+    for (const c of chunks) {
+      if (!c.trim()) continue;
+      const d = definitions(c), names = [...d.values, ...d.functions];
+      const home = names.length && merged.find((m) => names.every((n) => m.names.includes(n)));
+      if (home) home.text += "\n" + c;
+      else merged.push({ text: c, names });
+    }
+    return merged.map((m) => this.add(m.text, definitions(m.text), [], null).id);
+  }
+
   drop(id) {
     this.entries = this.entries.filter((e) => e.id !== id);
   }
@@ -213,4 +234,13 @@ export const HELP = `Type sel and press Enter. Shift+Enter starts a new line.
   :backend cpu | gpu   float64 in WebAssembly, or float32 on this GPU
   :show                the session's program so far
   :reset               forget every definition      :clear   clear the page
+
+A picture, a layer at a time (sellab's figure language):
+  :panel title ; x label ; y label ; xlim=0..4, equal
+  :add curve f(x) ; x=0..1 ; dashed, as a name
+  :add image g(x, y) ; x=-1..1, y=-1..1 ; cmap=magma, bar
+  :add lines g(x, y) ; x=-1..1, y=-1..1 ; levels=12
+  :add path [cos(s), sin(s)] ; s=0..2*pi     :add points P ; size=40
+  :add fill, :add bars, :add stream [u, v] ; x=.., y=..
+  :figure                     draw what has been added
 `;

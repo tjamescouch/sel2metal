@@ -268,6 +268,19 @@ again replaces its entry; an entry that fails is not kept.
   program is the same one. A spelling changes when it is finished, never
   under the caret, Backspace straight after takes the change back, and
   strings and comments are left alone.
+- **A picture a layer at a time.** `:panel`, `:add` and `:figure` are
+  sellab's figure language: `:add curve f(x) ; x=0..1 ; dashed, as a name`,
+  and likewise `fill`, `path`, `points`, `bars`, `image`, `lines`
+  (contours) and `stream` (drawn as arrows), with its options (`cmap`,
+  `color`, `size`, `xlim`, `equal`, `bare`, `logx`, ...). Each layer is
+  sampled by the solver from the answer as it stands, so a selection named
+  between two layers, or a constant rebound, compares two answers; the
+  layers of a figure are otherwise run together, each selection solved
+  once. A name from a selection's `where` can be drawn directly. An
+  example can carry such a script (`script` in `examples.json`): it is
+  put in the box under the program, to be changed like the program.
+  `surface`, `zero`, `levels`, `follow` and `fixed` layers are not drawn
+  yet, and the figure says so.
 - **A solve says what it is doing.** While a selection runs, the page shows
   its objective against the count of evaluations, redrawn as it goes, and
   each target's answer appears when that target finishes, not when the
