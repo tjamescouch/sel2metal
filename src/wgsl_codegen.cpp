@@ -221,6 +221,29 @@ class WgslGraphEmitter {
   std::ostringstream& os;
   CodegenOptions opts;
   int next_graph_idx = 0;
+  std::vector<int64_t> util_adds;
+
+  std::string add_prefix() const { return "k_" + opts.kernel_scope + "util_add_"; }
+
+  // k_util_add_<n>, once a length: what the runtime adds with between the
+  // steps of a recurrence
+  void need_add(int64_t n) {
+    n = std::max<int64_t>(1, n);
+    if (std::find(util_adds.begin(), util_adds.end(), n) != util_adds.end()) return;
+    if ((static_cast<uint64_t>(n) + kGroup - 1) / kGroup > kMaxGroups) {
+      throw RefuseError("webgpu-f32: a recurrence carries " + std::to_string(n) +
+                        " values a step, more than one dispatch row covers");
+    }
+    util_adds.push_back(n);
+    const std::string k = add_prefix() + std::to_string(n);
+    os << "@group(0) @binding(0) var<storage, read> " << k << "_in0 : array<f32>;\n"
+       << "@group(0) @binding(1) var<storage, read> " << k << "_in1 : array<f32>;\n"
+       << "@group(0) @binding(2) var<storage, read_write> " << k << "_out : array<f32>;\n"
+       << "@compute @workgroup_size(" << kGroup << ")\n"
+       << "fn " << k << "(@builtin(global_invocation_id) id : vec3<u32>) {\n"
+       << "  let gid = id.x;\n  if (gid >= " << n << "u) { return; }\n"
+       << "  " << k << "_out[gid] = " << k << "_in0[gid] + " << k << "_in1[gid];\n}\n\n";
+  }
 
   WgslGraphEmitter(std::ostringstream& stream, CodegenOptions o) : os(stream), opts(std::move(o)) {}
 
@@ -236,6 +259,10 @@ class WgslGraphEmitter {
       throw std::runtime_error("WGSL emitter: kernel " + kname + " reads the buffer it writes");
     }
     const uint64_t n = static_cast<uint64_t>(std::max<int64_t>(1, count));
+    if (n > 0xFFFFFFFFull) {
+      throw RefuseError("webgpu-f32: a tensor of " + std::to_string(n) +
+                        " elements is more than a shader's 32-bit index reaches");
+    }
     const uint64_t groups = (n + kGroup - 1) / kGroup;
     MetalStep st;
     st.kind = MetalStep::Kind::Kernel;
@@ -637,6 +664,13 @@ class WgslGraphEmitter {
           st.d_ys_buf = plan.node_to_buf.at(n.inputs[2]);
           st.packed_out_buf = out_buf;
           st.sub_plan = std::make_shared<MetalGraphPlan>(emit_graph(*sub.graph));
+          // what the runtime adds on the way back: the carry's adjoint, and
+          // each captured tensor's gradient, a step at a time
+          need_add(n.scan_carry_dim);
+          need_add(n.scan_lag * n.scan_carry_dim);
+          for (int c = 0; c < n.scan_num_caps; ++c) {
+            need_add(shape_numel(sub.graph->node(sub.cap_in[static_cast<size_t>(c)]).shape));
+          }
           st.sub_carry_in_buf = st.sub_plan->node_to_buf.at(sub.carry_in);
           st.sub_dy_in_buf = st.sub_plan->node_to_buf.at(sub.dy_in);
           st.sub_d_carry_out_buf = st.sub_plan->node_to_buf.at(sub.d_carry_out);
@@ -693,6 +727,8 @@ CompiledWGSL compile_wgsl(const IRGraph& g, const CodegenOptions& opts) {
   out.preamble_size = static_cast<size_t>(os.tellp());
   WgslGraphEmitter emitter(os, opts);
   out.root_plan = emitter.emit_graph(g);
+  out.util_add_lengths = emitter.util_adds;
+  out.util_add_prefix = emitter.add_prefix();
   out.wgsl_source = os.str();
   return out;
 }
@@ -771,7 +807,15 @@ void validate_wgsl_static(const CompiledWGSL& compiled) {
   }
   };
   check_plan(compiled.root_plan);
-  if (count_of(s, "@compute") != kernels) fail("entry points and steps differ in number");
+  for (int64_t n : compiled.util_add_lengths) {
+    const std::string k = compiled.util_add_prefix + std::to_string(n);
+    if (count_of(s, "fn " + k + "(@builtin(global_invocation_id)") != 1) {
+      fail("not exactly one " + k);
+    }
+  }
+  if (count_of(s, "@compute") != kernels + compiled.util_add_lengths.size()) {
+    fail("entry points and steps differ in number");
+  }
 }
 
 std::string emit_wgsl_targets_source(const std::vector<const IRGraph*>& graphs,

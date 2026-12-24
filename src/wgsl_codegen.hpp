@@ -15,9 +15,15 @@ struct CompiledWGSL {
   std::string wgsl_source;
   // as CompiledMSL::preamble_size
   size_t preamble_size = 0;
-  // Kernel steps only so far. For a step, buffer_args are the buffers bound at
-  // @group(0) @binding(0..): the inputs in order, then the output, read_write.
+  // For a kernel step, buffer_args are the buffers bound at @group(0)
+  // @binding(0..): the inputs in order, then the output, read_write. A
+  // recurrence is a Scan or ScanBwd step with a plan of its own.
   MetalGraphPlan root_plan;
+  // For recurrences the runtime adds one buffer to another between steps.
+  // For each length n here the module has <util_add_prefix><n>: binding 0
+  // and 1 read, binding 2 written, out[i] = in0[i] + in1[i] for i < n.
+  std::vector<int64_t> util_add_lengths;
+  std::string util_add_prefix = "k_util_add_";
 };
 
 // Emits WGSL compute shaders for `g`: one module, one @compute entry point a
