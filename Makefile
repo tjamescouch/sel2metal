@@ -107,7 +107,10 @@ ifeq ($(PLANT),1)
 BUILD       := build-wasm-fault
 CXXFLAGS    += -DSEL2METAL_PLANT_FAULT
 endif
-RUN         := node $(empty)
+# node by its full path: emsdk puts its own directory on the PATH, that
+# directory holds a folder called node, and GNU make 4.3 tries to run the folder
+NODE        ?= $(shell command -v node)
+RUN         := $(NODE) $(empty)
 else
 RUN         := ./
 endif
