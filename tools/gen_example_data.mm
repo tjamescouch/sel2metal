@@ -110,11 +110,40 @@ fs::path find_sibling_sellab() {
 
 // Loads Grace Hopper sample portrait in grayscale [0, 1] via macOS ImageIO if present on disk.
 bool try_load_grace_hopper_gray(std::vector<double>& pixels, int& H, int& W) {
+  // matplotlib ships the photograph. Every Python environment near sel,
+  // sellab or this checkout is looked in, not only the first sellab found: a
+  // sellab checkout without one used to hide the next that had it, and the
+  // stand-in was drawn in the portrait's place with nothing said.
   std::error_code ec;
-  fs::path sellab = find_sibling_sellab();
+  std::vector<fs::path> roots;
+  if (const char* given = std::getenv("SEL2METAL_PORTRAIT")) {
+    if (*given && fs::exists(given, ec)) roots.push_back(given);
+  }
+  auto add_envs = [&](const fs::path& dir) {
+    if (dir.empty()) return;
+    roots.push_back(dir / ".venv");
+    roots.push_back(dir.parent_path() / ".venv");
+  };
+  add_envs("../sellab");
+  if (const char* sel = std::getenv("SEL_REPO")) {
+    if (*sel) add_envs(fs::absolute(sel, ec));
+  }
+  add_envs("../sel");
+  if (const char* home = std::getenv("HOME")) {
+    if (*home) {
+      add_envs(fs::path(home) / "dev" / "sellab");
+      add_envs(fs::path(home) / "dev" / "sel");
+    }
+  }
   fs::path found;
-  if (!sellab.empty() && fs::exists(sellab / ".venv" / "lib", ec)) {
-    for (const auto& entry : fs::directory_iterator(sellab / ".venv" / "lib", ec)) {
+  for (const auto& root : roots) {
+    if (!found.empty()) break;
+    if (fs::is_regular_file(root, ec)) {   // SEL2METAL_PORTRAIT names the file itself
+      found = root;
+      break;
+    }
+    if (!fs::exists(root / "lib", ec)) continue;
+    for (const auto& entry : fs::directory_iterator(root / "lib", ec)) {
       if (!entry.is_directory(ec)) continue;
       fs::path cand = entry.path() / "site-packages" / "matplotlib" / "mpl-data" / "sample_data" /
                       "grace_hopper.jpg";
@@ -124,7 +153,12 @@ bool try_load_grace_hopper_gray(std::vector<double>& pixels, int& H, int& W) {
       }
     }
   }
-  if (found.empty()) return false;
+  if (found.empty()) {
+    std::cerr << "gen_example_data: matplotlib's grace_hopper.jpg was not found; codec and video "
+                 "are made from a drawn stand-in. Set SEL2METAL_PORTRAIT to the file.\n";
+    return false;
+  }
+  std::cerr << "gen_example_data: portrait " << found.string() << "\n";
 
   NSString* ns_path = [NSString stringWithUTF8String:found.string().c_str()];
   NSURL* url = [NSURL fileURLWithPath:ns_path];
