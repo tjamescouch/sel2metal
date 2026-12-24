@@ -88,5 +88,39 @@ check("the notices file names Eigen, Emscripten, musl, LLVM and zlib",
       ["Eigen", "MPL-2.0", "Emscripten", "musl", "LLVM", "zlib"].every((w) => notices.includes(w)));
 fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expected));
 
+// webgpu-f32. Node has no WebGPU, so what can be checked here is that the
+// backend is never quietly replaced by the CPU: the wrapper refuses and says
+// what is missing, and an unknown backend is refused by name.
+const noGpu = JSON.parse(await run(quad, "f", { backend: "webgpu-f32" }));
+check("webgpu-f32 without WebGPU is refused, and says WebGPU is missing",
+      noGpu.ok === false && noGpu.refused === true && /WebGPU/.test(noGpu.message),
+      JSON.stringify(noGpu));
+const unknown = JSON.parse(await run(quad, "f", { backend: "cuda-f64" }));
+check("a backend the module does not have is refused by name",
+      unknown.ok === false && unknown.refused === true && unknown.message.includes("cuda-f64"),
+      JSON.stringify(unknown));
+// The module with the WebGPU backend in it (make WASM=1 WEBGPU=1 web), when
+// it has been built: it loads, its CPU path gives the CPU module's witness,
+// and asked for the GPU where there is none it fails by name. That it gives
+// the right numbers on a GPU is web/webgpu-check.html's to show, in a browser.
+const gpuModule = path.join(root, "web", "sel2metal-webgpu.mjs");
+if (fs.existsSync(gpuModule)) {
+  const m = await (await import(gpuModule)).default();
+  const types = ["string", "string", "number", "string"];
+  const call = async (backend) => JSON.parse(m.UTF8ToString(await m.ccall(
+    "sel2metal_run", "number", types, [quad, "f", 0, backend], { async: true })));
+  const onCpu = await call("cpu");
+  check("the WebGPU module's CPU path gives the CPU module's witness",
+        onCpu.ok === true && onCpu.results[0].witness === w.results[0].witness,
+        JSON.stringify(onCpu).slice(0, 300));
+  const onGpu = await call("webgpu-f32");
+  check("the WebGPU module, with no GPU, fails by name and does not fall back",
+        onGpu.ok === false && /WebGPU is unavailable/.test(onGpu.message), JSON.stringify(onGpu));
+  check("the notices file names the WebGPU bindings",
+        ["Emdawnwebgpu", "WebGPU native", "BSD 3-Clause"].every((x) => notices.includes(x)));
+} else if (process.env.REQUIRE_WEBGPU_MODULE) {
+  check("web/sel2metal-webgpu.mjs is built", false, "make WASM=1 WEBGPU=1 web");
+}
+
 console.log(failed ? `web-check: ${failed} FAILED` : "web-check: PASS");
 process.exit(failed ? 1 : 0);

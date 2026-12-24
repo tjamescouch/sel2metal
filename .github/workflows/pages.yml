@@ -33,7 +33,8 @@ jobs:
       - name: Build the module and check it
         run: |
           . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          SEL_REPO="$PWD/../sel" make WASM=1 -j4 web-check
+          make WASM=1 WEBGPU=1 -j4 web
+          SEL_REPO="$PWD/../sel" REQUIRE_WEBGPU_MODULE=1 make WASM=1 -j4 web-check
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web

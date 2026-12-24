@@ -12,7 +12,8 @@
    links NVIDIA's driver and NVRTC, and `WASM=1` is compiled by Emscripten
    with Eigen's headers for the nine BLAS and LAPACK routines (there is no
    Fortran compiler for WebAssembly), and `WEBGPU=1` links a Dawn release
-   for the WebGPU backend. None of these is vendored into the repository.
+   for the WebGPU backend (with `WASM=1`, Emscripten's port of Dawn's
+   `webgpu.h`, which em++ fetches). None of these is vendored into the repository.
 2. **One closed Metal emitter and one closed CUDA emitter (`THESIS.md` T3).**
    Only `src/msl_codegen.cpp` emits Metal Shading Language (`kernel` definitions)
    and only `src/cuda_codegen.cpp` emits CUDA C++ (`__global__` definitions).

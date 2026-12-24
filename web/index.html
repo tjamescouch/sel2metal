@@ -52,6 +52,10 @@
         </select>
         <label for="target">Targets</label>
         <input id="target" spellcheck="false" placeholder="every target">
+        <select id="backend" aria-label="backend">
+          <option value="cpu">CPU, float64</option>
+          <option value="webgpu-f32">GPU, float32 (WebGPU)</option>
+        </select>
         <button id="run" disabled>Run</button>
       </div>
       <textarea id="source" spellcheck="false" aria-label="sel program"></textarea>

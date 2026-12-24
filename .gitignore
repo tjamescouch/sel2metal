@@ -28,3 +28,6 @@ web/sel2metal-wasm.mjs
 web/sel2metal-wasm.wasm
 web/expected.json
 build-webgpu/
+build-wasm-webgpu/
+web/sel2metal-webgpu.mjs
+web/sel2metal-webgpu.wasm
