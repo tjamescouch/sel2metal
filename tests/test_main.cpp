@@ -2840,6 +2840,80 @@ void test_cuda_codegen_and_precision_refusal() {
       }
     }
   }
+
+  // 5. Jagged 64x64 / 32x32 register-tiled GEMM, Tensor Core wmma (`use_cuda_tensor_cores`),
+  //    and 2D coalesced strided column reductions (`inner >= 16, dim >= 64`) static & live parity!
+  {
+    const char* jag_src = R"(
+G64 = A64 B64
+G32 = A32 B32
+GSub = ASub B64
+BG[s] = BA[s] BB[s]
+RS[o, i] = +[d] RX[o, d, i]
+RM[o, i] = ^[d] RX[o, d, i]
+)";
+    auto fill_j = [](int64_t n, double f, double ph) {
+      std::vector<double> v(static_cast<size_t>(n));
+      for (int64_t i = 0; i < n; ++i) {
+        v[static_cast<size_t>(i)] = 0.35 * std::sin(f * static_cast<double>(i + 1) + ph);
+      }
+      return v;
+    };
+    DataMap jdm;
+    jdm["A64"] = TensorData{{67, 53}, fill_j(67 * 53, 0.17, 0.2)};
+    jdm["B64"] = TensorData{{53, 71}, fill_j(53 * 71, 0.23, 0.9)};
+    // Pure subnormal-FP16 gradient scale (~1e-8, matching deep transformer VJP activation gradients):
+    // unscaled FP16 rounds every entry to 0.0 (100% error), whereas per-tile power-of-two block scaling
+    // shifts the tile peak into normal FP16 [1024, 2048) and preserves full 11-bit accuracy!
+    std::vector<double> asub = fill_j(67 * 53, 0.21, 0.5);
+    for (double& v : asub) v *= 2.98023223876953125e-8;
+    jdm["ASub"] = TensorData{{67, 53}, std::move(asub)};
+    jdm["A32"] = TensorData{{35, 19}, fill_j(35 * 19, 0.31, 0.4)};
+    jdm["B32"] = TensorData{{19, 37}, fill_j(19 * 37, 0.29, 1.3)};
+    jdm["BA"] = TensorData{{5, 67, 35}, fill_j(5 * 67 * 35, 0.13, 0.7)};
+    jdm["BB"] = TensorData{{5, 35, 69}, fill_j(5 * 35 * 69, 0.19, 0.5)};
+    jdm["RX"] = TensorData{{3, 131, 77}, fill_j(3 * 131 * 77, 0.11, 0.6)};
+
+    auto p_jag = compile_sel_source(jag_src, jdm);
+    CHECK(p_jag.targets.size() == 6);
+    for (const auto& t : p_jag.targets) {
+      const IRGraph& g = t.forward_graph;
+      CodegenOptions o_f64{Precision::F64, 0.0};
+      CodegenOptions o_f32{Precision::F32, 0.0};
+      CodegenOptions o_f32_16{Precision::F32, 0.0};
+      o_f32_16.use_simdgroup_matmul = false;
+      CodegenOptions o_tc{Precision::F32, 0.0};
+      o_tc.use_cuda_tensor_cores = true;
+
+      validate_cuda_static(compile_cuda(g, o_f64));
+      validate_cuda_static(compile_cuda(g, o_f32));
+      validate_cuda_static(compile_cuda(g, o_f32_16));
+      auto cu_tc = compile_cuda(g, o_tc);
+      validate_cuda_static(cu_tc);
+      if (t.name == "G64" || t.name == "GSub" || t.name == "BG") {
+        CHECK(cu_tc.cuda_source.find("s_wmma_mma_16x16x16") != std::string::npos);
+        CHECK(cu_tc.cuda_source.find("s_tile_fp16_scale") != std::string::npos);
+      }
+
+      if (cuda_gpu_available()) {
+        auto ref = execute_ir_cpu(g, {})[0];
+        auto got_f64 = execute_ir_cuda(g, {}, o_f64)[0];
+        auto got_f32 = execute_ir_cuda(g, {}, o_f32)[0];
+        auto got_f32_16 = execute_ir_cuda(g, {}, o_f32_16)[0];
+        auto got_tc = execute_ir_cuda(g, {}, o_tc)[0];
+        double max_abs_ref = 0.0;
+        for (double v : ref) max_abs_ref = std::max(max_abs_ref, std::abs(v));
+        const double base_sc = std::max(1e-12, max_abs_ref);
+        for (size_t i = 0; i < ref.size(); ++i) {
+          double sc = std::max(base_sc, std::abs(ref[i]));
+          CHECK_NEAR(got_f64[i], ref[i], 1e-11 * sc);
+          CHECK_NEAR(got_f32[i], ref[i], 5e-5 * sc);
+          CHECK_NEAR(got_f32[i], got_f32_16[i], 5e-5 * sc);
+          CHECK_NEAR(got_tc[i], ref[i], 8e-3 * sc);
+        }
+      }
+    }
+  }
 }
 
 // From the CUDA differential report of 22 Dec 2026: three places where the
@@ -3057,13 +3131,17 @@ fit via adam(0.02, 25) batch 4 warmup 5 decay cosine wd 0.05 clip 0.35
   LowerOptions aw_lo = target_opts("fit");
   aw_lo.seed = 7;
   auto r_aw_cpu = execute_sel_program(adamw_src, aw_dm, aw_lo, cpu_run_opts())[0];
-  for (EvalBackend be : {EvalBackend::CudaF64, EvalBackend::CudaDF64, EvalBackend::CudaF32}) {
+  for (EvalBackend be :
+       {EvalBackend::CudaF64, EvalBackend::CudaDF64, EvalBackend::CudaF32, EvalBackend::CudaTC}) {
     RunOptions ro;
     ro.backend = be;
     ro.require_gpu = true;
     auto r_aw_gpu = execute_sel_program(adamw_src, aw_dm, aw_lo, ro)[0];
-    const double gate = (be == EvalBackend::CudaF64) ? 1e-10
-                                                     : ((be == EvalBackend::CudaDF64) ? 1e-6 : 2e-4);
+    const double gate = (be == EvalBackend::CudaF64)
+                            ? 1e-10
+                            : ((be == EvalBackend::CudaDF64)
+                                   ? 1e-6
+                                   : ((be == EvalBackend::CudaF32) ? 2e-4 : 5e-3));
     CHECK_NEAR(r_aw_gpu.objective, r_aw_cpu.objective, gate);
     for (size_t p = 0; p < r_aw_cpu.params.size(); ++p) {
       for (size_t i = 0; i < r_aw_cpu.params[p].values.size(); ++i) {

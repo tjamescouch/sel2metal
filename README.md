@@ -124,8 +124,10 @@ With an NVIDIA GPU and the CUDA toolkit (`libcuda` + `libnvrtc`), `make CUDA=1`
 compiles and links the closed C++20 NVRTC + CUDA Driver API runtime
 (`src/cuda_runtime.cpp`), enabling live GPU execution across `--backend cuda-f64`
 (native IEEE-754 `double`), `--backend cuda-df64` (hardware-FMA double-float),
-and `--backend cuda-f32` (native `float`), including live-range buffer arena
-reuse and device-resident `adam`/`sgd` updates:
+`--backend cuda-f32` (64x64/32x32 register-tiled IEEE-754 `float`), and
+`--backend cuda-tc` (block-exponent-scaled inline-PTX Tensor Core `wmma`
+FP16->FP32 accumulate with FP32 master state), including live-range buffer arena
+reuse and zero-stall pre-staged multi-tensor `adam`/`sgd` updates:
 
 ```sh
 sudo apt-get install -y libopenblas-dev liblapack-dev zlib1g-dev
@@ -138,6 +140,7 @@ SEL_REPO=/path/to/sel make -j4 portable-check
 SEL_REPO=/path/to/sel SEL2METAL_REQUIRE_GPU=1 make CUDA=1 -j4 cuda-test
 ./build-cuda/sel2metal run program.sel --backend cuda-f64
 ./build-cuda/sel2metal run program.sel --backend cuda-f32
+./build-cuda/sel2metal run program.sel --backend cuda-tc
 ```
 
 - Metal is a stub that reports no GPU (`src/metal_stub.cpp`); asking for
@@ -219,8 +222,8 @@ make gallery
 | **Tensor SSA & Lowering** | `src/ir.hpp`, `src/ir_ops.hpp`, `src/lower.*` | Multi-pass `?param` shape discovery, Chebyshev `disc` bases (1D/2D/3D + exact spectral derivatives), `vmap` batch-axis lifting, multi-axis `MatMul`/`BatchedMatMul` contraction fusion, Gauss-Legendre quadrature, transitive outer-thunk capture across `Scan` recurrences, and unrolled inner bilevel solves. |
 | **Analytical AD (VJP + JVP)** | `src/autodiff.*` | Tensor-level reverse-mode VJP across all 51 IR ops, 1D-separability-preserving forward-mode `build_jvp` for scalar derivatives, `ScanBwd` BPTT across arbitrary lag $K$, unified Augmented-Lagrangian & equality-Jacobian VJP graphs, dead-node pruning, and alias-safe constant folding. |
 | **MSL Codegen** | `src/msl_codegen.*` | Sole closed `.metal` emitter (`f32` and `df64`), 16x16 shared-memory tiled GEMM & Batched GEMM, 256-thread parallel reductions, race-free `ScatterAdd`, and on-GPU `Scan`/`ScanBwd` utility kernels. |
-| **CUDA Codegen** | `src/cuda_codegen.*` | Sole closed `.cu` emitter (`f64`, `f32`, and `df64`), covering all 51 IR ops, elementwise fusion, tiled GEMM & Batched GEMM, warp-compacted `ScatterAdd`, warp-shuffled `Softmax`/reductions, and `Scan`/`ScanBwd` utility kernels. |
-| **Runtimes, Solvers & Examples** | `src/metal_runtime.*`, `src/cuda_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, closed NVRTC + CUDA Driver API (`libcuda` + `libnvrtc`) GPU executor (`cuda-f64`, `cuda-df64`, `cuda-f32`), `Accelerate` / `OpenBLAS` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, device-resident `adam`/`sgd` (`wd` + `clip`), custom `via rule(step)`, native 73-figure `:dark` comparison generator, and 33-case benchmark runner. |
+| **CUDA Codegen** | `src/cuda_codegen.*` | Sole closed `.cu` emitter (`f64`, `f32`, `df64`, and block-scaled Tensor Core `wmma` `cuda-tc`), covering all 51 IR ops, elementwise fusion, zero-bank-conflict `64x64`/`32x32` register-tiled & inline-PTX Tensor Core GEMM / Batched GEMM, 2D coalesced column reductions, warp-compacted `ScatterAdd`, warp-shuffled `Softmax`/reductions, fused multi-tensor `AdamW`/`clip`, and `Scan`/`ScanBwd` utility kernels. |
+| **Runtimes, Solvers & Examples** | `src/metal_runtime.*`, `src/cuda_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, closed NVRTC + CUDA Driver API (`libcuda` + `libnvrtc`) GPU executor (`cuda-f64`, `cuda-df64`, `cuda-f32`, `cuda-tc`), `Accelerate` / `OpenBLAS` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, device-resident `adam`/`sgd` (`wd` + `clip`), custom `via rule(step)`, native 73-figure `:dark` comparison generator, and 33-case benchmark runner. |
 
 See [`THESIS.md`](THESIS.md) for the verification criteria, planted-bug
 falsifiability checks, and design invariants.

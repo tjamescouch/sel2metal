@@ -94,8 +94,10 @@ struct CodegenOptions {
   bool fuse_elementwise = true;
   // Pack non-overlapping transient intermediate buffers into shared physical MTLBuffer slots.
   bool reuse_buffers = true;
-  // Emit hardware simdgroup_matrix<float, 8, 8> register-tiled GEMM / BatchedMatMul in F32.
+  // Emit hardware simdgroup_matrix<float, 8, 8> (Metal) or 64x64/32x32 register-tiled (CUDA) GEMM / BatchedMatMul.
   bool use_simdgroup_matmul = true;
+  // Emit NVIDIA Tensor Core mixed-precision wmma (FP16 multiply -> FP32 accumulate) GEMM / BatchedMatMul in F32.
+  bool use_cuda_tensor_cores = false;
   // Goes in front of every graph prefix in a kernel's name: with "t1" the
   // kernels are k_t1g0_n7, not k_g0_n7. Empty by default. It keeps the names
   // of several graphs apart when they share one source file.

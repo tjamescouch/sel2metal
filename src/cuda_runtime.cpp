@@ -309,6 +309,9 @@ struct CudaCompiledGraph::Impl {
   CUfunction fn_sgd_step = nullptr;
   CUfunction fn_chunk_sum_sq = nullptr;
   CUfunction fn_finalize_clip_scale = nullptr;
+  CUfunction fn_multi_chunk_sum_sq = nullptr;
+  CUfunction fn_multi_adam_step = nullptr;
+  CUfunction fn_multi_sgd_step = nullptr;
 
   std::unique_ptr<PlanRuntime> root_rt;
   std::vector<OwnedCudaAlloc> opt_m_bufs;
@@ -641,6 +644,37 @@ struct CudaCompiledGraph::Impl {
     launch_1d(fn_sgd_step, n, args);
   }
 
+  void launch_multi_chunk_sum_sq(CUdeviceptr meta_buf,
+                                 CUdeviceptr partial_sq_buf,
+                                 uint32_t num_params,
+                                 uint32_t total_dim,
+                                 uint32_t num_groups) {
+    if (total_dim == 0 || num_groups == 0) return;
+    uint32_t stride_all = num_groups * 256u;
+    void* args[] = {&meta_buf, &partial_sq_buf, &num_params, &total_dim, &stride_all};
+    check_cu(cuLaunchKernel(fn_multi_chunk_sum_sq, num_groups, 1, 1, 256, 1, 1, 0, nullptr, args,
+                            nullptr),
+             "cuLaunchKernel(k_util_multi_chunk_sum_sq)");
+  }
+
+  void launch_multi_opt_step(bool is_adam,
+                             CUdeviceptr meta_buf,
+                             CUdeviceptr bounds_buf,
+                             CUdeviceptr const_hp_buf,
+                             CUdeviceptr step_hp_buf,
+                             CUdeviceptr clip_scale_buf,
+                             uint32_t num_params,
+                             uint32_t total_dim) {
+    if (total_dim == 0) return;
+    uint32_t groups = (total_dim + 255u) / 256u;
+    void* args[] = {&meta_buf,      &bounds_buf, &const_hp_buf, &step_hp_buf,
+                    &clip_scale_buf, &num_params, &total_dim};
+    check_cu(cuLaunchKernel(is_adam ? fn_multi_adam_step : fn_multi_sgd_step, groups, 1, 1, 256, 1,
+                            1, 0, nullptr, args, nullptr),
+             is_adam ? "cuLaunchKernel(k_util_multi_adam_step)"
+                     : "cuLaunchKernel(k_util_multi_sgd_step)");
+  }
+
   void launch_plan(const CudaGraphPlan& plan, PlanRuntime& rt) {
     std::vector<CUdeviceptr> k_ptrs;
     std::vector<void*> k_args;
@@ -794,6 +828,9 @@ CudaCompiledGraph::CudaCompiledGraph(const IRGraph& g, const CompiledCUDA& compi
   impl_->fn_sgd_step = impl_->resolve_fn("k_util_sgd_step");
   impl_->fn_chunk_sum_sq = impl_->resolve_fn("k_util_chunk_sum_sq");
   impl_->fn_finalize_clip_scale = impl_->resolve_fn("k_util_finalize_clip_scale");
+  impl_->fn_multi_chunk_sum_sq = impl_->resolve_fn("k_util_multi_chunk_sum_sq");
+  impl_->fn_multi_adam_step = impl_->resolve_fn("k_util_multi_adam_step");
+  impl_->fn_multi_sgd_step = impl_->resolve_fn("k_util_multi_sgd_step");
 
   impl_->root_rt = impl_->init_plan_runtime(impl_->compiled.root_plan);
   cached.functions = impl_->functions;
@@ -955,35 +992,22 @@ void CudaCompiledGraph::run_first_order_steps(
   }
 
   const bool use_clip = (grad_clip > 0.0);
-  std::vector<uint32_t> clip_groups(P, 0);
-  std::vector<uint32_t> clip_offsets(P, 0);
-  uint32_t total_clip_partials = 0;
-  if (use_clip) {
-    for (size_t p = 0; p < P; ++p) {
-      clip_offsets[p] = total_clip_partials;
-      if (counts_u32[p] > 0) {
-        uint32_t g_cnt = std::min<uint32_t>(16u, (counts_u32[p] + 255u) / 256u);
-        clip_groups[p] = std::max<uint32_t>(1u, g_cnt);
-        total_clip_partials += clip_groups[p];
-      }
-    }
+  const bool can_fuse_multi = (total_dim <= static_cast<size_t>(UINT32_MAX));
+
+  // Pre-evaluate all `steps` step callbacks on CPU and bulk-upload dynamic inputs & step schedules
+  // once before step 0, eliminating every per-step synchronous pageable `cuMemcpyHtoD` pipeline stall!
+  std::vector<size_t> dyn_sub_offsets(K_dyn, 0);
+  size_t step_dyn_stride = 0;
+  for (size_t k = 0; k < K_dyn; ++k) {
+    dyn_sub_offsets[k] = step_dyn_stride;
+    size_t ne = static_cast<size_t>(dyn_numels[k]);
+    size_t aligned_ne = ((ne + 3u) / 4u) * 4u;
+    step_dyn_stride += std::max<size_t>(4u, aligned_ne);
   }
 
-  OwnedCudaAlloc partial_sq_buf(
-      impl_->aligned_buffer_bytes(std::max<int64_t>(1, total_clip_partials)));
-  OwnedCudaAlloc clip_scale_buf(impl_->aligned_buffer_bytes(1));
-  write_host_to_cuda(clip_scale_buf.ptr, prec, {1.0});
-  OwnedCudaAlloc clip_hp_buf(impl_->aligned_buffer_bytes(2));
-  if (use_clip) {
-    write_host_to_cuda(clip_hp_buf.ptr, prec, {grad_clip, 1e-12});
-  }
-
-  const size_t hp_stride = is_adam ? 11 : 5;
-  OwnedCudaAlloc opt_hp_buf(impl_->aligned_buffer_bytes(static_cast<int64_t>(P * hp_stride)));
-  std::vector<double> host_hp(P * hp_stride, 0.0);
-
-  const double om_b1 = 1.0 - beta1;
-  const double om_b2 = 1.0 - beta2;
+  const size_t step_hp_stride = is_adam ? 4u : 2u;
+  std::vector<double> host_all_dyn(static_cast<size_t>(steps) * step_dyn_stride, 0.0);
+  std::vector<double> host_all_step_hp(static_cast<size_t>(steps) * step_hp_stride, 0.0);
   std::vector<std::vector<double>> dyn_vals(K_dyn);
 
   for (int s = 0; s < steps; ++s) {
@@ -995,8 +1019,125 @@ void CudaCompiledGraph::run_first_order_steps(
         throw std::runtime_error(
             "CudaCompiledGraph::run_first_order_steps: dynamic input length mismatch");
       }
-      write_host_ptr_to_cuda(rt.buffers[static_cast<size_t>(dyn_bids[k])], 0, prec,
-                             dyn_vals[k].data(), expected);
+      if (expected > 0) {
+        std::memcpy(host_all_dyn.data() + static_cast<size_t>(s) * step_dyn_stride +
+                        dyn_sub_offsets[k],
+                    dyn_vals[k].data(), expected * sizeof(double));
+      }
+    }
+    double* shp = host_all_step_hp.data() + static_cast<size_t>(s) * step_hp_stride;
+    const double wd_keep = (weight_decay > 0.0) ? (1.0 - lr * weight_decay) : 1.0;
+    if (is_adam) {
+      shp[0] = lr;
+      shp[1] = bc1;
+      shp[2] = bc2;
+      shp[3] = wd_keep;
+    } else {
+      shp[0] = lr;
+      shp[1] = wd_keep;
+    }
+  }
+
+  OwnedCudaAlloc all_dyn_buf;
+  if (step_dyn_stride > 0) {
+    all_dyn_buf = OwnedCudaAlloc(
+        impl_->aligned_buffer_bytes(static_cast<int64_t>(host_all_dyn.size())));
+    write_host_ptr_to_cuda(all_dyn_buf.ptr, 0, prec, host_all_dyn.data(), host_all_dyn.size());
+  }
+
+  OwnedCudaAlloc all_step_hp_buf(
+      impl_->aligned_buffer_bytes(static_cast<int64_t>(host_all_step_hp.size())));
+  write_host_ptr_to_cuda(all_step_hp_buf.ptr, 0, prec, host_all_step_hp.data(),
+                         host_all_step_hp.size());
+
+  std::vector<double> host_const_hp =
+      is_adam ? std::vector<double>{beta1, 1.0 - beta1, beta2, 1.0 - beta2, eps}
+              : std::vector<double>{0.9};
+  OwnedCudaAlloc const_hp_buf(
+      impl_->aligned_buffer_bytes(static_cast<int64_t>(host_const_hp.size())));
+  write_host_to_cuda(const_hp_buf.ptr, prec, host_const_hp);
+
+  std::vector<double> host_bounds(2 * P, 0.0);
+  for (size_t p = 0; p < P; ++p) {
+    host_bounds[2 * p] = std::isfinite(param_bounds[p].lower) ? param_bounds[p].lower : 0.0;
+    host_bounds[2 * p + 1] = std::isfinite(param_bounds[p].upper) ? param_bounds[p].upper : 0.0;
+  }
+  OwnedCudaAlloc bounds_buf(impl_->aligned_buffer_bytes(static_cast<int64_t>(host_bounds.size())));
+  write_host_to_cuda(bounds_buf.ptr, prec, host_bounds);
+
+  struct HostMultiParamMeta {
+    uint64_t x_ptr;
+    uint64_t g_ptr;
+    uint64_t m_ptr;
+    uint64_t v_ptr;
+    uint32_t offset;
+    uint32_t end;
+    uint32_t flags;
+    uint32_t pad;
+  };
+  static_assert(sizeof(HostMultiParamMeta) == 48, "CudaMultiParamMeta layout mismatch");
+
+  std::vector<HostMultiParamMeta> host_meta(P);
+  for (size_t p = 0; p < P; ++p) {
+    CUdeviceptr x_ptr = rt.buffers[static_cast<size_t>(plan.param_bufs[p])];
+    CUdeviceptr g_ptr = (grad_scratch[p].ptr != 0)
+                            ? grad_scratch[p].ptr
+                            : rt.buffers[static_cast<size_t>(plan.output_bufs[2 + p])];
+    const bool do_wd =
+        (weight_decay > 0.0) && (p < param_decay_mask.size() && param_decay_mask[p] != 0);
+    const bool has_lo = std::isfinite(param_bounds[p].lower);
+    const bool has_hi = std::isfinite(param_bounds[p].upper);
+    uint32_t fl = (use_clip ? 1u : 0u) | (do_wd ? 2u : 0u) | (has_lo ? 4u : 0u) | (has_hi ? 8u : 0u);
+    host_meta[p] = HostMultiParamMeta{
+        static_cast<uint64_t>(x_ptr),
+        static_cast<uint64_t>(g_ptr),
+        static_cast<uint64_t>(impl_->opt_m_bufs[p].ptr),
+        static_cast<uint64_t>(is_adam ? impl_->opt_v_bufs[p].ptr : 0),
+        static_cast<uint32_t>(offsets[p]),
+        static_cast<uint32_t>(offsets[p] + sizes[p]),
+        fl,
+        0u,
+    };
+  }
+  OwnedCudaAlloc meta_buf(P * sizeof(HostMultiParamMeta));
+  check_cu(cuMemcpyHtoD(meta_buf.ptr, host_meta.data(), P * sizeof(HostMultiParamMeta)),
+           "cuMemcpyHtoD(CudaMultiParamMeta)");
+
+  const uint32_t multi_clip_groups =
+      use_clip ? std::min<uint32_t>(256u, static_cast<uint32_t>((total_dim + 255u) / 256u)) : 1u;
+  OwnedCudaAlloc partial_sq_buf(
+      impl_->aligned_buffer_bytes(std::max<int64_t>(1, multi_clip_groups)));
+  OwnedCudaAlloc clip_scale_buf(impl_->aligned_buffer_bytes(1));
+  write_host_to_cuda(clip_scale_buf.ptr, prec, {1.0});
+  OwnedCudaAlloc clip_hp_buf(impl_->aligned_buffer_bytes(2));
+  if (use_clip) {
+    write_host_to_cuda(clip_hp_buf.ptr, prec, {grad_clip, 1e-12});
+  }
+
+  std::vector<CUdeviceptr> saved_dyn_ptrs(K_dyn, 0);
+  for (size_t k = 0; k < K_dyn; ++k) {
+    saved_dyn_ptrs[k] = rt.buffers[static_cast<size_t>(dyn_bids[k])];
+  }
+  struct RestoreDynGuard {
+    PlanRuntime& rt;
+    const std::vector<int>& bids;
+    const std::vector<CUdeviceptr>& ptrs;
+    ~RestoreDynGuard() {
+      for (size_t k = 0; k < bids.size(); ++k) {
+        rt.buffers[static_cast<size_t>(bids[k])] = ptrs[k];
+      }
+    }
+  } restore_dyn{rt, dyn_bids, saved_dyn_ptrs};
+
+  const uint32_t num_params_u32 = static_cast<uint32_t>(P);
+  const uint32_t total_dim_u32 = static_cast<uint32_t>(total_dim);
+  (void)can_fuse_multi;
+
+  for (int s = 0; s < steps; ++s) {
+    for (size_t k = 0; k < K_dyn; ++k) {
+      size_t elem_off = static_cast<size_t>(s) * step_dyn_stride + dyn_sub_offsets[k];
+      rt.buffers[static_cast<size_t>(dyn_bids[k])] =
+          all_dyn_buf.ptr + static_cast<CUdeviceptr>(elem_off * eb);
     }
 
     impl_->launch_plan(plan, rt);
@@ -1009,67 +1150,19 @@ void CudaCompiledGraph::run_first_order_steps(
     }
 
     if (use_clip) {
-      for (size_t p = 0; p < P; ++p) {
-        if (counts_u32[p] == 0) continue;
-        CUdeviceptr g_buf = (grad_scratch[p].ptr != 0)
-                                ? grad_scratch[p].ptr
-                                : rt.buffers[static_cast<size_t>(plan.output_bufs[2 + p])];
-        impl_->launch_chunk_sum_sq(g_buf, partial_sq_buf.ptr, counts_u32[p], clip_offsets[p],
-                                   clip_groups[p]);
-      }
+      impl_->launch_multi_chunk_sum_sq(meta_buf.ptr, partial_sq_buf.ptr, num_params_u32,
+                                       total_dim_u32, multi_clip_groups);
       impl_->launch_finalize_clip_scale(partial_sq_buf.ptr, clip_scale_buf.ptr, clip_hp_buf.ptr,
-                                        total_clip_partials);
+                                        multi_clip_groups);
     }
 
-    for (size_t p = 0; p < P; ++p) {
-      const double lo_v = param_bounds[p].lower;
-      const double hi_v = param_bounds[p].upper;
-      const bool has_lo = std::isfinite(lo_v);
-      const bool has_hi = std::isfinite(hi_v);
-      const bool do_wd =
-          (weight_decay > 0.0) && (p < param_decay_mask.size() && param_decay_mask[p] != 0);
-      const double wd_keep = do_wd ? (1.0 - lr * weight_decay) : 1.0;
-      double* dst = host_hp.data() + p * hp_stride;
-      if (is_adam) {
-        dst[0] = lr;
-        dst[1] = beta1;
-        dst[2] = om_b1;
-        dst[3] = beta2;
-        dst[4] = om_b2;
-        dst[5] = bc1;
-        dst[6] = bc2;
-        dst[7] = eps;
-        dst[8] = has_lo ? lo_v : 0.0;
-        dst[9] = has_hi ? hi_v : 0.0;
-        dst[10] = wd_keep;
-      } else {
-        dst[0] = lr;
-        dst[1] = has_lo ? lo_v : 0.0;
-        dst[2] = has_hi ? hi_v : 0.0;
-        dst[3] = wd_keep;
-        dst[4] = 0.9;
-      }
-    }
-    write_host_ptr_to_cuda(opt_hp_buf.ptr, 0, prec, host_hp.data(), host_hp.size());
+    CUdeviceptr step_hp_s =
+        all_step_hp_buf.ptr + static_cast<CUdeviceptr>(static_cast<size_t>(s) * step_hp_stride * eb);
+    impl_->launch_multi_opt_step(is_adam, meta_buf.ptr, bounds_buf.ptr, const_hp_buf.ptr,
+                                 step_hp_s, clip_scale_buf.ptr, num_params_u32, total_dim_u32);
 
-    for (size_t p = 0; p < P; ++p) {
-      CUdeviceptr x_buf = rt.buffers[static_cast<size_t>(plan.param_bufs[p])];
-      CUdeviceptr g_buf = (grad_scratch[p].ptr != 0)
-                              ? grad_scratch[p].ptr
-                              : rt.buffers[static_cast<size_t>(plan.output_bufs[2 + p])];
-      CUdeviceptr hp_p = opt_hp_buf.ptr + static_cast<CUdeviceptr>(p * hp_stride * eb);
-      const uint32_t has_lo = std::isfinite(param_bounds[p].lower) ? 1u : 0u;
-      const uint32_t has_hi = std::isfinite(param_bounds[p].upper) ? 1u : 0u;
-      const bool do_wd =
-          (weight_decay > 0.0) && (p < param_decay_mask.size() && param_decay_mask[p] != 0);
-      const uint32_t flags = (use_clip ? 1u : 0u) | (do_wd ? 2u : 0u);
-      if (is_adam) {
-        impl_->launch_adam_step(x_buf, g_buf, impl_->opt_m_bufs[p].ptr, impl_->opt_v_bufs[p].ptr,
-                                hp_p, counts_u32[p], has_lo, has_hi, flags, clip_scale_buf.ptr);
-      } else {
-        impl_->launch_sgd_step(x_buf, g_buf, impl_->opt_m_bufs[p].ptr, hp_p, counts_u32[p],
-                               has_lo, has_hi, flags, clip_scale_buf.ptr);
-      }
+    if (((s + 1) & 127) == 0) {
+      check_cu(cuCtxSynchronize(), "cuCtxSynchronize(first_order_ring)");
     }
   }
 
