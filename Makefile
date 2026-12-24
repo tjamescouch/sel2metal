@@ -23,6 +23,18 @@ ifeq ($(CUDA),1)
 PORTABLE := 1
 endif
 
+# make WASM=1 <target>: the portable build compiled to WebAssembly with
+# Emscripten (em++ on the PATH), in build-wasm/. The CPU reference in float64
+# is all there is, and its witness says `cpu-wasm-f64`. Programs are run with
+# Node: `node build-wasm/sel2metal.js run examples/ols.sel`. There is no
+# Fortran compiler for WebAssembly and so no LAPACK: the nine BLAS and LAPACK
+# routines the reference calls are portable/wasm/lapack_eigen.cpp, on Eigen's
+# headers (EIGEN=<dir holding Eigen/Dense>, /usr/include/eigen3 by default).
+# `make WASM=1 portable-check` holds it to what the Linux build is held to.
+ifeq ($(WASM),1)
+PORTABLE := 1
+endif
+
 # make FORCE_GPU=1 <target>: a build in which no graph is ever sent to the CPU
 # (see built_to_force_gpu in src/solvers.hpp). It has its own build directory,
 # and its bench and gallery write to examples-gpu/, not over examples/.
@@ -78,6 +90,30 @@ CXX         := c++
 CXXFLAGS    += -DSEL2METAL_CPU_LABEL='"cpu-openblas-f64"'
 LDFLAGS     := $(CUDA_LIB) $(if $(filter 1,$(CUDA)),-lcuda -lnvrtc,) -lopenblas -llapack -lz -lpthread
 endif
+ifeq ($(WASM),1)
+BUILD       := build-wasm
+EIGEN       ?= /usr/include/eigen3
+CXX         := em++
+# -fwasm-exceptions: a RefuseError reaches its catch with its message
+CXXFLAGS    := $(filter-out -DSEL2METAL_CPU_LABEL=%,$(CXXFLAGS)) -fwasm-exceptions -sUSE_ZLIB=1 \
+               -DSEL2METAL_CPU_LABEL='"cpu-wasm-f64"'
+# NODERAWFS: under Node the program reads the real disk, as the native one does
+LDFLAGS     := -sUSE_ZLIB=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB -sNODERAWFS=1
+EXE         := .js
+# make WASM=1 PLANT=1 conformance: the same build with one fault put in (every
+# matrix product a thousandth too large), in its own directory. The suite must
+# fail on it; CI runs it to show that it does.
+ifeq ($(PLANT),1)
+BUILD       := build-wasm-fault
+CXXFLAGS    += -DSEL2METAL_PLANT_FAULT
+endif
+# node by its full path: emsdk puts its own directory on the PATH, that
+# directory holds a folder called node, and GNU make 4.3 tries to run the folder
+NODE        ?= $(shell command -v node)
+RUN         := $(NODE) $(empty)
+else
+RUN         := ./
+endif
 # .mm files are plain C++ here
 OBJCXX      := $(CXX)
 OBJCXXFLAGS := $(CXXFLAGS) -x c++
@@ -88,8 +124,13 @@ endif
 
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(CORE_CPP)) \
              $(patsubst src/%.mm,$(BUILD)/%.mm.o,$(CORE_MM))
+ifeq ($(WASM),1)
+CORE_OBJS += $(BUILD)/lapack_eigen.o
+$(BUILD)/lapack_eigen.o: portable/wasm/lapack_eigen.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -I$(EIGEN) -MMD -MP -c $< -o $@
+endif
 
-BIN         := $(BUILD)/sel2metal
+BIN         := $(BUILD)/sel2metal$(EXE)
 TEST_BIN    := $(BUILD)/test_sel2metal
 GEN_BIN     := $(BUILD)/gen_example_data
 GALLERY_BIN := $(BUILD)/make_gallery
@@ -122,7 +163,7 @@ $(BUILD)/make_gallery.mm.o: tools/make_gallery.mm | $(BUILD)
 $(GALLERY_BIN): $(CORE_OBJS) $(BUILD)/make_gallery.mm.o
 	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
 
-FUZZ_BIN    := $(BUILD)/certfuzz
+FUZZ_BIN    := $(BUILD)/certfuzz$(EXE)
 
 $(BUILD)/certfuzz_main.o: tools/certfuzz_main.cpp tools/certfuzz.hpp tools/numpy_pcg64.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
@@ -132,7 +173,7 @@ $(FUZZ_BIN): $(CORE_OBJS) $(BUILD)/certfuzz_main.o
 
 # make fuzz FIRST=1000 N=200: N seeds of every family, one JSON line a case
 fuzz: $(FUZZ_BIN)
-	./$(FUZZ_BIN) $(or $(FIRST),0) $(or $(N),40)
+	$(RUN)$(FUZZ_BIN) $(or $(FIRST),0) $(or $(N),40)
 
 data: $(GEN_BIN)
 	./$(GEN_BIN)
@@ -149,7 +190,7 @@ check-closed:
 # make conformance: sel's conformance suite ($$SEL_REPO/conformance/suite.json),
 # every case on the CPU reference. tests/conformance_gaps.txt lists what
 # sel2metal does not do. make conformance ONLY=root/ runs the cases that match.
-CONF_BIN := $(BUILD)/conformance
+CONF_BIN := $(BUILD)/conformance$(EXE)
 
 $(BUILD)/conformance.o: tests/conformance.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
@@ -158,10 +199,10 @@ $(CONF_BIN): $(CORE_OBJS) $(BUILD)/conformance.o
 	$(LINK) $^ $(LDFLAGS) -o $@
 
 conformance: $(CONF_BIN)
-	./$(CONF_BIN) $(ONLY)
+	$(RUN)$(CONF_BIN) $(ONLY)
 
 adversarial: $(CONF_BIN)
-	./$(CONF_BIN) --suite adversarial $(ONLY)
+	$(RUN)$(CONF_BIN) --suite adversarial $(ONLY)
 
 # The conformance and adversarial suites ask for the CPU reference, which a
 # FORCE_GPU build does not have, so they run in the ordinary build only.
@@ -179,9 +220,9 @@ endif
 # closed-language check, sel's conformance and adversarial suites on the CPU
 # reference (SEL_REPO), and the witness fuzzer's first 40 seeds of every family.
 portable-check: $(BIN) $(CONF_BIN) $(FUZZ_BIN) check-closed
-	./$(CONF_BIN)
-	./$(CONF_BIN) --suite adversarial
-	./$(FUZZ_BIN) 0 40 > $(BUILD)/certfuzz.jsonl
+	$(RUN)$(CONF_BIN)
+	$(RUN)$(CONF_BIN) --suite adversarial
+	$(RUN)$(FUZZ_BIN) 0 40 > $(BUILD)/certfuzz.jsonl
 	@echo "certfuzz: $$(wc -l < $(BUILD)/certfuzz.jsonl) lines written to $(BUILD)/certfuzz.jsonl"
 
 gallery: $(GALLERY_BIN) data check-closed
