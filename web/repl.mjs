@@ -18,6 +18,7 @@ let worker = null;
 let running = null;             // the run in flight: {id, cell, ...}
 let nextRun = 1;
 let selected = "";
+let preset = null;              // the example whose program is in the box, not yet run
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -342,6 +343,7 @@ async function load(name) {
     return;
   }
   if (running) return;
+  preset = null;
   // an example is a whole program: it starts a session of its own, so that
   // what was there before is not solved again beside it
   session.reset();
@@ -359,9 +361,24 @@ async function load(name) {
     say(`Could not fetch ${name}'s program (${got.status}).`, "message");
     return;
   }
-  const text = await got.text();
+  // the program goes into the box, to be read and changed before it runs
+  const text = (await got.text()).trimEnd();
+  preset = { ex, text };
+  prompt.value = text;
+  grow();
+  prompt.focus();
+  prompt.setSelectionRange(0, 0);
+  prompt.scrollTop = 0;
+  say(`${name}: ${ex.about}\nIts program is in the box below. Change it if you like, then press Run (or Ctrl+Enter; Enter alone adds a line here): ${estimate(ex.seconds)} as it stands.`);
+}
+
+// Run the example in the box as a whole program, in a session of its own.
+function runPreset(text) {
+  const { ex, text: original } = preset;
+  preset = null;
+  const changed = text.trim() !== original.trim();
   const action = session.add(text, definitionsOf(text), [], null);
-  run(action, { title: `${name}: ${ex.about} (${estimate(ex.seconds)}; click to read the program). It starts a new session.`,
+  run(action, { title: `${ex.name}${changed ? ", as you changed it" : ""}: ${estimate(ex.seconds)}${changed ? " before your changes" : ""}; click to read the program`,
                 seconds: ex.seconds });
 }
 
@@ -419,6 +436,10 @@ function submit() {
   historyAt = history.length;
   prompt.value = "";
   grow();
+  if (preset) {
+    runPreset(text);
+    return;
+  }
   const action = session.enter(text);
   if (action.kind === "error") {
     say(`sel> ${text.trim()}\n${action.message}`, "message");
@@ -453,12 +474,15 @@ function reset() {
 
 function grow() {
   prompt.style.height = "auto";
-  prompt.style.height = `${Math.min(220, prompt.scrollHeight + 2)}px`;
+  prompt.style.height = `${Math.min(Math.max(220, Math.round(window.innerHeight * 0.55)), prompt.scrollHeight + 2)}px`;
 }
 
-prompt.addEventListener("input", grow);
+prompt.addEventListener("input", () => {
+  if (!prompt.value.trim()) preset = null;   // the box was emptied: it is a prompt again
+  grow();
+});
 prompt.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (e.key === "Enter" && !e.shiftKey && !(preset && !(e.metaKey || e.ctrlKey))) {
     e.preventDefault();
     submit();
   } else if (e.key === "ArrowUp" && !prompt.value.includes("\n") && historyAt > 0) {
