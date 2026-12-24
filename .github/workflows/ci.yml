@@ -132,7 +132,9 @@ jobs:
           # as Node can (it has no WebGPU; web/webgpu-check.html is the check
           # of its numbers, in a browser, and CI does not run it)
           make WASM=1 WEBGPU=1 -j4 web
-          SEL_REPO="$PWD/../sel" REQUIRE_WEBGPU_MODULE=1 make WASM=1 -j4 web-check
+          # the Node that Emscripten installs: the runner's own is too old for
+          # JSPI, which the WebGPU module needs to load
+          SEL_REPO="$PWD/../sel" REQUIRE_WEBGPU_MODULE=1 make WASM=1 NODE="$EMSDK_NODE" -j4 web-check
       - name: A planted fault turns the suite red
         run: |
           . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
