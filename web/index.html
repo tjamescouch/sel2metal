@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sel2metal in a browser</title>
+<style>
+  :root { color-scheme: dark; --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e6e8ec;
+          --dim: #98a1b0; --accent: #7aa2f7; --good: #8fd694; --bad: #f08a8a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px 20px 48px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; }
+  p.lead { color: var(--dim); margin: 0 0 20px; max-width: 70ch; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  label { color: var(--dim); font-size: 13px; }
+  select, input, button { font: inherit; color: var(--text); background: var(--bg);
+         border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  input { flex: 1; min-width: 120px; }
+  button { background: var(--accent); color: #0b1020; border-color: var(--accent); font-weight: 600;
+           cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  textarea, pre { font: 13px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  textarea { width: 100%; height: 440px; resize: vertical; background: var(--bg); color: var(--text);
+             border: 1px solid var(--line); border-radius: 6px; padding: 10px; tab-size: 2; }
+  canvas { width: 100%; max-width: 512px; aspect-ratio: 1; display: block; margin: 0 auto 10px;
+           background: #000; border-radius: 6px; image-rendering: pixelated; }
+  canvas[hidden] { display: none; }
+  pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; }
+  #status { font-size: 13px; color: var(--dim); margin: 0 0 10px; min-height: 1.5em; }
+  #status.good { color: var(--good); } #status.bad { color: var(--bad); }
+  footer { color: var(--dim); font-size: 13px; margin-top: 18px; max-width: 80ch; }
+</style>
+</head>
+<body>
+<main>
+  <h1>sel2metal in a browser</h1>
+  <p class="lead">The program on the left is solved on this machine, in this tab, by sel2metal's
+  CPU reference compiled to WebAssembly: float64, one thread, nothing sent to a server.</p>
+  <div class="grid">
+    <section class="panel">
+      <div class="bar">
+        <label for="example">Example</label>
+        <select id="example">
+          <option value="thinfilm" data-target="red, green, blue">Thin film (picture)</option>
+          <option value="ols" data-target="">Least squares</option>
+          <option value="kmeans" data-target="">k-means</option>
+        </select>
+        <label for="target">Targets</label>
+        <input id="target" spellcheck="false" placeholder="every target">
+        <button id="run" disabled>Run</button>
+      </div>
+      <textarea id="source" spellcheck="false" aria-label="sel program"></textarea>
+    </section>
+    <section class="panel">
+      <p id="status">Loading the module…</p>
+      <canvas id="picture" width="512" height="512" hidden></canvas>
+      <pre id="witness"></pre>
+    </section>
+  </div>
+  <footer>Three results of one square shape are drawn as red, green and blue; one is drawn in
+  grey. Programs that read files are refused here: a page has no disk. The same module under
+  Node gives the same numbers, and the page says so when it has Node's fingerprint to compare.
+  <a href="./THIRD-PARTY-NOTICES.md" style="color: var(--accent)">Third-party notices</a> for the compiled module.</footer>
+</main>
+<script type="module" src="./page.mjs"></script>
+</body>
+</html>

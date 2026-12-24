@@ -196,8 +196,48 @@ SEL_REPO=<sel> make WASM=1 portable-check           # conformance, adversarial, 
 - **Limits.** One thread, so slower than the native reference. Memory is
   capped at 4 GB. `exp`, `log` and the rest come from Emscripten's libm, so
   last-bit differences from Accelerate and glibc are expected. `--backend
-  metal-*` and `cuda-*` are refused by name. Running in a browser tab is not
-  in yet: this is the Node build.
+  metal-*` and `cuda-*` are refused by name.
+
+### In a browser
+
+`make WASM=1 web` builds the same reference as a module a page can import,
+`web/sel2metal-wasm.mjs`, with no file system and no command line.
+[`web/sel2metal.mjs`](web/sel2metal.mjs) is its JavaScript side:
+
+```js
+import { run, values } from "./sel2metal.mjs";
+const witness = JSON.parse(await run(source, "red, green, blue"));
+const red = await values(0);   // Float64Array
+```
+
+`run(source, target, options)` gives the witness as a JSON string: for each
+target its status, backend, solver, objective and the text the command line
+prints. `values(i)` copies out the i-th result's numbers.
+
+[`web/index.html`](web/index.html) is a demo page: a program on the left,
+its picture and witness on the right, solved in the tab. To see it,
+
+```sh
+make WASM=1 web-check        # builds the module, checks it, writes web/expected.json
+cd web && python3 -m http.server 8000     # then open http://localhost:8000
+```
+
+- **The module says what the command line says**: `make WASM=1 web-check`
+  runs every program in `examples/` both ways and compares the printed
+  witnesses character for character. CI runs it.
+- **The page gives Node's numbers, bit for bit.** It prints a fingerprint of
+  its results beside the one `web-check` recorded under Node. Seen to match
+  in Chrome for the thin film (three 512 by 512 pictures, 2.4 s). Firefox and
+  Safari have not been tried.
+- **No files.** `text`, `csv`, `npz` and `images` are refused: a page has no
+  disk. The thin film, least squares and k-means need none.
+- **Licences.** sel2metal's source is MIT and holds no third-party code, but
+  the compiled module contains Eigen (MPL-2.0, and only its MPL-2.0 files:
+  the build sets `EIGEN_MPL2_ONLY`), Emscripten's runtime, musl, LLVM's C++
+  library and zlib. [`web/THIRD-PARTY-NOTICES.md`](web/THIRD-PARTY-NOTICES.md)
+  is published beside it.
+- Nothing under `src/` knows about a page; the document is touched only by
+  `web/page.mjs`.
 
 ## [`examples/`](examples/README.md): Side-by-Side Visual & Performance Comparison vs `sel`
 

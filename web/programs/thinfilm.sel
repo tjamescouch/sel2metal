@@ -1,0 +1,31 @@
+n    = 512
+W    = 36
+nf   = 1.33
+dmax = 1100.0
+
+lam[w: 0..W-1] = 390.0 + 310.0 w / (W - 1)
+
+u[i: 0..n-1, j: 0..n-1] = i / (n - 1)
+v[i: 0..n-1, j: 0..n-1] = j / (n - 1)
+swirl = 0.16 sin(7.0 v + 3.0 sin(5.0 u + 2.0 v)) + 0.09 sin(13.0 u - 4.0 cos(6.0 v)) + 0.05 sin(23.0 v + 9.0 u)
+d = dmax max(0.0, u^1.25 * (1.0 + swirl) + 0.02 swirl)
+
+r0 = ((nf - 1.0) / (nf + 1.0))^2
+F  = 4.0 r0 / (1.0 - r0)^2
+refl[i: 0..n-1, j: 0..n-1, w: 0..W-1] = F s / (1.0 + F s)
+  where s = sin(2.0 pi nf d[i, j] / lam[w])^2
+
+lobe(x, mu, s1, s2) = exp(-0.5 ((x - mu) (x < mu) / s1 + (x - mu) (1.0 - (x < mu)) / s2)^2)
+xbar[w: 0..W-1] = 1.056 lobe(lam[w], 599.8, 37.9, 31.0) + 0.362 lobe(lam[w], 442.0, 16.0, 26.7) - 0.065 lobe(lam[w], 501.1, 20.4, 26.2)
+ybar[w: 0..W-1] = 0.821 lobe(lam[w], 568.8, 46.9, 40.5) + 0.286 lobe(lam[w], 530.9, 16.3, 31.1)
+zbar[w: 0..W-1] = 1.217 lobe(lam[w], 437.0, 11.8, 36.0) + 0.681 lobe(lam[w], 459.0, 26.0, 13.8)
+
+gain = 0.085 (+[w: 0..W-1] ybar[w])
+Xc[i: 0..n-1, j: 0..n-1] = (+[w: 0..W-1] refl[i, j, w] xbar[w]) / gain
+Yc[i: 0..n-1, j: 0..n-1] = (+[w: 0..W-1] refl[i, j, w] ybar[w]) / gain
+Zc[i: 0..n-1, j: 0..n-1] = (+[w: 0..W-1] refl[i, j, w] zbar[w]) / gain
+
+tone(c) = clamp(c, 0.0, 1.0)^(1.0 / 2.2)
+red   = tone( 3.2406 Xc - 1.5372 Yc - 0.4986 Zc)
+green = tone(-0.9689 Xc + 1.8758 Yc + 0.0415 Zc)
+blue  = tone( 0.0557 Xc - 0.2040 Yc + 1.0570 Zc)

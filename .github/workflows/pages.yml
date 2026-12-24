@@ -1,0 +1,41 @@
+name: pages
+
+# Publishes web/ (the demo page and the WebAssembly module) to GitHub Pages.
+# Started by hand: it needs Pages switched on for the repository, with
+# "GitHub Actions" as the source.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      EMSDK_VERSION: 7.0.5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone sel, to check the page's program against
+        run: git clone --depth 1 https://github.com/tjamescouch/sel ../sel
+      - name: Eigen's headers
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+      - name: Emscripten, pinned
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+      - name: Build the module and check it
+        run: |
+          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          SEL_REPO="$PWD/../sel" make WASM=1 -j4 web-check
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+      - id: deploy
+        uses: actions/deploy-pages@v4
