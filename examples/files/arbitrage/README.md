@@ -25,16 +25,16 @@
 | what the solver said | `stationary`, max gradient 3.9e-16 |
 | time | 1.6 ms to solve and draw |
 
-<details><summary>Against sel, case <code>arbitrage</code>: sel's time over sel2metal's is 105.3x cold and 190.7x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>arbitrage</code>: sel's time over sel2metal's is 128.2x cold and 199.5x warm; the answers agree</summary>
 
 **Against sel: `arbitrage`** (currency arbitrage LP, 4 currencies (16 unknowns))
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **26.3 ms** | 2.78 s | 0.22 s |
-| warm | **1.6 ms** (best of 3) | 0.31 s | 0.61 ms |
-| sel's time over sel2metal's | cold 105.3x, warm 190.7x | | |
+| cold | **21.6 ms** | 2.78 s | 0.22 s |
+| warm | **1.5 ms** (best of 3) | 0.31 s | 0.61 ms |
+| sel's time over sel2metal's | cold 128.2x, warm 199.5x | | |
 
 - **Agreement:** `PASS: largest difference 2.0e-13, tolerance 2e-07`, against sel's published answer for the same inputs.
 - **What the solver said:** trade: stationary, 84 iterations, max gradient 3.9e-16.
@@ -46,7 +46,7 @@
 
 </details>
 
-*sel2metal `47374bb`, sel `38c6fe4`, benchmark run 2026-12-24T06:31Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `7f71d9b`, sel `29f6b43`, benchmark run 2026-12-24T13:05Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
