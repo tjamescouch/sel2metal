@@ -306,7 +306,7 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
   d = await draw([":data bu=b.u", "twice[i: 0..2] = 2 bu[i]", ":add curve twice", ":data none=b.nosuch", ":figure"].join("\n"));
   const D = d.figs[0] && d.figs[0].panels[0].layers;
   check(":data binds a solved unknown to a name the layers read, and says when there is no such unknown",
-        D && D.length === 1 && Math.abs(D[0].y[2] - 12) < 1e-5 && d.notes.some((n) => n.includes("nosuch")), d.notes.join(" | "));
+        D && D.length === 1 && Math.abs(D[0].y[2] - 12) < 1e-5 && d.notes.some((n) => n.includes("b has no unknown nosuch (it has u)")), d.notes.join(" | "));
   d = await draw([":add curve nosuch(t) ; t=0..1, n=3", ":add curve t ; t=0..1, n=3", ":follow a c = 1..2", ":figure"].join("\n"));
   check("one layer that fails leaves the others drawn, and says why",
         d.figs[0] && d.figs[0].panels[0].layers.length === 1 && d.figs[0].missing.length === 1 &&
