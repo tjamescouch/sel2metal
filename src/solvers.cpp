@@ -26,10 +26,25 @@ std::string backend_name(EvalBackend b) {
     case EvalBackend::Auto: return "auto";
     case EvalBackend::MetalDF64: return "metal-df64";
     case EvalBackend::MetalF32: return "metal-f32";
+    case EvalBackend::CudaF64: return "cuda-f64";
+    case EvalBackend::CudaDF64: return "cuda-df64";
+    case EvalBackend::CudaF32: return "cuda-f32";
     case EvalBackend::CpuRef: return SEL2METAL_CPU_LABEL;
   }
   return "unknown";
 }
+
+namespace {
+
+inline bool is_f32_backend(EvalBackend b) {
+  return b == EvalBackend::MetalF32 || b == EvalBackend::CudaF32;
+}
+
+inline bool is_df64_backend(EvalBackend b) {
+  return b == EvalBackend::MetalDF64 || b == EvalBackend::CudaDF64;
+}
+
+}  // namespace
 
 // sel's test of stationarity, with sel's numbers (sel/values.py, Precision;
 // sel/solvers/methods.py, grad_converged): the gradient's 2-norm against a
@@ -99,38 +114,64 @@ namespace {
 
 EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
                             bool has_serial_hessian_probes = false) {
-  bool has_gpu = metal_gpu_available();
+  const bool has_metal = metal_gpu_available();
+  const bool has_cuda = cuda_gpu_available();
+  const bool has_any_gpu = has_metal || has_cuda;
 #ifdef FORCE_GPU_COMPUTATION
   // No route to the CPU: not by request, not by size, not for want of a GPU.
   (void)g;
   (void)has_serial_hessian_probes;
-  if (!has_gpu) {
+  if (!has_any_gpu) {
     throw std::runtime_error(
-        "built with FORCE_GPU_COMPUTATION, but no Metal GPU is available to this process");
+        "built with FORCE_GPU_COMPUTATION, but no Metal or CUDA GPU is available to this process");
   }
   if (opts.backend == EvalBackend::CpuRef) {
     throw std::runtime_error(
         "built with FORCE_GPU_COMPUTATION: the CPU backend is not available in this build");
   }
-  return opts.backend == EvalBackend::MetalF32 ? EvalBackend::MetalF32 : EvalBackend::MetalDF64;
+  if (has_metal) {
+    return opts.backend == EvalBackend::MetalF32 ? EvalBackend::MetalF32 : EvalBackend::MetalDF64;
+  }
+  if (opts.backend == EvalBackend::CudaF32 || opts.backend == EvalBackend::MetalF32) {
+    return EvalBackend::CudaF32;
+  }
+  if (opts.backend == EvalBackend::CudaDF64) return EvalBackend::CudaDF64;
+  return EvalBackend::CudaF64;
 #else
-  if (opts.require_gpu && !has_gpu) {
+  if (opts.require_gpu && !has_any_gpu) {
     throw std::runtime_error(
-        "Metal GPU required (SEL2METAL_REQUIRE_GPU=1 or explicit metal backend), "
-        "but MTLCreateSystemDefaultDevice() returned nil");
+        "GPU required (SEL2METAL_REQUIRE_GPU=1 or --require-gpu), "
+        "but neither Metal nor CUDA GPU is available");
   }
   if (opts.backend == EvalBackend::MetalDF64 || opts.backend == EvalBackend::MetalF32) {
-    if (!has_gpu) {
+    if (!has_metal) {
       throw std::runtime_error("Requested " + backend_name(opts.backend) +
                                ", but Metal GPU is unavailable in this process sandbox");
     }
     return opts.backend;
   }
-  if (opts.backend == EvalBackend::CpuRef || !has_gpu) {
+  if (opts.backend == EvalBackend::CudaF64 || opts.backend == EvalBackend::CudaDF64 ||
+      opts.backend == EvalBackend::CudaF32) {
+    if (!has_cuda) {
+      if (cuda_device_name().rfind("none:", 0) == 0) {
+        throw RefuseError("this build has no CUDA execution backend (build with CUDA=1 on Linux); "
+                          "use --backend cpu");
+      }
+      throw std::runtime_error("Requested " + backend_name(opts.backend) +
+                               ", but CUDA GPU is unavailable (" + cuda_device_name() + ")");
+    }
+    return opts.backend;
+  }
+  if (opts.backend == EvalBackend::CpuRef || !has_any_gpu) {
     return EvalBackend::CpuRef;
   }
-  if (opts.require_gpu) return EvalBackend::MetalDF64;
-  return should_auto_use_metal(g, has_serial_hessian_probes) ? EvalBackend::MetalDF64
+  if (has_metal) {
+    if (opts.require_gpu) return EvalBackend::MetalDF64;
+    return should_auto_use_metal(g, has_serial_hessian_probes) ? EvalBackend::MetalDF64
+                                                               : EvalBackend::CpuRef;
+  }
+  if (opts.require_gpu) return EvalBackend::CudaF64;
+  return should_auto_use_metal(g, has_serial_hessian_probes) ? EvalBackend::CudaF64
                                                              : EvalBackend::CpuRef;
 #endif
 }
@@ -140,6 +181,7 @@ class GraphRunner {
   const IRGraph& graph;
   EvalBackend resolved;
   std::unique_ptr<MetalCompiledGraph> metal_runner;
+  std::unique_ptr<CudaCompiledGraph> cuda_runner;
   int calls = 0;
 
   GraphRunner(const IRGraph& g, const RunOptions& opts,
@@ -154,6 +196,18 @@ class GraphRunner {
       cg.precision = Precision::F32;
       CompiledMSL msl = compile_msl(g, cg);
       metal_runner = std::make_unique<MetalCompiledGraph>(g, msl);
+    } else if (resolved == EvalBackend::CudaF64) {
+      cg.precision = Precision::F64;
+      CompiledCUDA cu = compile_cuda(g, cg);
+      cuda_runner = std::make_unique<CudaCompiledGraph>(g, cu);
+    } else if (resolved == EvalBackend::CudaDF64) {
+      cg.precision = Precision::DF64;
+      CompiledCUDA cu = compile_cuda(g, cg);
+      cuda_runner = std::make_unique<CudaCompiledGraph>(g, cu);
+    } else if (resolved == EvalBackend::CudaF32) {
+      cg.precision = Precision::F32;
+      CompiledCUDA cu = compile_cuda(g, cg);
+      cuda_runner = std::make_unique<CudaCompiledGraph>(g, cu);
     } else {
       // Statically validate both F32 and DF64 emitted MSL shaders even on CpuRef!
       CodegenOptions f32_opts = cg;
@@ -173,28 +227,37 @@ class GraphRunner {
     if (resolved == EvalBackend::MetalF32) {
       return "metal-f32 (" + metal_device_name() + ")";
     }
+    if (resolved == EvalBackend::CudaF64) {
+      return "cuda-f64 (" + cuda_device_name() + ")";
+    }
+    if (resolved == EvalBackend::CudaDF64) {
+      return "cuda-df64 (" + cuda_device_name() + ")";
+    }
+    if (resolved == EvalBackend::CudaF32) {
+      return "cuda-f32 (" + cuda_device_name() + ")";
+    }
     return SEL2METAL_CPU_LABEL;
   }
 
   double fd_step_for_hessian() const {
-    if (resolved == EvalBackend::MetalF32) return 1e-3;
-    if (resolved == EvalBackend::MetalDF64) return 2e-5;
+    if (is_f32_backend(resolved)) return 1e-3;
+    if (is_df64_backend(resolved)) return 2e-5;
     return 1e-6;
   }
 
   bool sel_gradient_test(double grad_2norm, double objective) const {
-    return sel2metal::sel_gradient_test(grad_2norm, objective, resolved == EvalBackend::MetalF32);
+    return sel2metal::sel_gradient_test(grad_2norm, objective, is_f32_backend(resolved));
   }
 
   double grad_tol() const {
-    if (resolved == EvalBackend::MetalF32) return 5e-5;
-    if (resolved == EvalBackend::MetalDF64) return 1e-11;
+    if (is_f32_backend(resolved)) return 5e-5;
+    if (is_df64_backend(resolved)) return 1e-11;
     return 1e-12;
   }
 
   double line_search_ulp_tol() const {
-    if (resolved == EvalBackend::MetalF32) return 1e-5;
-    if (resolved == EvalBackend::MetalDF64) return 1e-11;
+    if (is_f32_backend(resolved)) return 1e-5;
+    if (is_df64_backend(resolved)) return 1e-11;
     return 1e-13;
   }
 
@@ -202,6 +265,9 @@ class GraphRunner {
     ++calls;
     if (metal_runner) {
       return metal_runner->run(in);
+    }
+    if (cuda_runner) {
+      return cuda_runner->run(in);
     }
 #ifdef FORCE_GPU_COMPUTATION
     throw std::logic_error("FORCE_GPU_COMPUTATION: a graph reached the CPU executor");
@@ -489,7 +555,7 @@ bool objective_is_quadratic(GraphRunner& runner,
                             bool has_eq,
                             bool has_ineq) {
   const size_t D = layout.total_dim;
-  if (layout.any_bounds || has_ineq || runner.resolved == EvalBackend::MetalF32) return false;
+  if (layout.any_bounds || has_ineq || is_f32_backend(runner.resolved)) return false;
   std::vector<double> vp(D), x1(D), x2(D);
   double vn2 = 0.0;
   for (size_t i = 0; i < D; ++i) {
@@ -571,7 +637,7 @@ int run_lbfgs_stage(GraphRunner& runner,
   // augmented Lagrangian the loss changes meaning between rounds and the
   // rule is not applied: two of the fuzzer's constrained problems stopped
   // short with it.
-  const double ftol = runner.resolved == EvalBackend::MetalF32 ? 3e-8 : 1e-15;
+  const double ftol = is_f32_backend(runner.resolved) ? 3e-8 : 1e-15;
 
   // A quadratic with no constraints is conjugate gradients' problem: each CG
   // step costs one gradient, as an L-BFGS step does, and no method that
@@ -1013,7 +1079,7 @@ int run_newton_cg_stage(GraphRunner& runner,
         for (size_t i = 0; i < D; ++i) {
           if (!active[i]) Hp[i] = (vgp.grad[i] - vg.grad[i]) * pn;
         }
-      } else if (runner.resolved != EvalBackend::MetalF32) {
+      } else if (!is_f32_backend(runner.resolved)) {
         double h = 1e-7 * (1.0 + norm2_vec(x)) / pn;
         for (size_t i = 0; i < D; ++i) xp[i] = x[i] + h * p[i];
         ValGrad vgp = eval_full_dataset_val_grad(runner, layout, xp, al, has_eq, has_ineq);
@@ -1367,40 +1433,48 @@ int run_first_order_stage(GraphRunner& runner,
     }
   }
 
-  if (runner.metal_runner && D > 0 && steps > 0) {
+  if ((runner.metal_runner || runner.cuda_runner) && D > 0 && steps > 0) {
     std::unordered_map<std::string, std::vector<double>> static_in;
     if (al && al->active) al->apply_to(static_in);
     std::vector<std::string> dyn_names;
     dyn_names.reserve(mb_specs.size());
     for (const auto* spec : mb_specs) dyn_names.push_back(spec->name);
 
-    runner.metal_runner->run_first_order_steps(
-        is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
-        layout.param_bounds, x.data(), m.data(), is_adam ? v.data() : nullptr,
-        D, static_in, dyn_names,
-        [&](int step_zero_based, double& lr_out, double& bc1_out, double& bc2_out,
-            std::vector<std::vector<double>>& dyn_vals) {
-          const int g_step = step_offset + step_zero_based + 1;
-          lr_out = scheduled_lr(base_lr, g_step, schedule_total, strat.warmup_steps,
-                                strat.cosine_decay, strat.opt_min_lr_ratio);
-          if (is_adam) {
-            bc1_out = 1.0 - std::pow(beta1, static_cast<double>(g_step));
-            bc2_out = 1.0 - std::pow(beta2, static_cast<double>(g_step));
-          } else {
-            bc1_out = 1.0;
-            bc2_out = 1.0;
-          }
-          for (size_t k = 0; k < mb_specs.size(); ++k) {
-            const auto* spec = mb_specs[k];
-            int64_t bsz = shape_numel(spec->shape);
-            std::uniform_int_distribution<int64_t> dist(0, spec->dataset_rows - 1);
-            auto& idx = dyn_vals[k];
-            idx.resize(static_cast<size_t>(bsz));
-            for (int64_t b = 0; b < bsz; ++b) {
-              idx[static_cast<size_t>(b)] = static_cast<double>(dist(rng));
-            }
-          }
-        });
+    auto step_cb = [&](int step_zero_based, double& lr_out, double& bc1_out, double& bc2_out,
+                       std::vector<std::vector<double>>& dyn_vals) {
+      const int g_step = step_offset + step_zero_based + 1;
+      lr_out = scheduled_lr(base_lr, g_step, schedule_total, strat.warmup_steps,
+                            strat.cosine_decay, strat.opt_min_lr_ratio);
+      if (is_adam) {
+        bc1_out = 1.0 - std::pow(beta1, static_cast<double>(g_step));
+        bc2_out = 1.0 - std::pow(beta2, static_cast<double>(g_step));
+      } else {
+        bc1_out = 1.0;
+        bc2_out = 1.0;
+      }
+      for (size_t k = 0; k < mb_specs.size(); ++k) {
+        const auto* spec = mb_specs[k];
+        int64_t bsz = shape_numel(spec->shape);
+        std::uniform_int_distribution<int64_t> dist(0, spec->dataset_rows - 1);
+        auto& idx = dyn_vals[k];
+        idx.resize(static_cast<size_t>(bsz));
+        for (int64_t b = 0; b < bsz; ++b) {
+          idx[static_cast<size_t>(b)] = static_cast<double>(dist(rng));
+        }
+      }
+    };
+
+    if (runner.metal_runner) {
+      runner.metal_runner->run_first_order_steps(
+          is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
+          layout.param_bounds, x.data(), m.data(), is_adam ? v.data() : nullptr, D, static_in,
+          dyn_names, step_cb);
+    } else {
+      runner.cuda_runner->run_first_order_steps(
+          is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
+          layout.param_bounds, x.data(), m.data(), is_adam ? v.data() : nullptr, D, static_in,
+          dyn_names, step_cb);
+    }
     runner.calls += steps;
   } else {
     for (int t = 1; t <= steps; ++t) {
@@ -2093,7 +2167,7 @@ int run_augmented_lagrangian(GraphRunner& runner,
 
   int total_iters = 0;
   double prev_viol = std::numeric_limits<double>::infinity();
-  const double c_tol = (runner.resolved == EvalBackend::MetalF32) ? 1e-4 : 1e-9;
+  const double c_tol = is_f32_backend(runner.resolved) ? 1e-4 : 1e-9;
 
   for (int outer = 0; outer < 25; ++outer) {
     double inner_tol = std::max(tol, 1e-7 * std::pow(0.2, static_cast<double>(outer)));
@@ -2131,7 +2205,7 @@ int run_augmented_lagrangian(GraphRunner& runner,
     };
     auto slack_met = [&](double gap) {
       double bar = std::max(1e-9, std::min(1e-6 * (1.0 + std::abs(vg_out.raw_obj)), 1e-2));
-      return gap <= ((runner.resolved == EvalBackend::MetalF32) ? 1e-3 : bar);
+      return gap <= (is_f32_backend(runner.resolved) ? 1e-3 : bar);
     };
 
     ALContext pol_al = al;
@@ -2352,7 +2426,7 @@ TargetResult solve_eigen_target(const CompiledTarget& target, const RunOptions& 
   if (sA == 0.0 || !std::isfinite(sA)) {
     throw RefuseError("eigen: objective has zero quadratic curvature");
   }
-  double hom_tol = (runner.resolved == EvalBackend::MetalF32) ? 1e-4 : 1e-8;
+  double hom_tol = is_f32_backend(runner.resolved) ? 1e-4 : 1e-8;
   if (std::abs(vg0.loss) > hom_tol * (1.0 + sA) || max_abs_vec(vg0.grad) > hom_tol * (1.0 + sA)) {
     throw RefuseError("eigen requires a homogeneous quadratic objective q(v) with q(0) = 0 and grad q(0) = 0");
   }
@@ -2369,7 +2443,7 @@ TargetResult solve_eigen_target(const CompiledTarget& target, const RunOptions& 
       quad_pred += 0.5 * u[i] * A[j * N + i] * u[j];
     }
   }
-  double q_tol = (runner.resolved == EvalBackend::MetalF32) ? 1e-3 : 1e-7;
+  double q_tol = is_f32_backend(runner.resolved) ? 1e-3 : 1e-7;
   if (std::abs(vgu.loss - quad_pred) > q_tol * (1.0 + std::abs(quad_pred))) {
     throw RefuseError("eigen requires a pure quadratic objective");
   }
@@ -3509,7 +3583,7 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   if (res.status == "not converged" && !is_constrained && !layout.any_bounds &&
       target.strategy.batch_size == 0 && !target.strategy.has_seeds && !stages.empty() &&
       (stages.back().method == "lbfgs" || stages.back().method == "auto") &&
-      runner.resolved != EvalBackend::MetalF32) {
+      !is_f32_backend(runner.resolved)) {
     try {
       if (resolution_certified(runner, layout, best_x, best_vg.grad, best_vg.loss, pg_2, tol)) {
         res.status = "stationary";

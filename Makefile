@@ -19,6 +19,9 @@ UNAME := $(shell uname -s)
 ifneq ($(UNAME),Darwin)
 PORTABLE := 1
 endif
+ifeq ($(CUDA),1)
+PORTABLE := 1
+endif
 
 # make FORCE_GPU=1 <target>: a build in which no graph is ever sent to the CPU
 # (see built_to_force_gpu in src/solvers.hpp). It has its own build directory,
@@ -41,13 +44,31 @@ CORE_CPP := \
 	src/exec_cpu.cpp \
 	src/solvers.cpp
 
+ifeq ($(CUDA),1)
+CORE_CPP += src/cuda_runtime.cpp
+else
+CORE_CPP += src/cuda_stub.cpp
+endif
+
 CORE_MM  := \
 	src/data_loader.mm \
 	src/metal_runtime.mm
 
 ifeq ($(PORTABLE),1)
-BUILD       := build-portable
-CXXFLAGS    := $(filter-out -DACCELERATE_NEW_LAPACK,$(CXXFLAGS)) -DSEL2METAL_PORTABLE -Iportable
+ifeq ($(CUDA),1)
+BUILD       := $(if $(filter 1,$(FORCE_GPU)),build-cuda-gpu,build-cuda)
+CUDA_HOME   ?= $(if $(wildcard /usr/local/cuda/include/cuda.h),/usr/local/cuda,/usr)
+CUDA_INC    := $(if $(wildcard $(CUDA_HOME)/include/cuda.h),-I$(CUDA_HOME)/include,)
+CUDA_LIB    := $(if $(wildcard $(CUDA_HOME)/lib64),-L$(CUDA_HOME)/lib64,) \
+               $(if $(wildcard $(CUDA_HOME)/lib64/stubs),-L$(CUDA_HOME)/lib64/stubs,) \
+               $(if $(wildcard $(CUDA_HOME)/targets/x86_64-linux/lib),-L$(CUDA_HOME)/targets/x86_64-linux/lib,) \
+               $(if $(wildcard $(CUDA_HOME)/targets/x86_64-linux/lib/stubs),-L$(CUDA_HOME)/targets/x86_64-linux/lib/stubs,) \
+               $(if $(wildcard /usr/lib/x86_64-linux-gnu/stubs),-L/usr/lib/x86_64-linux-gnu/stubs,) \
+               $(if $(wildcard /usr/lib/aarch64-linux-gnu/stubs),-L/usr/lib/aarch64-linux-gnu/stubs,)
+else
+BUILD       := $(if $(filter 1,$(FORCE_GPU)),build-portable-gpu,build-portable)
+endif
+CXXFLAGS    := $(filter-out -DACCELERATE_NEW_LAPACK,$(CXXFLAGS)) -DSEL2METAL_PORTABLE -Iportable $(CUDA_INC)
 CORE_CPP    += src/metal_stub.cpp
 CORE_MM     := src/data_loader.mm
 ifeq ($(UNAME),Darwin)
@@ -55,7 +76,7 @@ LDFLAGS     := -framework Accelerate -lz
 else
 CXX         := c++
 CXXFLAGS    += -DSEL2METAL_CPU_LABEL='"cpu-openblas-f64"'
-LDFLAGS     := -lopenblas -llapack -lz -lpthread
+LDFLAGS     := $(CUDA_LIB) $(if $(filter 1,$(CUDA)),-lcuda -lnvrtc,) -lopenblas -llapack -lz -lpthread
 endif
 # .mm files are plain C++ here
 OBJCXX      := $(CXX)
@@ -73,7 +94,7 @@ TEST_BIN    := $(BUILD)/test_sel2metal
 GEN_BIN     := $(BUILD)/gen_example_data
 GALLERY_BIN := $(BUILD)/make_gallery
 
-.PHONY: step all data test gallery bench check-closed clean clean-all fuzz conformance adversarial portable-check
+.PHONY: step all data test gallery bench check-closed clean clean-all fuzz conformance adversarial portable-check cuda-test
 
 all: $(BIN)
 
@@ -120,7 +141,7 @@ $(BUILD)/test_main.o: tests/test_main.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(TEST_BIN): $(CORE_OBJS) $(BUILD)/test_main.o
-	$(OBJCXX) $(OBJCXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(LINK) $^ $(LDFLAGS) -o $@
 
 check-closed:
 	sh scripts/check_closed.sh
@@ -174,8 +195,18 @@ bench: $(GALLERY_BIN) data check-closed
 step: $(GALLERY_BIN) data
 	./$(GALLERY_BIN) step
 
+# make CUDA=1 cuda-test: full verification suite + conformance + adversarial +
+# certfuzz on Linux with NVIDIA CUDA Driver + NVRTC (requires build/sel_data or
+# portable fixtures; skips macOS CoreGraphics data generator).
+cuda-test: $(BIN) $(TEST_BIN) $(CONF_BIN) $(FUZZ_BIN) check-closed
+	./$(TEST_BIN)
+	./$(CONF_BIN)
+	./$(CONF_BIN) --suite adversarial
+	./$(FUZZ_BIN) 0 40 > $(BUILD)/certfuzz.jsonl
+	@echo "certfuzz: $$(wc -l < $(BUILD)/certfuzz.jsonl) lines written to $(BUILD)/certfuzz.jsonl"
+
 clean:
-	rm -rf build build-gpu out
+	rm -rf build build-gpu build-portable build-cuda build-cuda-gpu out
 
 clean-all: clean
 	rm -rf examples/files examples/manifest.json examples/benchmark.json

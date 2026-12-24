@@ -1,4 +1,5 @@
 #pragma once
+#include "cuda_runtime.hpp"
 #include "exec_cpu.hpp"
 #include "ir.hpp"
 #include "metal_runtime.hpp"
@@ -9,10 +10,13 @@
 namespace sel2metal {
 
 enum class EvalBackend {
-  Auto,       // Metal DF64 when Apple GPU is accessible, otherwise Accelerate float64
+  Auto,       // Metal DF64 on Apple GPU, CUDA F64 on NVIDIA GPU, otherwise CPU float64
   MetalDF64,  // Metal GPU double-float (~48-bit mantissa via hardware FMA)
   MetalF32,   // Metal GPU native float32
-  CpuRef,     // Apple Accelerate.framework IEEE-754 float64 reference
+  CudaF64,    // NVIDIA CUDA GPU native IEEE-754 float64
+  CudaDF64,   // NVIDIA CUDA GPU double-float (~48-bit mantissa via hardware FMA)
+  CudaF32,    // NVIDIA CUDA GPU native float32
+  CpuRef,     // Accelerate / OpenBLAS IEEE-754 float64 reference
 };
 
 std::string backend_name(EvalBackend b);
