@@ -1213,6 +1213,8 @@ Program: sel's, unchanged. [What ran](files/modern/README.md#the-program-that-ra
 
 **video**, in sel's words about its own example: next-frame prediction, the codec example's sequel: Horn and Schunck's 1981 optical-flow energy stated verbatim as a selection over two unknown fields, on a synthetic clip whose true motion is known exactly.
 
+Photo credit: the portrait is the official U.S. Navy photograph of Commodore Grace M. Hopper by James S. Davis, 20 January 1984 (Naval History and Heritage Command, NH 96919-KN), in the public domain, as bundled with matplotlib.
+
 *argmin flow: objective 4.09037e-04 via lbfgs(2500), stationary, ||grad||_inf 1.6e-14  (0.45 s)*  
 *benchmark `video`: sel2metal **2.36 s** cold / **2.28 s** warm vs sel 3.98 s cold / 3.23 s warm (1.68x cold, 1.42x warm; answers agree; own inputs, not sel's)*
 
@@ -1350,6 +1352,8 @@ Program: **changed from sel's** before it ran. [What ran](files/bec/README.md#th
 ### [codec](files/codec/README.md)
 
 **codec**, in sel's words about its own example: a VAE trained on one image's own 32x32 patches, shipped decoder and all: the four-line ELBO uses the runtime's reparameterised draws and closed-form KL.
+
+Photo credit: the portrait is the official U.S. Navy photograph of Commodore Grace M. Hopper by James S. Davis, 20 January 1984 (Naval History and Heritage Command, NH 96919-KN), in the public domain, as bundled with matplotlib.
 
 *argmin elbo: objective 71.7417 via adam(lr=0.002, steps=12000), not converged, ||grad||_inf 20  (32.9 s)*
 
