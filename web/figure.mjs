@@ -144,7 +144,7 @@ function drawPanel(parent, panel) {
   g.save();
   g.beginPath(); g.rect(m.l, m.t, pw, ph); g.clip();
   const legend = [];
-  let bar = null, turn = 0;
+  let bar = null, turn = 0, lastCol = null;
   const next = () => SERIES[turn++ % SERIES.length];
   for (const L of layers) {
     const lo = L.opts;
@@ -211,7 +211,9 @@ function drawPanel(parent, panel) {
       }
       continue;
     }
-    const col = colour(lo.color, null) || next();
+    // a layer marked `again` wears the colour of the one before it
+    const col = colour(lo.color, null) || (lo.again && lastCol) || next();
+    lastCol = col;
     if (L.label) legend.push({ name: L.label, col, dot: L.kind === "points", dashed: !!lo.dashed });
     if (L.kind === "bars") {
       g.fillStyle = col;

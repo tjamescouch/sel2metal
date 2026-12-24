@@ -12,7 +12,7 @@
 
 export const KINDS = ["curve", "fill", "path", "points", "bars", "image", "lines", "stream", "arrows"];
 // sellab draws these too; the page does not yet
-export const LATER = ["surface", "floor", "zero", "levels", "follow", "fixed"];
+export const LATER = ["surface", "floor", "zero", "levels", "fixed"];
 const FLAGS = new Set(["dashed", "bar", "plain", "each", "logx", "logy", "equal", "bare", "down", "log", "path"]);
 const NUMBERS = new Set(["size", "width", "density", "base", "zoom", "n", "levels"]);
 const WORDS = new Set(["cmap", "color", "origin", "aspect", "smooth"]);
@@ -258,6 +258,12 @@ export class Figure {
     this.panels[this.panels.length - 1].layers.push(layer);
   }
 
+  // layers whose numbers are already known (a sweep's), as finish() gives them
+  ready(layers) {
+    if (this.panels.length === 0) this.panel("");
+    for (const L of layers) this.panels[this.panels.length - 1].layers.push({ ready: L });
+  }
+
   // The panels with their numbers: `get(name)` gives {data, shape} for a
   // sampled value, or nothing if its run failed. Layers that cannot be
   // completed are dropped and named in `missing`.
@@ -288,6 +294,7 @@ export class Figure {
       const out = { title: p.title, xlabel: p.xlabel, ylabel: p.ylabel,
                     opts: { ...p.opts, xlim: lim(p.opts.xlim), ylim: lim(p.opts.ylim) }, layers: [] };
       for (const L of p.layers) {
+        if (L.ready) { out.layers.push(L.ready); continue; }
         const got = {};
         let ok = true;
         for (const [k, n] of Object.entries(L.need)) { got[k] = get(n); if (!got[k]) ok = false; }
@@ -432,12 +439,64 @@ export async function play(session, script, hooks, tag = "fig") {
     n += 1;
     fig = new Figure(`${tag}${n}`);
   };
+  // follow <selection> <constant> = a..b (n [log]) | [v, ...] [plot expr]:
+  // the selection solved again at each value of the constant, which is left
+  // at the last. Each solve starts where the program says, not from the one
+  // before. Gives the values that solved and what was read at each.
+  const sweep = async (head) => {
+    const m = new RegExp(`^(${NAME})\\s+(${NAME})\\s*=\\s*(\\[.+?\\]|.+?\\(\\d+(?:\\s+log)?\\))(?:\\s+plot\\s+(.+))?$`, "su").exec(head.trim());
+    if (!m) throw new Error("usage: follow fit a=0..4 (9) [plot expr]");
+    const [, sel, name, spec, expr] = m;
+    await flush();
+    let vals;
+    if (spec.startsWith("[")) vals = outside(spec.slice(1, -1), ",").map((v) => `(${v})`);
+    else {
+      const r = /^(.+?)\.\.(.+?)\s*\((\d+)(\s+log)?\)$/s.exec(spec), k = Math.max(2, Number(r[3]));
+      vals = Array.from({ length: k }, (_, i) => (r[4]
+        ? `(${r[1]}) * ((${r[2]}) / (${r[1]}))^(${i} / ${k - 1})`
+        : `(${r[1]}) + ((${r[2]}) - (${r[1]})) * ${i} / ${k - 1}`));
+    }
+    recent.push(sel);
+    const x = [], rows = [];
+    let failed = 0, why = "";
+    for (let i = 0; i < vals.length; i += 1) {
+      if (hooks.stopped && hooks.stopped()) break;
+      session.addProgram(`${name} = ${vals[i]}`);
+      const source = session.source(), scope = scopeFor(source, recent);
+      const at = `${tag}${n}_s${i}_at`, y = `${tag}${n}_s${i}_y`;
+      const defs = `${at} = ${name}\n` + (expr ? `${y} = (${scope.qualify(expr)})\n` : "");
+      const r = await hooks.exec(source + defs, expr ? [sel, at, y] : [sel, at]);
+      const g = r.ok && r.get(sel);
+      if (!r.ok || !g || g.status === "not converged") { failed += 1; why = why || r.message || `${sel} did not converge`; continue; }
+      x.push(r.get(at).data[0]);
+      rows.push(expr ? Array.from(r.get(y).data) : [g.objective]);
+    }
+    if (failed) hooks.note(`${failed} of the sweep's ${vals.length} points did not solve and are left out (${why}).`);
+    return { x, rows };
+  };
   for (const entry of entries(script)) {
     if (hooks.stopped && hooks.stopped()) return;
     try {
       if (entry.startsWith(":")) {
         const sp = entry.search(/\s/), cmd = sp < 0 ? entry : entry.slice(0, sp), arg = sp < 0 ? "" : entry.slice(sp + 1);
         if (cmd === ":panel") fig.panel(arg);
+        else if (cmd === ":follow") await sweep(arg);
+        else if (cmd === ":add" && /^follow\s/.test(arg)) {
+          const [head, ...parts] = outside(arg.replace(/^follow\s+/, ""), ";");
+          const { opts, label } = options(parts.filter(Boolean));
+          const { x, rows } = await sweep(head);
+          if (rows.length === 0) continue;
+          const cols = rows[0].length, col = (c) => Float64Array.from(rows, (r) => r[c]);
+          // path: the first number read against the others
+          const xs = opts.path ? col(0) : Float64Array.from(x), from = opts.path ? 1 : 0;
+          const names = cols - from === 1 ? [label] : outside(label, ",");
+          const layers = [];
+          for (let c = from; c < cols; c += 1) {
+            layers.push({ kind: "curve", x: xs, y: col(c), label: names[c - from] || "", opts: { ...opts } },
+                        { kind: "points", x: xs, y: col(c), c: null, label: "", opts: { ...opts, size: 18, again: true } });
+          }
+          fig.ready(layers);
+        }
         else if (cmd === ":add") fig.add(arg, scopeFor(session.source(), recent));
         else if (cmd === ":figure") await done();
         else if (cmd !== ":dark" && cmd !== ":light") hooks.note(`${cmd} is not in the browser REPL yet: skipped.`);

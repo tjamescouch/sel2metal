@@ -279,8 +279,11 @@ again replaces its entry; an entry that fails is not kept.
   once. A name from a selection's `where` can be drawn directly. An
   example can carry such a script (`script` in `examples.json`): it is
   put in the box under the program, to be changed like the program.
-  `surface`, `zero`, `levels`, `follow` and `fixed` layers are not drawn
-  yet, and the figure says so.
+  `:add follow fit a=0..4 (9) plot expr` (and `:follow`) solves a
+  selection again at each value of a constant and draws what was read at
+  each; unlike sellab, each solve starts where the program says, not
+  from the solve before. `surface`, `zero`, `levels` and `fixed` layers
+  are not drawn yet, and the figure says so.
 - **A solve says what it is doing.** While a selection runs, the page shows
   its objective against the count of evaluations, redrawn as it goes, and
   each target's answer appears when that target finishes, not when the
