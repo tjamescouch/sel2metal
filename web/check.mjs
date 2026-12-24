@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { digest } from "./digest.mjs";
-import { run, values } from "./sel2metal.mjs";
+import { run, values, param } from "./sel2metal.mjs";
 
 const cli = process.argv[2];
 if (!cli) {
@@ -228,7 +228,11 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         const got = JSON.parse(await run(source, targets.join(", ")));
         if (!got.ok) return { ok: false, message: got.message };
         const m = new Map();
-        for (let i = 0; i < got.results.length; i += 1) m.set(got.results[i].name, { data: await values(i), shape: got.results[i].shape, status: got.results[i].status, objective: got.results[i].objective });
+        for (let i = 0; i < got.results.length; i += 1) {
+          const res = got.results[i], ps = [];
+          for (let k = 0; k < (res.params || []).length; k += 1) ps.push({ name: res.params[k].name, shape: res.params[k].shape, data: await param(i, k) });
+          m.set(res.name, { data: await values(i), shape: res.shape, status: res.status, objective: res.objective, params: ps });
+        }
         return { ok: true, get: (n) => m.get(n) };
       },
       figure: (f) => figs.push(f),
@@ -299,6 +303,10 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         g3[2].kind === "path3" && g3[2].z.length === 5 && near(g3[2].z[4], Math.PI) &&
         g3[3].kind === "points3" && g3[3].x.length === 9 && g3[3].x.every((v) => near(v, 0.25)) &&
         d.figs[0].skipped.length === 0, `${d.runs} runs; ${d.notes.join(" | ")}; ${g3 && g3.map((l) => l.kind)}`);
+  d = await draw([":data bu=b.u", "twice[i: 0..2] = 2 bu[i]", ":add curve twice", ":data none=b.nosuch", ":figure"].join("\n"));
+  const D = d.figs[0] && d.figs[0].panels[0].layers;
+  check(":data binds a solved unknown to a name the layers read, and says when there is no such unknown",
+        D && D.length === 1 && Math.abs(D[0].y[2] - 12) < 1e-5 && d.notes.some((n) => n.includes("nosuch")), d.notes.join(" | "));
   d = await draw([":add curve nosuch(t) ; t=0..1, n=3", ":add curve t ; t=0..1, n=3", ":follow a c = 1..2", ":figure"].join("\n"));
   check("one layer that fails leaves the others drawn, and says why",
         d.figs[0] && d.figs[0].panels[0].layers.length === 1 && d.figs[0].missing.length === 1 &&

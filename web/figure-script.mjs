@@ -13,6 +13,8 @@
 export const KINDS = ["surface", "floor", "zero", "curve", "fill", "path", "points", "bars", "image", "lines", "stream", "arrows"];
 // sellab draws these too; the page does not yet
 export const LATER = ["levels", "fixed"];
+import { literal, MOST } from "./data.mjs";
+
 const FLAGS = new Set(["dashed", "bar", "plain", "each", "logx", "logy", "equal", "bare", "down", "log", "path"]);
 const NUMBERS = new Set(["size", "width", "density", "base", "zoom", "n", "levels"]);
 const WORDS = new Set(["cmap", "color", "origin", "aspect", "smooth"]);
@@ -530,13 +532,40 @@ export async function play(session, script, hooks, tag = "fig") {
     if (failed) hooks.note(`${failed} of the sweep's ${vals.length} points did not solve and are left out (${why}).`);
     return { x, rows };
   };
+  // :data name=selection.unknown : a solved unknown, bound to a name the
+  // layers can read. One an example's export already bound is left as it is.
+  let params = null;                       // {sel, list} of the solve last read
+  const kept = [];
+  const bindData = async (arg) => {
+    const m = new RegExp(`^(${NAME})\\s*=\\s*(${NAME})\\.(.+)$`, "u").exec(arg.trim());
+    if (!m) throw new Error("usage: :data name=selection.unknown");
+    const [, name, sel, path] = m;
+    if ((session.bound || []).includes(name)) { kept.push(name); return; }
+    if (!params || params.sel !== sel) {
+      wanted.delete(sel);
+      await flush();
+      const r = await hooks.exec(session.source(), [sel]);
+      const g = r.ok && r.get(sel);
+      if (!g) throw new Error(r.message || `${sel} was not solved`);
+      params = { sel, list: g.params || [] };
+      recent.push(sel);
+    }
+    const p = params.list.find((q) => q.name === path) || params.list.find((q) => q.name.endsWith(`.${path}`) || path.endsWith(`.${q.name}`));
+    if (!p) throw new Error(`${sel} has no unknown ${path} (it has ${params.list.map((q) => q.name).join(", ") || "none"})`);
+    if (p.data.length > MOST) throw new Error(`${sel}.${path} has ${p.data.length} numbers: too many to bind`);
+    const keep = params;
+    session.addProgram(`${name} = ${literal(p.data, p.shape)}`);
+    params = keep;
+  };
   for (const entry of entries(script)) {
     if (hooks.stopped && hooks.stopped()) return;
+    if (!entry.startsWith(":data")) params = null;
     try {
       if (entry.startsWith(":")) {
         const sp = entry.search(/\s/), cmd = sp < 0 ? entry : entry.slice(0, sp), arg = sp < 0 ? "" : entry.slice(sp + 1);
         if (cmd === ":panel") fig.panel(arg);
         else if (cmd === ":follow") await sweep(arg);
+        else if (cmd === ":data") await bindData(arg);
         else if (cmd === ":add" && /^follow\s/.test(arg)) {
           const [head, ...parts] = outside(arg.replace(/^follow\s+/, ""), ";");
           const { opts, label } = options(parts.filter(Boolean));
@@ -570,4 +599,5 @@ export async function play(session, script, hooks, tag = "fig") {
   }
   if (hooks.stopped && hooks.stopped()) return;
   if (fig.panels.some((p) => p.layers.length) || wanted.size) await done();
+  if (kept.length) hooks.note(`${kept.join(", ")}: read from the numbers exported when sel solved this example, not from a solve in this tab.`);
 }

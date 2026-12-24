@@ -23,6 +23,11 @@ function nested(data, shape, at = 0, axis = 0) {
   return `[${out.join(",\n ")}]`;
 }
 
+// a tensor as a sel literal
+export function literal(data, shape) {
+  return shape.length === 0 ? num(data[0]) : nested(data, shape);
+}
+
 export const MOST = 400000;       // numbers in one bound tensor; more is not bound
 
 // indexText: the text of index.json. defined: the names the program defines.
