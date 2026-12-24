@@ -1,6 +1,7 @@
 #include "ast.hpp"
 #include "autodiff.hpp"
 #include "cuda_codegen.hpp"
+#include "wgsl_codegen.hpp"
 #include "cuda_runtime.hpp"
 #include "data_loader.hpp"
 #include "exec_cpu.hpp"
@@ -1680,6 +1681,104 @@ void test_certification_fuzz() {
 // sizes are the benchmark's: magnet carries 102,400 values a step and is 6.6x
 // faster on the GPU, flow carries 29,241 and is 2.2x slower there, and video's
 // 36,864-value arrays are 2x slower there.
+// WGSL for WebGPU, emit only: what is emitted is well formed and within
+// WebGPU's default limits, and what is not emitted yet is refused by name.
+void test_wgsl_emission_stays_within_webgpu_limits() {
+  auto max_bindings = [](const CompiledWGSL& w) {
+    size_t most = 0;
+    for (const auto& st : w.root_plan.steps) most = std::max(most, st.buffer_args.size());
+    return most;
+  };
+
+  // the programs in examples/: each target is emitted and passes the static
+  // check, or is refused for an operation named in the message
+  int emitted = 0, refused = 0;
+  for (const char* name : {"ols", "attn", "mlp_xor", "kmeans", "recurrence"}) {
+    const std::string file = std::string("examples/") + name + ".sel";
+    std::ifstream in(file);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    LowerOptions lopts;
+    lopts.base_dir = "examples";
+    CompiledProgram prog = compile_sel_source(ss.str(), {}, lopts);
+    CHECK(!prog.targets.empty());
+    for (const auto& t : prog.targets) {
+      const IRGraph& g = (t.kind == TaskKind::Evaluate) ? t.forward_graph : t.val_grad_graph;
+      try {
+        CompiledWGSL w = compile_wgsl(g, CodegenOptions{Precision::F32, 0.0});
+        validate_wgsl_static(w);
+        CHECK(max_bindings(w) <= static_cast<size_t>(kWgslMaxBindings));
+        CHECK(w.wgsl_source.find("inf") == std::string::npos);
+        ++emitted;
+      } catch (const RefuseError& e) {
+        CHECK(std::string(e.what()).rfind("webgpu-f32 does not emit ", 0) == 0);
+        ++refused;
+      }
+    }
+  }
+  // ten targets: kmeans needs BatchedMatMul and recurrence needs Scan, which
+  // are not emitted yet
+  CHECK(emitted == 8);
+  CHECK(refused == 2);
+
+  // An expression over ten tensors and the unknown. CUDA computes it in one
+  // kernel that reads more buffers than a WebGPU shader may bind; the WGSL
+  // emitter must split it, and still use the whole allowance somewhere.
+  const std::string wide =
+      "f = @[x: [4]] +[i: 0..3] ((x[i] - 1)^2 + sin(a[i] x[i]) cos(b[i] x[i])"
+      " + exp(-c[i] x[i]^2) tanh(d[i] x[i]) + (e[i] x[i] + g[i]) (h[i] x[i] - k[i])"
+      " + m[i] x[i] abs(p[i] + x[i]))\n"
+      "a = [1.0, 2.0, 3.0, 4.0]\nb = [0.5, 0.25, 0.125, 2.0]\nc = [0.1, 0.2, 0.3, 0.4]\n"
+      "d = [1.5, 2.5, 3.5, 4.5]\ne = [0.3, 0.6, 0.9, 1.2]\ng = [1.1, 1.2, 1.3, 1.4]\n"
+      "h = [2.1, 2.2, 2.3, 2.4]\nk = [3.1, 3.2, 3.3, 3.4]\nm = [0.7, 0.8, 0.9, 1.0]\n"
+      "p = [4.1, 4.2, 4.3, 4.4]\n";
+  CompiledProgram prog = compile_sel_source(wide);
+  const IRGraph& g = prog.targets[0].val_grad_graph;
+  CodegenOptions cuda_opts{Precision::F32, 0.0};
+  size_t cuda_most = 0;
+  for (const auto& st : compile_cuda(g, cuda_opts).root_plan.steps) {
+    cuda_most = std::max(cuda_most, st.buffer_args.size());
+  }
+  CHECK(cuda_most > static_cast<size_t>(kWgslMaxBindings));
+  CompiledWGSL w = compile_wgsl(g, CodegenOptions{Precision::F32, 0.0});
+  validate_wgsl_static(w);
+  CHECK(max_bindings(w) == static_cast<size_t>(kWgslMaxBindings));
+
+  // fusing changes how many kernels there are, never which buffers hold the
+  // parameters and the outputs' values
+  CodegenOptions plain{Precision::F32, 0.0};
+  plain.fuse_elementwise = false;
+  CompiledWGSL wp = compile_wgsl(g, plain);
+  validate_wgsl_static(wp);
+  CHECK(wp.root_plan.steps.size() > w.root_plan.steps.size());
+  CHECK(wp.root_plan.param_bufs.size() == w.root_plan.param_bufs.size());
+  CHECK(wp.root_plan.output_bufs.size() == w.root_plan.output_bufs.size());
+
+  // WGSL has no float64
+  CHECK_THROWS(RefuseError, compile_wgsl(g, CodegenOptions{Precision::F64, 0.0}));
+  CHECK_THROWS(RefuseError, compile_wgsl(g, CodegenOptions{Precision::DF64, 0.0}));
+
+  // the static check does catch a broken module
+  CompiledWGSL broken = w;
+  broken.wgsl_source += "}\n";
+  CHECK_THROWS(std::runtime_error, validate_wgsl_static(broken));
+  broken = w;
+  broken.root_plan.steps[0].buffer_args.resize(static_cast<size_t>(kWgslMaxBindings) + 1, 0);
+  CHECK_THROWS(std::runtime_error, validate_wgsl_static(broken));
+
+  // several targets in one module: the helpers once, every kernel name once
+  std::vector<const IRGraph*> graphs = {&g, &prog.targets[0].forward_graph};
+  const std::string all = emit_wgsl_targets_source(graphs, {"f", "f_forward"}, CodegenOptions{Precision::F32, 0.0});
+  auto count = [&](const std::string& what) {
+    size_t n = 0;
+    for (size_t at = all.find(what); at != std::string::npos; at = all.find(what, at + 1)) ++n;
+    return n;
+  };
+  CHECK(count("fn s_pow(") == 1);
+  CHECK(count("fn k_t0g0_") >= 1);
+  CHECK(count("fn k_t1g0_") >= 1);
+}
+
 void test_auto_routes_a_recurrence_by_the_size_of_one_step() {
   if (built_to_force_gpu() || !metal_gpu_available()) return;
   auto backend_of = [](const std::string& src) {
@@ -3414,6 +3513,8 @@ int main() {
     run_test("Ordinary build: small graphs go to the CPU (FORCE_GPU_COMPUTATION off)",
              test_force_gpu_build_has_no_route_to_the_cpu);
     run_test("auto routes a recurrence by the size of one step", test_auto_routes_a_recurrence_by_the_size_of_one_step);
+    run_test("WGSL emission stays within WebGPU's limits and refuses the rest by name",
+             test_wgsl_emission_stays_within_webgpu_limits);
     run_test("A weight applied across a batch is one product, not a copy per position",
              test_weight_applied_across_a_batch_is_not_copied);
     run_test("CPU executor: permutes, broadcasts and transposed products match the index formula",
