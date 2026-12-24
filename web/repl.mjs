@@ -439,6 +439,10 @@ function runPreset(text) {
   const { ex, text: original } = preset;
   preset = null;
   hint.textContent = "";
+  // an example runs on its own: say so when that empties something
+  if (session.entries.length || tensors.size) {
+    say(`The session was emptied to run ${ex.name} on its own: what was defined before is no longer in it.`);
+  }
   session.reset();
   tensors.clear();
   selected = "";
@@ -607,6 +611,7 @@ function reset() {
   drawTensorList();
   viewing.textContent = "Viewer";
   viewer.replaceChildren(el("div", "none", "Pick a tensor above."));
+  example.value = "";
   say("The session is empty again.");
 }
 
@@ -716,9 +721,8 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && running) { e.preventDefault(); stopRun(); }
 });
 example.addEventListener("change", () => {
-  const name = example.value;
-  example.value = "";
-  if (name) load(name);
+  // the menu keeps showing what is loaded
+  if (example.value) load(example.value);
 });
 
 startWorker();
@@ -726,6 +730,8 @@ try {
   examples = await (await fetch("./examples.json")).json();
   // one list, by name; the time, or that it is not solved here, is in the label
   const byName = [...examples].sort((x, y) => x.name.localeCompare(y.name));
+  example.options[0].textContent = "choose one…";
+  example.disabled = false;
   for (const ex of byName) {
     const what = ex.seconds === undefined ? (ex.label || "no measured time")
                : ex.seconds >= 5 ? `long: ${estimate(ex.seconds)}` : estimate(ex.seconds);
@@ -735,6 +741,7 @@ try {
   }
 } catch {
   examples = [];
+  example.options[0].textContent = "the examples could not be loaded";
 }
 say("sel, solved in this tab. Type a definition and press Enter, or pick an example. :help lists what else there is.\n" +
     "Times beside the examples were measured on one machine (an M3 Ultra, on the CPU); yours will differ.");
