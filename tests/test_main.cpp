@@ -10,6 +10,7 @@
 #include "lexer.hpp"
 #include "lower.hpp"
 #include "metal_runtime.hpp"
+#include "webgpu_runtime.hpp"
 #include "msl_codegen.hpp"
 #include "npz.hpp"
 #include "parser.hpp"
@@ -1797,6 +1798,229 @@ void test_wgsl_emission_stays_within_webgpu_limits() {
   CHECK(count("fn k_t1g0_") >= 1);
 }
 
+// The WGSL kernels, run on a WebGPU device, against the CPU reference: every
+// operation the emitter writes, with the values that separate WGSL from C
+// (a negative base, an index from the end, a tensor past one dispatch row).
+// In a build without WebGPU the backend must refuse by name.
+void test_webgpu_kernels_agree_with_the_cpu_reference() {
+  if (!webgpu_available()) {
+    const std::string why = webgpu_device_name();
+    std::cout << "    no WebGPU device here (" << why << "): kernels are not run\n";
+    CHECK(why.rfind("none:", 0) == 0);
+    IRGraph g;
+    g.outputs = {ir_unary(g, OpKind::Neg, g.add_const({2}, {1.0, 2.0}))};
+    if (why.rfind("none: built without", 0) == 0) {
+      CHECK_THROWS(RefuseError, execute_ir_webgpu(g, {}));
+    }
+    // SEL2METAL_REQUIRE_WEBGPU=1: a run that was promised a device has not checked anything
+    const char* need = std::getenv("SEL2METAL_REQUIRE_WEBGPU");
+    CHECK(!(need && std::string(need) == "1"));
+    return;
+  }
+  std::cout << "    webgpu-f32 on " << webgpu_device_name() << "\n";
+
+  int compared = 0;
+  // fused and a kernel a node must both match the reference, to float32
+  auto agree = [&](const IRGraph& g, const char* what, double rel = 2e-5) {
+    const auto ref = execute_ir_cpu(g, {});
+    for (bool fuse : {true, false}) {
+      CodegenOptions o{Precision::F32, 0.0, fuse};
+      const auto got = execute_ir_webgpu(g, {}, o);
+      CHECK(got.size() == ref.size());
+      for (size_t k = 0; k < ref.size() && k < got.size(); ++k) {
+        CHECK(got[k].size() == ref[k].size());
+        for (size_t i = 0; i < ref[k].size() && i < got[k].size(); ++i) {
+          const double r = ref[k][i], v = got[k][i];
+          const bool ok = std::isnan(r) ? std::isnan(v)
+                          : std::isinf(r) ? v == r
+                          : std::abs(v - r) <= rel * std::max(1.0, std::abs(r));
+          if (!ok) {
+            std::cout << "    " << what << (fuse ? " (fused)" : " (plain)") << ": output " << k
+                      << "[" << i << "] webgpu " << v << ", cpu " << r << "\n";
+          }
+          CHECK(ok);
+          ++compared;
+        }
+      }
+    }
+  };
+  auto ramp = [](size_t n, double a, double b) {
+    std::vector<double> v(n);
+    for (size_t i = 0; i < n; ++i) v[i] = a + (b - a) * static_cast<double>(i) / static_cast<double>(n - 1);
+    return v;
+  };
+
+  {  // every unary operation, both signs; the ones with a domain on its inside
+    IRGraph g;
+    ValueId x = g.add_const({16}, ramp(16, -3.1, 3.3));
+    ValueId pos = g.add_const({16}, ramp(16, 0.05, 6.0));
+    for (OpKind op : {OpKind::Neg, OpKind::Exp, OpKind::Sin, OpKind::Cos, OpKind::Tanh,
+                      OpKind::Erf, OpKind::Sigmoid, OpKind::Softplus, OpKind::Relu, OpKind::Abs,
+                      OpKind::Floor, OpKind::Sign, OpKind::Step, OpKind::Expm1}) {
+      g.outputs.push_back(ir_unary(g, op, x));
+    }
+    for (OpKind op : {OpKind::Log, OpKind::Sqrt, OpKind::Log1p}) {
+      g.outputs.push_back(ir_unary(g, op, pos));
+    }
+    agree(g, "unary", 2e-5);
+    // log1p and expm1 of something small keep its digits: an absolute test
+    // would pass log(1 + x) written naively, so this one is relative
+    IRGraph s;
+    ValueId tiny = s.add_const({6}, {1e-6, -1e-6, 3e-4, -3e-4, 0.0, 1e-3});
+    s.outputs = {ir_unary(s, OpKind::Log1p, tiny), ir_unary(s, OpKind::Expm1, tiny)};
+    const auto ref = execute_ir_cpu(s, {});
+    const auto got = execute_ir_webgpu(s, {});
+    for (size_t k = 0; k < 2; ++k) {
+      for (size_t i = 0; i < 6; ++i) {
+        if (!(std::abs(got[k][i] - ref[k][i]) <= 1e-5 * std::abs(ref[k][i]))) {
+          std::cout << "    " << (k ? "expm1" : "log1p") << " small[" << i << "]: webgpu "
+                    << std::setprecision(9) << got[k][i] << ", cpu " << ref[k][i] << "\n";
+        }
+        CHECK(std::abs(got[k][i] - ref[k][i]) <= 1e-5 * std::abs(ref[k][i]));
+      }
+    }
+  }
+  {  // every binary operation; pow of a negative base to a whole power, mod of a negative
+    IRGraph g;
+    ValueId a = g.add_const({12}, {-2.5, -2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 2.5, 3.0, -3.0, 7.25});
+    ValueId b = g.add_const({12}, {3.0, 2.0, 5.0, 2.0, 3.0, -2.0, 0.5, -1.0, 1.5, 0.0, 4.0, 2.0});
+    ValueId m = g.add_const({12}, {3.0, 2.0, 5.0, 2.0, 3.0, 2.0, 0.5, 1.5, 1.5, 4.0, 4.0, 2.0});
+    for (OpKind op : {OpKind::Add, OpKind::Sub, OpKind::Mul, OpKind::Atan2, OpKind::Pow,
+                      OpKind::MaxElem, OpKind::MinElem, OpKind::CmpEq, OpKind::CmpNe,
+                      OpKind::CmpLt, OpKind::CmpLe}) {
+      g.outputs.push_back(ir_binary(g, op, a, b));
+    }
+    g.outputs.push_back(ir_binary(g, OpKind::Div, a, m));
+    g.outputs.push_back(ir_binary(g, OpKind::Mod, a, m));
+    g.outputs.push_back(ir_binary(g, OpKind::Mul, a, a));   // one buffer read twice
+    agree(g, "binary");
+  }
+  {  // where, broadcast, permute, a value read twice, a chain longer than a kernel
+    IRGraph g;
+    ValueId x = g.add_const({3, 4}, ramp(12, -1.0, 2.0));
+    ValueId y = g.add_const({1, 4}, {0.3, -0.7, 1.1, 0.0});
+    ValueId z = g.add_const({4, 3}, ramp(12, 2.0, 0.5));
+    ValueId yb = ir_broadcast(g, y, {3, 4});
+    ValueId zt = ir_permute(g, z, {1, 0});
+    ValueId e = ir_unary(g, OpKind::Tanh, ir_binary(g, OpKind::Mul, ir_binary(g, OpKind::Add, x, yb), zt));
+    ValueId w = ir_where(g, ir_binary(g, OpKind::CmpLt, yb, x), e, ir_unary(g, OpKind::Neg, zt));
+    ValueId chain = ir_reshape(g, ir_binary(g, OpKind::Mul, w, w), {12});
+    ValueId step = g.add_const({12}, std::vector<double>(12, 0.015625));
+    for (int k = 0; k < 80; ++k) {
+      chain = ir_binary(g, (k % 3 == 2) ? OpKind::Mul : OpKind::Add, chain,
+                        (k % 3 == 2) ? ir_unary(g, OpKind::Cos, step) : step);
+    }
+    ValueId t3 = g.add_const({2, 3, 4}, ramp(24, -2.0, 2.0));
+    g.outputs = {chain, w, e, ir_permute(g, t3, {2, 0, 1}), ir_permute(g, t3, {1, 2, 0})};
+    agree(g, "fused chain", 2e-4);
+  }
+  {  // reductions along each axis, kept and dropped; argmax with a tie; softmax
+    IRGraph g;
+    std::vector<double> v(3 * 4 * 5);
+    for (size_t i = 0; i < v.size(); ++i) v[i] = std::sin(0.7 * static_cast<double>(i)) * 1.5 + 0.1;
+    v[7] = v[2];   // a tie along the last axis: the first wins
+    ValueId x = g.add_const({3, 4, 5}, v);
+    for (int axis = 0; axis < 3; ++axis) {
+      for (OpKind op : {OpKind::ReduceSum, OpKind::ReduceProd, OpKind::ReduceMax,
+                        OpKind::ReduceMin, OpKind::ReduceLse}) {
+        g.outputs.push_back(ir_reduce(g, op, x, axis));
+        g.outputs.push_back(ir_reduce(g, op, x, axis, true));
+      }
+      g.outputs.push_back(ir_argmax(g, x, axis));
+      g.outputs.push_back(ir_softmax(g, x, axis));
+    }
+    ValueId tie = g.add_const({2, 4}, {1.0, 3.0, 3.0, 2.0, 5.0, 5.0, 5.0, 5.0});
+    g.outputs.push_back(ir_argmax(g, tie, 1));
+    agree(g, "reductions", 5e-5);
+  }
+  {  // matrix products: rectangular, a matrix with itself, batched; slice and concat
+    IRGraph g;
+    ValueId a = g.add_const({5, 7}, ramp(35, -1.0, 1.5));
+    ValueId b = g.add_const({7, 3}, ramp(21, 0.5, -2.0));
+    ValueId sq = g.add_const({4, 4}, ramp(16, -0.8, 1.2));
+    ValueId ba = g.add_const({3, 4, 5}, ramp(60, -1.0, 1.0));
+    ValueId bb = g.add_const({3, 5, 2}, ramp(30, 2.0, -1.0));
+    ValueId bs = g.add_const({2, 3, 3}, ramp(18, -1.0, 1.0));
+    ValueId t = g.add_const({3, 6, 2}, ramp(36, 0.0, 3.5));
+    g.outputs = {ir_matmul(g, a, b), ir_matmul(g, sq, sq), ir_bmm(g, ba, bb), ir_bmm(g, bs, bs),
+                 ir_slice(g, t, 1, 2, 5), ir_slice(g, t, 0, 1, 3), ir_slice(g, t, 2, 1, 2),
+                 ir_concat(g, {ir_slice(g, t, 1, 0, 2), ir_slice(g, t, 1, 4, 6), ir_slice(g, t, 1, 2, 3)}, 1)};
+    agree(g, "products, slice, concat", 5e-5);
+  }
+  {  // indices: gather (one from the end, one past the end), scatter-add with a repeat, one-hot
+    IRGraph g;
+    ValueId table = g.add_const({5, 3}, ramp(15, 1.0, 15.0));
+    ValueId idx = g.add_const({4}, {0.0, 3.0, -1.0, 9.0});
+    ValueId base = g.add_const({5, 3}, std::vector<double>(15, 0.5));
+    ValueId upd = g.add_const({4, 3}, ramp(12, 1.0, 12.0));
+    ValueId rep = g.add_const({4}, {2.0, 0.0, 2.0, -1.0});
+    ValueId cls = g.add_const({5}, {0.0, 2.0, 1.0, 3.0, 2.9});
+    ValueId wide = g.add_const({2, 6}, ramp(12, -3.0, 3.0));
+    ValueId col = g.add_const({3}, {5.0, 0.0, -2.0});
+    g.outputs = {ir_gather(g, table, idx, 0), ir_gather(g, wide, col, 1),
+                 ir_scatter_add(g, base, rep, upd, 0), ir_one_hot(g, cls, 4)};
+    agree(g, "gather, scatter-add, one-hot");
+  }
+  {  // more elements than one row of a dispatch holds (65535 groups of 64)
+    const size_t n = 4'300'000;
+    IRGraph g;
+    std::vector<double> v(n);
+    for (size_t i = 0; i < n; ++i) v[i] = static_cast<double>(i % 1000) * 0.25;
+    ValueId x = g.add_const({static_cast<int64_t>(n)}, v);
+    g.outputs = {ir_binary(g, OpKind::Add, x, ir_full(g, {static_cast<int64_t>(n)}, 1.0)),
+                 ir_reduce(g, OpKind::ReduceMax, x, 0)};
+    CompiledWGSL w = compile_wgsl(g, CodegenOptions{Precision::F32, 0.0});
+    bool two_rows = false;
+    for (const auto& st : w.root_plan.steps) two_rows |= st.groups_y > 1;
+    CHECK(two_rows);
+    const auto got = WebGpuCompiledGraph(g, w).run({});
+    size_t wrong = 0;
+    for (size_t i = 0; i < n; ++i) wrong += got[0][i] != v[i] + 1.0;
+    CHECK(wrong == 0);
+    CHECK(got[1][0] == 249.75);
+  }
+  {  // a parameter and an input are written each run: two runs, two answers
+    LowerOptions lo;
+    CompiledProgram prog = compile_sel_source(
+        "X = [[1, 0.5], [2, -1.0], [3, 1.5], [4, -0.5], [5, 2.0]]\n"
+        "y = [2.25, 0.5, 6.75, 4.75, 11.0]\nw = @ ||X ?w - y||^2 / 2\n", {}, lo);
+    const IRGraph& g = prog.targets[0].val_grad_graph;
+    CompiledWGSL w = compile_wgsl(g, CodegenOptions{Precision::F32, 0.0});
+    WebGpuCompiledGraph gpu(g, w);
+    for (const std::vector<double>& at : {std::vector<double>{0.0, 0.0}, std::vector<double>{1.25, -0.5}}) {
+      ExecutionInputs in;
+      in.params = {at};
+      const auto ref = execute_ir_cpu(g, in);
+      const auto got = gpu.run(in);
+      CHECK(got.size() == ref.size());
+      for (size_t k = 0; k < ref.size(); ++k) {
+        for (size_t i = 0; i < ref[k].size(); ++i) {
+          CHECK_NEAR(got[k][i], ref[k][i], 2e-5 * std::max(1.0, std::abs(ref[k][i])));
+        }
+      }
+    }
+    // and a constant that is wrong on the device is seen: the planted bias
+    CodegenOptions biased{Precision::F32, 0.25};
+    ExecutionInputs in;
+    in.params = {{1.25, -0.5}};
+    const double clean = execute_ir_cpu(g, in)[0][0];
+    const double planted = execute_ir_webgpu(g, in, biased)[0][0];
+    CHECK(std::abs(planted - clean) > 1e-2 * std::abs(clean));
+  }
+  // a recurrence is refused by name until the runtime runs them
+  {
+    std::ifstream in("examples/recurrence.sel");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    CompiledProgram prog = compile_sel_source(ss.str());
+    const auto& t = prog.targets[0];
+    const IRGraph& g = t.kind == TaskKind::Evaluate ? t.forward_graph : t.val_grad_graph;
+    CHECK_THROWS(RefuseError, execute_ir_webgpu(g, {}));
+  }
+  std::cout << "    " << compared << " values compared with the CPU reference\n";
+  CHECK(compared > 1500);
+}
+
 void test_auto_routes_a_recurrence_by_the_size_of_one_step() {
   if (built_to_force_gpu() || !metal_gpu_available()) return;
   auto backend_of = [](const std::string& src) {
@@ -3531,6 +3755,8 @@ int main() {
     run_test("Ordinary build: small graphs go to the CPU (FORCE_GPU_COMPUTATION off)",
              test_force_gpu_build_has_no_route_to_the_cpu);
     run_test("auto routes a recurrence by the size of one step", test_auto_routes_a_recurrence_by_the_size_of_one_step);
+    run_test("WebGPU: the WGSL kernels agree with the CPU reference (or the backend refuses by name)",
+             test_webgpu_kernels_agree_with_the_cpu_reference);
     run_test("WGSL emission: every operation, within WebGPU's limits",
              test_wgsl_emission_stays_within_webgpu_limits);
     run_test("A weight applied across a batch is one product, not a copy per position",

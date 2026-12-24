@@ -1,4 +1,5 @@
 #include "solvers.hpp"
+#include "webgpu_runtime.hpp"
 #include "ast.hpp"
 #include <Accelerate/Accelerate.h>
 #include <algorithm>
@@ -30,6 +31,7 @@ std::string backend_name(EvalBackend b) {
     case EvalBackend::CudaDF64: return "cuda-df64";
     case EvalBackend::CudaF32: return "cuda-f32";
     case EvalBackend::CudaTC: return "cuda-tc";
+    case EvalBackend::WebGpuF32: return "webgpu-f32";
     case EvalBackend::CpuRef: return SEL2METAL_CPU_LABEL;
   }
   return "unknown";
@@ -38,7 +40,8 @@ std::string backend_name(EvalBackend b) {
 namespace {
 
 inline bool is_f32_backend(EvalBackend b) {
-  return b == EvalBackend::MetalF32 || b == EvalBackend::CudaF32 || b == EvalBackend::CudaTC;
+  return b == EvalBackend::MetalF32 || b == EvalBackend::CudaF32 || b == EvalBackend::CudaTC ||
+         b == EvalBackend::WebGpuF32;
 }
 
 inline bool is_df64_backend(EvalBackend b) {
@@ -186,6 +189,18 @@ EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
     }
     return opts.backend;
   }
+  // webgpu-f32 is only ever asked for by name: Auto does not choose it
+  if (opts.backend == EvalBackend::WebGpuF32) {
+    if (!webgpu_available()) {
+      if (webgpu_device_name().rfind("none: built without", 0) == 0) {
+        throw RefuseError("this build has no WebGPU execution backend (build with WEBGPU=1); "
+                          "use --backend cpu");
+      }
+      throw std::runtime_error("Requested webgpu-f32, but WebGPU is unavailable (" +
+                               webgpu_device_name() + ")");
+    }
+    return EvalBackend::WebGpuF32;
+  }
   if (opts.backend == EvalBackend::CpuRef || !has_any_gpu) {
     return EvalBackend::CpuRef;
   }
@@ -206,6 +221,7 @@ class GraphRunner {
   EvalBackend resolved;
   std::unique_ptr<MetalCompiledGraph> metal_runner;
   std::unique_ptr<CudaCompiledGraph> cuda_runner;
+  std::unique_ptr<WebGpuCompiledGraph> webgpu_runner;
   int calls = 0;
 
   GraphRunner(const IRGraph& g, const RunOptions& opts,
@@ -237,6 +253,11 @@ class GraphRunner {
       cg.use_cuda_tensor_cores = true;
       CompiledCUDA cu = compile_cuda(g, cg);
       cuda_runner = std::make_unique<CudaCompiledGraph>(g, cu);
+    } else if (resolved == EvalBackend::WebGpuF32) {
+      cg.precision = Precision::F32;
+      CompiledWGSL w = compile_wgsl(g, cg);
+      validate_wgsl_static(w);
+      webgpu_runner = std::make_unique<WebGpuCompiledGraph>(g, w);
     } else {
       // Statically validate both F32 and DF64 emitted MSL shaders even on CpuRef!
       CodegenOptions f32_opts = cg;
@@ -267,6 +288,9 @@ class GraphRunner {
     }
     if (resolved == EvalBackend::CudaTC) {
       return "cuda-tc (" + cuda_device_name() + ")";
+    }
+    if (resolved == EvalBackend::WebGpuF32) {
+      return "webgpu-f32 (" + webgpu_device_name() + ")";
     }
     return SEL2METAL_CPU_LABEL;
   }
@@ -300,6 +324,9 @@ class GraphRunner {
     }
     if (cuda_runner) {
       return cuda_runner->run(in);
+    }
+    if (webgpu_runner) {
+      return webgpu_runner->run(in);
     }
 #ifdef FORCE_GPU_COMPUTATION
     throw std::logic_error("FORCE_GPU_COMPUTATION: a graph reached the CPU executor");

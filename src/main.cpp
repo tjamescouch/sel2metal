@@ -97,7 +97,7 @@ void print_usage(std::ostream& os) {
      << (sel2metal::built_to_force_gpu()
              ? "  (built with FORCE_GPU_COMPUTATION: every graph runs on Metal; --backend cpu is an error)\n"
              : "")
-     << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cuda-f64|cuda-df64|cuda-f32|cuda-tc|cpu] [--out out.npz]\n"
+     << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cuda-f64|cuda-df64|cuda-f32|cuda-tc|webgpu-f32|cpu] [--out out.npz]\n"
      << "  sel2metal emit  <file.sel> [target] [-o out.metal|out.cu|out.wgsl] [--target metal|cuda|wgsl] [--precision df64|f64|f32] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal ir    <file.sel> [target] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal parse <file.sel> [--unicode]\n"
@@ -112,10 +112,11 @@ sel2metal::EvalBackend parse_backend(const std::string& s) {
   if (s == "cuda-df64") return sel2metal::EvalBackend::CudaDF64;
   if (s == "cuda-f32") return sel2metal::EvalBackend::CudaF32;
   if (s == "cuda-tc" || s == "cuda-tensorcore") return sel2metal::EvalBackend::CudaTC;
+  if (s == "webgpu-f32" || s == "webgpu") return sel2metal::EvalBackend::WebGpuF32;
   if (s == "cpu" || s == "accelerate") return sel2metal::EvalBackend::CpuRef;
   throw std::runtime_error(
       "unknown --backend '" + s +
-      "' (expected auto, metal-df64, metal-f32, cuda-f64, cuda-df64, cuda-f32, cuda-tc, or cpu)");
+      "' (expected auto, metal-df64, metal-f32, cuda-f64, cuda-df64, cuda-f32, cuda-tc, webgpu-f32, or cpu)");
 }
 
 sel2metal::Precision parse_precision(const std::string& s) {

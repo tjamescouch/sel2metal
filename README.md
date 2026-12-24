@@ -239,13 +239,46 @@ cd web && python3 -m http.server 8000     # then open http://localhost:8000
 - Nothing under `src/` knows about a page; the document is touched only by
   `web/page.mjs`.
 
-### WGSL for WebGPU: emit only, so far
+### WebGPU: `webgpu-f32` (`WEBGPU=1`)
 
 `sel2metal emit <file.sel> --target wgsl` writes WGSL compute shaders in
-float32, one module with one entry point a kernel. Nothing runs them yet:
-there is no WebGPU runtime in this repository, and `--backend webgpu-f32`
-does not exist. What is checked is that the module is one a WebGPU
-implementation accepts.
+float32, one module with one entry point a kernel, in every build.
+
+`make WEBGPU=1 DAWN=<dir>` adds a backend that runs them: `--backend
+webgpu-f32`, through [Dawn](https://github.com/google/dawn), the WebGPU
+implementation in Chrome. `DAWN` is an unpacked Dawn release (CI pins
+`v20261223.164059`); nothing of Dawn is in this repository. It builds into
+`build-webgpu/`. `auto` never chooses this backend: it is asked for by name.
+
+```sh
+make WEBGPU=1 DAWN=$HOME/dawn -j8
+./build-webgpu/sel2metal run examples/ols.sel --backend webgpu-f32
+#   ... backend: "webgpu-f32 (Apple M3 Ultra, Metal)"
+```
+
+- **Held to the CPU reference, operation by operation**:
+  `make WEBGPU=1 DAWN=<dir> test` runs every operation the emitter writes on
+  the device and compares 2,878 values with the float64 reference, to 2e-5
+  relative (5e-5 for reductions and products, 2e-4 for an 80-step chain),
+  fused and a kernel a node. Included are the cases where WGSL and C differ:
+  a negative base to a whole power, the modulus of a negative, an index
+  counted from the end, `log1p` and `expm1` of 1e-6 (to 1e-5 relative), and
+  a tensor of 4.3 million elements, more than one dispatch row holds.
+- **On the examples it tracks `metal-f32`**: `kmeans.sel` gives the same
+  objective, iteration for iteration (0.0599999651, 38 iterations);
+  `mlp_xor.sel` 0.34685063 against 0.34685060; `ols.sel` matches the CPU's
+  answer to 6 digits.
+- **Recurrences are not run yet**: `recurrence.sel` is refused by name
+  ("webgpu-f32 does not run recurrences yet"). The WGSL for them is emitted.
+- **No device-resident optimiser yet**: `adam` and `sgd` steps go through
+  the host each step, so this backend is slower than `metal-f32` on training
+  loops. Nothing has been timed.
+- **Only on this Mac's GPU so far** (Dawn on Metal, M3 Ultra). Not run on
+  Linux, on a software adapter, or in a browser.
+- **A build without `WEBGPU=1`** refuses `--backend webgpu-f32` by name.
+
+What the emitter does:
+
 
 - **Every operation is emitted**: elementwise operations (fused into their
   reader, as on Metal and CUDA), reductions, softmax, matrix and batched
@@ -266,12 +299,12 @@ implementation accepts.
   emitter sees it, on every target. The test suite checks
   the structure without one: an entry point a step, bindings numbered from
   0 with one writable output, dispatch sizes within WebGPU's defaults.
-- **Not checked: the numbers.** No emitted kernel has been executed. The
-  kernels follow the CUDA ones operation for operation, with these
-  differences where WGSL has no equivalent: a maximum starts from the first
-  element (no infinity literal), "finite" is `|a| <= 3.4028234e38`, `erf`,
-  `log1p` and `expm1` are written out, and `pow` of a negative base with a
-  whole exponent is computed from the positive one.
+- **Where WGSL has no equivalent of the C**: a maximum starts from the first
+  element (no infinity literal), "finite" is `|a| <= 3.4028234e38`, `erf` is
+  written out, `log1p` and `expm1` are their series near zero, and `pow` of
+  a negative base with a whole exponent is computed from the positive one.
+  The usual one-line correction for `log1p` was tried first and failed the
+  test above: Metal's shader compiler simplifies it away.
 
 ## [`examples/`](examples/README.md): Side-by-Side Visual & Performance Comparison vs `sel`
 
