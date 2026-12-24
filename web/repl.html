@@ -39,10 +39,10 @@
           animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2.4s; } }
-  #go.busy { color: transparent; position: relative; opacity: 1; }
-  #go.busy::after { content: ""; position: absolute; inset: 0; margin: auto; width: 13px; height: 13px;
-                    border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent);
-                    animation: spin 0.8s linear infinite; }
+  #go.busy { border-color: var(--bad); color: #fff; background: #3a1516; }
+  #go.busy:hover { background: #57201f; }
+  #go .spin { border-color: #6b2a2a; border-top-color: #fff; margin-right: 6px; }
+  #hint .warn { color: var(--warn); }
   #hint { flex: none; padding: 0 18px; color: var(--ink2); font-size: 12px; }
   #hint:not(:empty) { padding: 8px 18px 0; border-top: 1px solid var(--line); }
   #hint:not(:empty) + #entry { border-top: 0; }
