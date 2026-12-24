@@ -245,6 +245,8 @@ function drawPanel(parent, panel) {
     }
   }
   let [x0, x1] = o.xlim ? o.xlim.map(tx) : bounds(xs), [y0, y1] = o.ylim ? o.ylim.map(ty) : bounds(ys);
+  // an array drawn as it is written has its first row on top: rows count downward
+  const down = layers.some((L) => L.kind === "image" && !L.extent && L.opts.origin !== "lower");
   const tight = layers.some((L) => L.kind === "image" || L.kind === "lines" || L.kind === "arrows");
   if (!o.xlim && !tight) { const p = (x1 - x0) * 0.03; x0 -= p; x1 += p; }
   if (!o.ylim && !tight) { const p = (y1 - y0) * 0.06; y0 -= p; y1 += p; }
@@ -280,7 +282,7 @@ function drawPanel(parent, panel) {
     for (const v of ticks(y0, y1, ph > 200 ? 5 : 3)) {
       const py = m.t + ph - (v - y0) / (y1 - y0) * ph;
       if (!onlyImages) { g.beginPath(); g.moveTo(m.l, py); g.lineTo(m.l + pw, py); g.stroke(); }
-      g.fillText(label(v, o.logy), m.l - 6, py);
+      g.fillText(label(down ? y0 + y1 - v : v, o.logy), m.l - 6, py);
     }
     g.fillStyle = INK2; g.textAlign = "center";
     if (panel.xlabel) { g.textBaseline = "bottom"; g.fillText(panel.xlabel, m.l + pw / 2, H - 4); }
@@ -406,7 +408,7 @@ function drawPanel(parent, panel) {
   c.addEventListener("mousemove", (e) => {
     const r = c.getBoundingClientRect(), px = e.clientX - r.left - m.l, py = e.clientY - r.top - m.t;
     if (px < 0 || py < 0 || px > pw || py > ph) { read.textContent = "\u00a0"; return; }
-    const vx = x0 + px / pw * (x1 - x0), vy = y0 + (1 - py / ph) * (y1 - y0);
+    const vx = x0 + px / pw * (x1 - x0), vy = down ? y0 + py / ph * (y1 - y0) : y0 + (1 - py / ph) * (y1 - y0);
     read.textContent = `${panel.xlabel || "x"} = ${fmt(o.logx ? 10 ** vx : vx)},  ${panel.ylabel || "y"} = ${fmt(o.logy ? 10 ** vy : vy)}`;
   });
   c.addEventListener("mouseleave", () => { read.textContent = "\u00a0"; });

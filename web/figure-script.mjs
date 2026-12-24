@@ -555,15 +555,20 @@ export async function play(session, script, hooks, tag = "fig") {
     const m = new RegExp(`^(${NAME})\\s*=\\s*(${NAME})\\.(.+)$`, "u").exec(arg.trim());
     if (!m) throw new Error("usage: :data name=selection.unknown");
     const [, name, sel, path] = m;
-    if ((session.bound || []).includes(name)) { kept.push(name); return; }
+    // the export's copy stands only when the selection cannot be solved here
+    const exported = (session.bound || []).includes(name);
     if (!params || params.sel !== sel) {
       wanted.delete(sel);
       await flush();
       const r = await hooks.exec(session.source(), [sel]);
       const g = r.ok && r.get(sel);
-      if (!g) throw new Error(r.message || `${sel} was not solved`);
-      params = { sel, list: g.params || [] };
-      recent.push(sel);
+      params = { sel, list: g ? g.params || [] : null, why: r.message || `${sel} was not solved` };
+      if (g) recent.push(sel);
+      else if (!exported) hooks.note(params.why);
+    }
+    if (!params.list) {
+      if (exported) kept.push(name);
+      return;
     }
     const p = params.list.find((q) => q.name === path) || params.list.find((q) => q.name.endsWith(`.${path}`) || path.endsWith(`.${q.name}`));
     if (!p) throw new Error(`${sel} has no unknown ${path} (it has ${params.list.map((q) => q.name).join(", ") || "none"})`);

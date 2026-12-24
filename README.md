@@ -297,6 +297,10 @@ again replaces its entry; an entry that fails is not kept.
   as a sel literal before it runs (`web/data.mjs`), and says which. The
   export is float32, so those numbers are that exact; a tensor of more
   than 400000 numbers is not bound.
+- **An example's files.** A program may read a file by name
+  (`text("markov2.txt")`). The module has no disk, so `run()` takes
+  `files: {name: Uint8Array}` and puts them where the program looks; the
+  page fetches the ones an entry of `examples.json` lists under `files`.
 - **A solve says what it is doing.** While a selection runs, the page shows
   its objective against the count of evaluations, redrawn as it goes, and
   each target's answer appears when that target finishes, not when the

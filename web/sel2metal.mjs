@@ -47,6 +47,12 @@ export function webgpuMissing() {
   return "";
 }
 
+// The files a program reads by name (a corpus, a table): {name: Uint8Array}.
+// The module has no disk; they are put where it looks before each run.
+function give(m, files) {
+  for (const [name, bytes] of Object.entries(files || {})) m.FS.writeFile(name, bytes);
+}
+
 export async function run(source, target = "", options = {}) {
   const backend = options.backend || "cpu";
   const args = [String(source), String(target || ""), Number(options.seed || 0), backend];
@@ -54,6 +60,7 @@ export async function run(source, target = "", options = {}) {
   if (backend !== "webgpu-f32") {
     const m = await module("wasm");
     last = m;
+    give(m, options.files);
     watch(m, options.onProgress);
     try {
       return m.UTF8ToString(m.ccall("sel2metal_run", "number", types, args));
@@ -71,6 +78,7 @@ export async function run(source, target = "", options = {}) {
     return refusal("webgpu-f32: the WebGPU module is not here (make WASM=1 WEBGPU=1 web): " + err);
   }
   last = m;
+  give(m, options.files);
   watch(m, options.onProgress);
   try {
     return m.UTF8ToString(await m.ccall("sel2metal_run", "number", types, args, { async: true }));

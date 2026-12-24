@@ -30,6 +30,7 @@ let selected = "";
 const MARK = "-- the picture, in sellab's figure language (:panel, :add, :figure)";
 const figureFiles = new Map();  // url -> {name: script}
 const figLines = [];            // :panel and :add lines typed since the last :figure
+let sessionFiles = {};        // what the example in the session reads by name: {name: Uint8Array}
 let preset = null;              // the example whose program is in the box, not yet run
 
 function el(tag, cls, text) {
@@ -184,7 +185,7 @@ function run(action, opts = {}) {
   tick(running);
   setBusy(true);
   worker.postMessage({ id: running.id, source: action.source, target: action.targets.join(", "),
-                       backend: backend.value });
+                       backend: backend.value, files: sessionFiles });
   scrollDown();
 }
 
@@ -463,6 +464,16 @@ async function runPreset(text) {
   drawTensorList();
   viewing.textContent = "Viewer";
   viewer.replaceChildren(el("div", "none", "Pick a tensor above."));
+  // the files it reads by name (a corpus, a table), given to the solver with each run
+  sessionFiles = {};
+  for (const url of ex.files || []) {
+    hint.replaceChildren(el("span", "spin"), document.createTextNode(`Fetching ${url.split("/").pop()}…`));
+    const got = await fetch(url).catch(() => null);
+    if (got && got.ok) sessionFiles[url.split("/").pop()] = new Uint8Array(await got.arrayBuffer());
+    else say(`${url.split("/").pop()} could not be fetched: ${ex.name} will be refused for want of it.`, "message");
+    hint.textContent = "";
+    if (running) return;
+  }
   // what the example's driver supplied, where sellab exported it
   if (ex.data) {
     hint.replaceChildren(el("span", "spin"), document.createTextNode(`Fetching ${ex.name}'s data…`));
@@ -473,8 +484,11 @@ async function runPreset(text) {
         const b = await bindings(await got.text(), [...d.values, ...d.functions],
                                  async (f) => (await fetch(`${ex.data}/${f}`)).arrayBuffer());
         session.bind(b.text, b.names);
-        if (b.names.length) {
-          say(`${ex.name} reads ${b.names.join(", ")} from outside the program. They are bound here from the ` +
+        // names its figure script takes from the solve are announced there, if the export's are used
+        const later = new Set([...text.matchAll(/^:data\s+(\w+)\s*=/gm)].map((m) => m[1]));
+        const said = b.names.filter((n) => !later.has(n));
+        if (said.length) {
+          say(`${ex.name} reads ${said.join(", ")} from outside the program. They are bound here from the ` +
               "numbers sellab exported when it solved this example, which are in float32" +
               (b.left.length ? `; not bound: ${b.left.map((l) => `${l.name} (${l.why})`).join(", ")}.` : "."));
         }
@@ -528,7 +542,7 @@ async function playScript(title, shown, script, ex) {
       running.timer = setInterval(() => tick(running), 200);
       tick(running);
       setBusy(true);
-      worker.postMessage({ id: running.id, source, target: targets.join(", "), backend: backend.value });
+      worker.postMessage({ id: running.id, source, target: targets.join(", "), backend: backend.value, files: sessionFiles });
     }),
     figure: (f) => {
       const holder = el("div", "figures");
@@ -649,6 +663,7 @@ function reset() {
   viewing.textContent = "Viewer";
   viewer.replaceChildren(el("div", "none", "Pick a tensor above."));
   example.value = "";
+  sessionFiles = {};
   say("The session is empty again.");
 }
 
