@@ -1,0 +1,144 @@
+// The WebAssembly build's entry point for a page or a script: one call that
+// takes a sel program as text and gives back what the command line prints,
+// as JSON. There is no file, no argv and no document here; web/sel2metal.mjs
+// is the JavaScript side.
+//
+//   sel2metal_run(source, targets, seed) -> JSON, owned by this module
+//     {"ok": true, "backend": "cpu-wasm-f64", "results": [
+//        {"name", "status", "backend", "solver", "objective", "grad_inf",
+//         "iterations", "evals", "shape", "numel", "witness"} ...]}
+//     {"ok": false, "refused": true|false, "message": "..."}
+//   sel2metal_value(i), sel2metal_value_len(i): the i-th result's numbers,
+//     float64, read straight out of the module's memory. Valid until the
+//     next sel2metal_run.
+#include <cmath>
+#include <cstdio>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "lower.hpp"
+#include "solvers.hpp"
+
+using namespace sel2metal;
+
+namespace {
+
+std::string g_json;
+std::vector<TargetResult> g_results;
+
+std::string quoted(const std::string& s) {
+  std::string out = "\"";
+  for (unsigned char c : s) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof buf, "\\u%04x", c);
+          out += buf;
+        } else {
+          out += static_cast<char>(c);
+        }
+    }
+  }
+  return out + "\"";
+}
+
+// JSON has no nan or inf: they go out as null
+std::string number(double v) {
+  if (!std::isfinite(v)) return "null";
+  char buf[40];
+  std::snprintf(buf, sizeof buf, "%.17g", v);
+  return buf;
+}
+
+std::string failure(bool refused, const std::string& message) {
+  return std::string("{\"ok\": false, \"refused\": ") + (refused ? "true" : "false") +
+         ", \"message\": " + quoted(message) + "}";
+}
+
+// "red, green blue" -> {"red", "green", "blue"}
+std::vector<std::string> split_names(const char* s) {
+  std::vector<std::string> out;
+  std::string cur;
+  for (const char* p = s ? s : ""; ; ++p) {
+    if (*p == '\0' || *p == ',' || *p == ' ' || *p == '\n' || *p == '\t') {
+      if (!cur.empty()) out.push_back(cur);
+      cur.clear();
+      if (*p == '\0') break;
+    } else {
+      cur += *p;
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+extern "C" {
+
+const char* sel2metal_run(const char* source, const char* targets, int seed) {
+  g_results.clear();
+  try {
+    LowerOptions lopts;
+    std::vector<std::string> names = split_names(targets);
+    if (names.size() == 1) {
+      lopts.target_name = names[0];
+    } else {
+      lopts.target_names = names;
+    }
+    lopts.seed = seed;
+    RunOptions ropts;
+    ropts.backend = EvalBackend::CpuRef;
+    g_results = execute_sel_program(source ? source : "", {}, lopts, ropts);
+    if (g_results.empty()) {
+      g_json = failure(false, "no runnable targets found in the program");
+      return g_json.c_str();
+    }
+    std::ostringstream os;
+    os << "{\"ok\": true, \"backend\": " << quoted(g_results[0].active_backend)
+       << ", \"results\": [";
+    for (size_t i = 0; i < g_results.size(); ++i) {
+      const TargetResult& r = g_results[i];
+      if (i) os << ", ";
+      os << "{\"name\": " << quoted(r.name) << ", \"status\": " << quoted(r.status)
+         << ", \"backend\": " << quoted(r.active_backend) << ", \"solver\": "
+         << quoted(r.solver_chain);
+      if (r.kind != TaskKind::Evaluate) {
+        os << ", \"objective\": " << number(r.objective) << ", \"grad_inf\": "
+           << number(r.grad_inf_norm) << ", \"iterations\": " << r.iterations
+           << ", \"evals\": " << r.eval_calls;
+      }
+      os << ", \"shape\": [";
+      for (size_t d = 0; d < r.value_shape.size(); ++d) os << (d ? ", " : "") << r.value_shape[d];
+      os << "], \"numel\": " << r.value.size() << ", \"witness\": "
+         << quoted(format_target_result(r)) << "}";
+    }
+    os << "]}";
+    g_json = os.str();
+  } catch (const RefuseError& e) {
+    g_results.clear();
+    g_json = failure(true, e.what());
+  } catch (const std::exception& e) {
+    g_results.clear();
+    g_json = failure(false, e.what());
+  }
+  return g_json.c_str();
+}
+
+const double* sel2metal_value(int i) {
+  if (i < 0 || static_cast<size_t>(i) >= g_results.size()) return nullptr;
+  return g_results[static_cast<size_t>(i)].value.data();
+}
+
+int sel2metal_value_len(int i) {
+  if (i < 0 || static_cast<size_t>(i) >= g_results.size()) return 0;
+  return static_cast<int>(g_results[static_cast<size_t>(i)].value.size());
+}
+
+}  // extern "C"

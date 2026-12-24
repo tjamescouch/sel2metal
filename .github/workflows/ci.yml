@@ -91,6 +91,10 @@ jobs:
           grep -q 'Metal GPU is unavailable' /tmp/m.out
           node build-wasm/sel2metal.js run /tmp/q.sel --backend cuda-f64 2>&1 | tee /tmp/c.out || true
           grep -q 'no CUDA execution backend' /tmp/c.out
+      - name: The module a page imports says what the command line says
+        run: |
+          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          SEL_REPO="$PWD/../sel" make WASM=1 -j4 web-check
       - name: A planted fault turns the suite red
         run: |
           . "$RUNNER_TEMP/emsdk/emsdk_env.sh"

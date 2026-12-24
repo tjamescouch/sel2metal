@@ -1,0 +1,5 @@
+-- Soft k-means clustering via Gibb's soft-selection expectation and multi-seed restarts
+X = [[-2.0, -2.1], [-1.9, -2.0], [0.0, 0.1], [0.1, -0.1], [2.0, 2.1], [2.1, 1.9]]
+
+centers = @[mu: [3, 2]] +[i] E[k ~ %[k; 0.1] ||X[i] - mu[k]||^2] ||X[i] - mu[k]||^2
+centers via lbfgs seeds 0..4

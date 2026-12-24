@@ -1,0 +1,7 @@
+-- Ordinary least squares with automatic ?w shape discovery + box-constrained NNLS
+X = [[1, 0.5], [2, -1.0], [3, 1.5], [4, -0.5], [5, 2.0]]
+y = [2.25, 0.5, 6.75, 4.75, 11.0]
+
+w_ols = @ ||X ?w - y||^2 / 2
+
+w_nnls = @[w >= 0] ||X w - y||^2 / 2
