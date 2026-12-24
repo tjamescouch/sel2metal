@@ -188,8 +188,10 @@ web: $(WEB_MODULE)
 
 # The module gives what the command line gives, for the same programs
 # (and, when web/sel2metal-webgpu.mjs has been built, what Node can check of it)
+# --experimental-wasm-jspi: the WebGPU module needs JSPI to load at all, and
+# Node before 25 has it only behind this flag
 web-check: $(WEB_MODULE) $(BIN)
-	$(NODE) web/check.mjs $(BIN)
+	$(NODE) --experimental-wasm-jspi web/check.mjs $(BIN)
 endif
 
 BIN         := $(BUILD)/sel2metal$(EXE)

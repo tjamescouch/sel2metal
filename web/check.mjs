@@ -104,7 +104,10 @@ check("a backend the module does not have is refused by name",
 // and asked for the GPU where there is none it fails by name. That it gives
 // the right numbers on a GPU is web/webgpu-check.html's to show, in a browser.
 const gpuModule = path.join(root, "web", "sel2metal-webgpu.mjs");
-if (fs.existsSync(gpuModule)) {
+if (fs.existsSync(gpuModule) && typeof WebAssembly.Suspending !== "function") {
+  check("this Node has WebAssembly JSPI, which the WebGPU module needs to load", false,
+        "run node with --experimental-wasm-jspi (make web-check does)");
+} else if (fs.existsSync(gpuModule)) {
   const m = await (await import(gpuModule)).default();
   const types = ["string", "string", "number", "string"];
   const call = async (backend) => JSON.parse(m.UTF8ToString(await m.ccall(
