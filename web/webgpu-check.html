@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sel2metal: webgpu-f32 against the CPU reference, in this browser</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem; max-width: 70rem; }
+  table { border-collapse: collapse; margin-top: 1rem; }
+  td, th { border-bottom: 1px solid #8884; padding: 0.3rem 0.8rem; text-align: left; }
+  .bad { color: #c62828; font-weight: 600; }
+  .good { color: #2e7d32; font-weight: 600; }
+  code { font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>webgpu-f32 against the CPU reference</h1>
+<p>Each program below is run twice in this page: on the float64 CPU reference
+in WebAssembly, and on this browser's GPU in float32. The numbers must agree
+to 1e-4 of their size and the page says so, or says which did not.</p>
+<p id="result">Running…</p>
+<table id="rows"><tr><th>Program</th><th>CPU</th><th>GPU</th><th>Largest difference</th><th></th></tr></table>
+<script type="module" src="./webgpu-check.mjs"></script>
+</body>
+</html>

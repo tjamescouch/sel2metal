@@ -3,6 +3,7 @@ import { digest } from "./digest.mjs";
 
 const $ = (id) => document.getElementById(id);
 const source = $("source"), target = $("target"), runButton = $("run"), example = $("example");
+const backend = $("backend");
 const status = $("status"), witness = $("witness"), picture = $("picture");
 
 const worker = new Worker(new URL("./worker.mjs", import.meta.url), { type: "module" });
@@ -65,7 +66,10 @@ worker.onmessage = async (e) => {
   }
   const mine = await digest(arrays);
   const key = `${current}|${target.value.trim()}`;
-  const unchanged = expected[key] && expected[key].source === source.value;
+  // the fingerprint from Node is of the float64 reference: a float32 run on
+  // the GPU is not expected to match it bit for bit, and is not compared
+  const unchanged = expected[key] && expected[key].source === source.value &&
+                    !w.backend.startsWith("webgpu");
   let line = `${w.backend}, ${(ms / 1000).toFixed(2)} s, fingerprint ${mine}.`;
   let kind = "good";
   if (unchanged) {
@@ -83,11 +87,13 @@ worker.onerror = (e) => {
 function run() {
   runButton.disabled = true;
   say("Running…");
-  worker.postMessage({ id: nextId++, source: source.value, target: target.value });
+  worker.postMessage({ id: nextId++, source: source.value, target: target.value,
+                       backend: backend.value });
 }
 
 runButton.addEventListener("click", run);
 example.addEventListener("change", async () => { await loadExample(); run(); });
+backend.addEventListener("change", run);
 
 try {
   expected = await (await fetch("./expected.json")).json();

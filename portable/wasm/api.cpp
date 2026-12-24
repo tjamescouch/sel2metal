@@ -3,7 +3,9 @@
 // as JSON. There is no file, no argv and no document here; web/sel2metal.mjs
 // is the JavaScript side.
 //
-//   sel2metal_run(source, targets, seed) -> JSON, owned by this module
+//   sel2metal_run(source, targets, seed, backend) -> JSON, owned by this module
+//     backend: "" or "cpu" for the float64 reference, "webgpu-f32" for the
+//     page's GPU (the module built with WEBGPU=1 only)
 //     {"ok": true, "backend": "cpu-wasm-f64", "results": [
 //        {"name", "status", "backend", "solver", "objective", "grad_inf",
 //         "iterations", "evals", "shape", "numel", "witness"} ...]}
@@ -82,7 +84,8 @@ std::vector<std::string> split_names(const char* s) {
 
 extern "C" {
 
-const char* sel2metal_run(const char* source, const char* targets, int seed) {
+const char* sel2metal_run(const char* source, const char* targets, int seed,
+                          const char* backend) {
   g_results.clear();
   try {
     LowerOptions lopts;
@@ -94,7 +97,14 @@ const char* sel2metal_run(const char* source, const char* targets, int seed) {
     }
     lopts.seed = seed;
     RunOptions ropts;
-    ropts.backend = EvalBackend::CpuRef;
+    const std::string on = backend ? backend : "";
+    if (on.empty() || on == "cpu") {
+      ropts.backend = EvalBackend::CpuRef;
+    } else if (on == "webgpu-f32") {
+      ropts.backend = EvalBackend::WebGpuF32;   // refused by name in a module built without it
+    } else {
+      throw RefuseError("backend '" + on + "' is not one this module has: cpu, webgpu-f32");
+    }
     g_results = execute_sel_program(source ? source : "", {}, lopts, ropts);
     if (g_results.empty()) {
       g_json = failure(false, "no runnable targets found in the program");

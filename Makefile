@@ -70,7 +70,7 @@ endif
 # Mac it has Metal and Accelerate too. Without WEBGPU=1 the backend is a stub
 # that refuses by name, and WGSL is still emitted.
 ifeq ($(WEBGPU),1)
-ifeq ($(DAWN),)
+ifeq ($(DAWN)$(filter 1,$(WASM)),)
 $(error WEBGPU=1 needs DAWN=<an unpacked Dawn release>)
 endif
 CORE_CPP += src/webgpu_runtime.cpp
@@ -140,10 +140,21 @@ endif
 
 ifeq ($(WEBGPU),1)
 BUILD       := $(BUILD)-webgpu
+ifeq ($(WASM),1)
+# In a browser the device is the browser's own: Emscripten's port of Dawn's
+# webgpu.h (fetched by em++, pinned by the Emscripten release) calls the
+# page's WebGPU. JSPI lets the solver wait for the device as it does natively.
+CXXFLAGS    += --use-port=emdawnwebgpu
+OBJCXXFLAGS += --use-port=emdawnwebgpu
+LDFLAGS     += --use-port=emdawnwebgpu -sJSPI
+WEB_LINK    := --use-port=emdawnwebgpu -sJSPI -sJSPI_EXPORTS=sel2metal_run
+else
 CXXFLAGS    += -I$(DAWN)/include
 OBJCXXFLAGS += -I$(DAWN)/include
 LDFLAGS     += $(DAWN)/lib/libwebgpu_dawn.a
-ifeq ($(shell uname -s),Darwin)
+endif
+ifeq ($(WASM),1)
+else ifeq ($(shell uname -s),Darwin)
 LDFLAGS     += -framework IOKit -framework IOSurface -framework QuartzCore -framework CoreFoundation
 else
 LDFLAGS     += -ldl -lpthread
@@ -160,7 +171,9 @@ $(BUILD)/lapack_eigen.o: portable/wasm/lapack_eigen.cpp | $(BUILD)
 
 # make WASM=1 web: the same reference as a module a page can import, with no
 # file system and no command line. web/sel2metal.mjs is its JavaScript side.
-WEB_MODULE := web/sel2metal-wasm.mjs
+# make WASM=1 WEBGPU=1 web: a second module, web/sel2metal-webgpu.mjs, that
+# has webgpu-f32 as well. It needs a browser with WebGPU and JSPI.
+WEB_MODULE := web/sel2metal-$(if $(filter 1,$(WEBGPU)),webgpu,wasm).mjs
 $(BUILD)/api.o: portable/wasm/api.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
@@ -168,14 +181,17 @@ $(WEB_MODULE): $(CORE_OBJS) $(BUILD)/api.o
 	$(CXX) $(CXXFLAGS) $^ -sUSE_ZLIB=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB \
 	  -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker,node --no-entry \
 	  -sEXPORTED_FUNCTIONS=_sel2metal_run,_sel2metal_value,_sel2metal_value_len,_malloc,_free \
-	  -sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,HEAPF64 -o $@
+	  -sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,HEAPF64 $(WEB_LINK) -o $@
 
 .PHONY: web web-check
 web: $(WEB_MODULE)
 
 # The module gives what the command line gives, for the same programs
+# (and, when web/sel2metal-webgpu.mjs has been built, what Node can check of it)
+# --experimental-wasm-jspi: the WebGPU module needs JSPI to load at all, and
+# Node before 25 has it only behind this flag
 web-check: $(WEB_MODULE) $(BIN)
-	$(NODE) web/check.mjs $(BIN)
+	$(NODE) --experimental-wasm-jspi web/check.mjs $(BIN)
 endif
 
 BIN         := $(BUILD)/sel2metal$(EXE)

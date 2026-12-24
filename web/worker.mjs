@@ -1,15 +1,15 @@
 // Runs sel2metal off the page's own thread, so the page stays live while a
-// program solves. Message in: {id, source, target}. Message out: {id, json,
+// program solves. Message in: {id, source, target, backend}. Message out: {id, json,
 // arrays} where arrays holds each result's numbers.
 import { run, values } from "./sel2metal.mjs";
 
 self.onmessage = async (e) => {
-  const { id, source, target } = e.data;
+  const { id, source, target, backend } = e.data;
   const t0 = performance.now();
   let json;
   const arrays = [];
   try {
-    json = await run(source, target);
+    json = await run(source, target, { backend });
     const w = JSON.parse(json);
     if (w.ok) {
       for (let i = 0; i < w.results.length; i += 1) arrays.push(await values(i));

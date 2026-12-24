@@ -14,6 +14,14 @@ program, and the compiler puts the following into it.
 | zlib 1.4 | reading compressed `.npz` data | zlib licence | https://zlib.net |
 | dlmalloc | memory allocation | public domain (CC0) | https://gee.cs.oswego.edu/dl/html/malloc.html |
 
+The second module, `sel2metal-webgpu.wasm` with `sel2metal-webgpu.mjs` (the
+one with the `webgpu-f32` backend), contains all of the above and also:
+
+| Component | Used for | Licence | Source |
+|---|---|---|---|
+| Emdawnwebgpu, Dawn release v20261105.214757 | `webgpu.h` on the browser's WebGPU | MIT or University of Illinois/NCSA (Emscripten's licence) | https://dawn.googlesource.com/dawn |
+| `webgpu.h` | the interface the above implements | BSD 3-Clause, "WebGPU native" developers | https://github.com/webgpu-native/webgpu-headers |
+
 **Eigen.** The module contains code compiled from Eigen's headers, which are
 subject to the Mozilla Public License, v. 2.0. Eigen is used unmodified, and
 only its MPL-2.0 files: the build sets `EIGEN_MPL2_ONLY`, which fails if any
@@ -355,3 +363,40 @@ freely, subject to the following restrictions:
 Jean-loup Gailly        Mark Adler
 jloup@gzip.org          madler@alumni.caltech.edu
 ```
+
+## webgpu.h (in `sel2metal-webgpu.wasm` only)
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2019, "WebGPU native" developers
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+Emdawnwebgpu itself is under Emscripten's licence, reproduced above under
+Emscripten.

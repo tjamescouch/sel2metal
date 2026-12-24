@@ -251,6 +251,35 @@ cd web && python3 -m http.server 8000     # then open http://localhost:8000
 - Nothing under `src/` knows about a page; the document is touched only by
   `web/page.mjs`.
 
+**On the page's GPU.** `make WASM=1 WEBGPU=1 web` builds a second module,
+`web/sel2metal-webgpu.mjs`, with the `webgpu-f32` backend: the same runtime
+as the native one, on the browser's own WebGPU through Emscripten's port of
+Dawn's `webgpu.h` (em++ fetches it, 134 KB, pinned by the Emscripten
+release).
+
+```js
+const onGpu = JSON.parse(await run(source, "", { backend: "webgpu-f32" }));
+```
+
+- **Never a silent CPU run.** The CPU module stays as it was and is the
+  default. Asked for `webgpu-f32`, the wrapper loads the second module only
+  if the browser has WebGPU and WebAssembly JSPI (the solver waits on the
+  device, and JSPI is what lets WebAssembly wait); otherwise the answer is a
+  refusal that says which is missing. The demo page has a backend menu.
+- **Checked in a browser, by a page.** Node has no WebGPU, so
+  [`web/webgpu-check.html`](web/webgpu-check.html) is the check: it runs
+  eight programs on the CPU module and on `webgpu-f32` in the same page and
+  compares the numbers to 1e-4 of their size. In Chrome on an M3 Ultra it
+  says PASS, 786,516 numbers compared (the thin film's three pictures are
+  786,432 of them), and with a fault planted in the recurrence loop it says
+  FAIL and names the program. **CI does not run this page**: it builds the
+  module and checks under Node that it loads, that its CPU path gives the
+  CPU module's witness, and that without a GPU it fails by name.
+- **Not tried:** Firefox, Safari (which has no JSPI), any GPU but this one,
+  and a program large enough to matter. The thin film took 0.07 to 0.65 s on
+  the GPU against 0.84 to 3.2 s on the CPU in the same page; that is two
+  runs, not a benchmark.
+
 ### WebGPU: `webgpu-f32` (`WEBGPU=1`)
 
 `sel2metal emit <file.sel> --target wgsl` writes WGSL compute shaders in
