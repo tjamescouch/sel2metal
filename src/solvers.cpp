@@ -29,6 +29,7 @@ std::string backend_name(EvalBackend b) {
     case EvalBackend::CudaF64: return "cuda-f64";
     case EvalBackend::CudaDF64: return "cuda-df64";
     case EvalBackend::CudaF32: return "cuda-f32";
+    case EvalBackend::CudaTC: return "cuda-tc";
     case EvalBackend::CpuRef: return SEL2METAL_CPU_LABEL;
   }
   return "unknown";
@@ -37,7 +38,7 @@ std::string backend_name(EvalBackend b) {
 namespace {
 
 inline bool is_f32_backend(EvalBackend b) {
-  return b == EvalBackend::MetalF32 || b == EvalBackend::CudaF32;
+  return b == EvalBackend::MetalF32 || b == EvalBackend::CudaF32 || b == EvalBackend::CudaTC;
 }
 
 inline bool is_df64_backend(EvalBackend b) {
@@ -132,6 +133,7 @@ EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
   if (has_metal) {
     return opts.backend == EvalBackend::MetalF32 ? EvalBackend::MetalF32 : EvalBackend::MetalDF64;
   }
+  if (opts.backend == EvalBackend::CudaTC) return EvalBackend::CudaTC;
   if (opts.backend == EvalBackend::CudaF32 || opts.backend == EvalBackend::MetalF32) {
     return EvalBackend::CudaF32;
   }
@@ -151,7 +153,7 @@ EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
     return opts.backend;
   }
   if (opts.backend == EvalBackend::CudaF64 || opts.backend == EvalBackend::CudaDF64 ||
-      opts.backend == EvalBackend::CudaF32) {
+      opts.backend == EvalBackend::CudaF32 || opts.backend == EvalBackend::CudaTC) {
     if (!has_cuda) {
       if (cuda_device_name().rfind("none:", 0) == 0) {
         throw RefuseError("this build has no CUDA execution backend (build with CUDA=1 on Linux); "
@@ -208,6 +210,11 @@ class GraphRunner {
       cg.precision = Precision::F32;
       CompiledCUDA cu = compile_cuda(g, cg);
       cuda_runner = std::make_unique<CudaCompiledGraph>(g, cu);
+    } else if (resolved == EvalBackend::CudaTC) {
+      cg.precision = Precision::F32;
+      cg.use_cuda_tensor_cores = true;
+      CompiledCUDA cu = compile_cuda(g, cg);
+      cuda_runner = std::make_unique<CudaCompiledGraph>(g, cu);
     } else {
       // Statically validate both F32 and DF64 emitted MSL shaders even on CpuRef!
       CodegenOptions f32_opts = cg;
@@ -235,6 +242,9 @@ class GraphRunner {
     }
     if (resolved == EvalBackend::CudaF32) {
       return "cuda-f32 (" + cuda_device_name() + ")";
+    }
+    if (resolved == EvalBackend::CudaTC) {
+      return "cuda-tc (" + cuda_device_name() + ")";
     }
     return SEL2METAL_CPU_LABEL;
   }
