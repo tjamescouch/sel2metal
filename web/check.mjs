@@ -246,7 +246,7 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
     ":add image t + 10 y ; t=0..1, y=0..2, n=3 ; cmap=magma, bar",
     ":add lines t + 10 y ; t=0..1, y=0..2, n=3",
     ":add curve x",
-    ":add surface t y ; t=0..1, y=0..1",
+    ":add levels a",
     ":figure",
   ].join("\n"));
   const f = d.figs[0], p1 = f && f.panels[0], p2 = f && f.panels[1];
@@ -266,7 +266,7 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         p2 && p2.layers[0].kind === "image" && p2.layers[0].w === 3 && near(p2.layers[0].z[0], 0) && near(p2.layers[0].z[8], 21) &&
         JSON.stringify(p2.layers[0].extent) === "[0,1,0,2]" && p2.layers[1].kind === "lines" &&
         p2.layers[2] && p2.layers[2].kind === "curve" && near(p2.layers[2].y[4], 1 / 16));
-  check("a layer the page cannot draw yet is named, not dropped in silence", f && f.skipped.join() === "surface");
+  check("a layer the page cannot draw yet is named, not dropped in silence", f && f.skipped.join() === "levels");
   // sampled from the answer as it stands: the selection named last, and a constant as it is then
   d = await draw([
     "a", ":add curve u", "b", ":add curve u",
@@ -283,6 +283,22 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         d.runs === 4 && F && F.length === 5 && F[0].kind === "curve" && F[1].kind === "points" && F[0].label === "twice" &&
         String(Array.from(F[0].x)) === "1,2,3" && Math.abs(F[0].y[1] - 4) < 1e-6 && Math.abs(F[2].y[2] - 9) < 1e-6 &&
         F[2].label === "squared" && near(F[4].y[0], 3), `${d.runs} runs; ${d.notes.join(" | ")}`);
+  d = await draw([
+    ":panel solid ; ; ; view=20/-50, zoom=1.2",
+    ":add surface t + 10 y ; t=0..1, y=0..2, n=3",
+    ":add surface [t, y, t y] ; t=0..1, y=0..2, n=3 ; color=gold",
+    ":add path [cos(s), sin(s), s] ; s=0..pi, n=5",
+    ":add zero p - 0.25 + 0 q r ; p=0..1, q=0..1, r=0..1, n=3",
+    ":figure",
+  ].join("\n"));
+  const G = d.figs[0] && d.figs[0].panels[0], g3 = G && G.layers;
+  check("surfaces, a path in space and a zero set are sampled for a panel with depth",
+        d.runs === 1 && g3 && g3.length === 4 && G.opts.view === "20/-50" && G.opts.zoom === 1.2 &&
+        g3[0].kind === "surface" && g3[0].w === 3 && near(g3[0].z[8], 21) && near(g3[0].x[2], 1) && near(g3[0].y[8], 2) &&
+        g3[1].kind === "surface" && near(g3[1].z[8], 2) && g3[1].opts.color === "gold" &&
+        g3[2].kind === "path3" && g3[2].z.length === 5 && near(g3[2].z[4], Math.PI) &&
+        g3[3].kind === "points3" && g3[3].x.length === 9 && g3[3].x.every((v) => near(v, 0.25)) &&
+        d.figs[0].skipped.length === 0, `${d.runs} runs; ${d.notes.join(" | ")}; ${g3 && g3.map((l) => l.kind)}`);
   d = await draw([":add curve nosuch(t) ; t=0..1, n=3", ":add curve t ; t=0..1, n=3", ":follow a c = 1..2", ":figure"].join("\n"));
   check("one layer that fails leaves the others drawn, and says why",
         d.figs[0] && d.figs[0].panels[0].layers.length === 1 && d.figs[0].missing.length === 1 &&

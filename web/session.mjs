@@ -256,6 +256,7 @@ A picture, a layer at a time (sellab's figure language):
   :add lines g(x, y) ; x=-1..1, y=-1..1 ; levels=12
   :add path [cos(s), sin(s)] ; s=0..2*pi     :add points P ; size=40
   :add fill, :add bars, :add stream [u, v] ; x=.., y=..
+  :add surface h(x, y) ; x=-1..1, y=-1..1     a panel with depth: drag to turn it
   :add follow fit a=0..4 (9) plot expr    fit solved at each a, expr read at each
   :figure                     draw what has been added
 `;

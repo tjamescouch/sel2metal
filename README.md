@@ -282,8 +282,12 @@ again replaces its entry; an entry that fails is not kept.
   `:add follow fit a=0..4 (9) plot expr` (and `:follow`) solves a
   selection again at each value of a constant and draws what was read at
   each; unlike sellab, each solve starts where the program says, not
-  from the solve before. `surface`, `zero`, `levels` and `fixed` layers
-  are not drawn yet, and the figure says so.
+  from the solve before. `surface` (a height over two ranges, or
+  `[x, y, z]` of two parameters), `floor`, `zero` (where a function of
+  three variables vanishes) and paths or points of three coordinates
+  make a panel with depth: `view=elevation/azimuth`, `zoom`, and drag to
+  turn it. `levels` and `fixed` layers are not drawn yet, and the figure
+  says so.
 - **An example's data.** Many of sel's examples read names their Python
   driver supplies (a sinogram, a point cloud, a size). Where an entry of
   `examples.json` has `data`, the page reads the `index.json` sellab
