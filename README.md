@@ -6,7 +6,7 @@ directly to standalone **Metal Shading Language (`.metal`)** compute shaders and
 solves optimization targets on Apple Silicon Unified Memory — with **zero
 Python, zero JAX, zero XLA, and zero `MPSGraph`**.
 
-**How much faster than sel: 32x on sel's small benchmark problems, 4.1x on a
+**How much faster than sel: 17x on sel's small benchmark problems, 4.1x on a
 transformer's training step.** On an M3 Ultra, against sel on JAX on the same
 machine's CPU; what each figure does and does not compare is at the top of
 [the benchmark page](examples/files/benchmark/README.md).
@@ -148,13 +148,13 @@ sources against Accelerate.
 ## [`examples/`](examples/README.md): Side-by-Side Visual & Performance Comparison vs `sel`
 
 Modeled after `sellab/examples`, [`examples/README.md`](examples/README.md)
-imports all **70 gallery examples** and **29 benchmark cases** live and
+imports all **70 gallery examples** and **33 benchmark cases** live and
 read-only from `$SEL_REPO` (auto-discovered from `SEL_REPO` or sibling
 `../selection-calculus/sel` / `../sel`) so no copied `.sel` files ever drift
 stale:
 
 ```sh
-# 1. Run all 29 benchmark cases (cold + warm) against sel's published Apple M3 Ultra
+# 1. Run all 33 benchmark cases (cold + warm) against sel's published Apple M3 Ultra
 #    timings ($SEL_REPO/examples/files/benchmark/results.json) without invoking Python sel
 make bench
 
@@ -162,7 +162,7 @@ make bench
 make gallery
 ```
 
-- [`examples/README.md`](examples/README.md): embeds the 29-case performance
+- [`examples/README.md`](examples/README.md): embeds the 33-case performance
   comparison against `sel`, the alphabetical 6-column thumbnail grid, and all
   70 side-by-side `| sel, by hand | sel2metal |` visual comparisons with math,
   certified witnesses, and collapsible live-imported `.sel` programs.
@@ -206,7 +206,7 @@ make gallery
 | **Analytical AD (VJP + JVP)** | `src/autodiff.*` | Tensor-level reverse-mode VJP across all 51 IR ops, 1D-separability-preserving forward-mode `build_jvp` for scalar derivatives, `ScanBwd` BPTT across arbitrary lag $K$, unified Augmented-Lagrangian & equality-Jacobian VJP graphs, dead-node pruning, and alias-safe constant folding. |
 | **MSL Codegen** | `src/msl_codegen.*` | Sole closed `.metal` emitter (`f32` and `df64`), 16x16 shared-memory tiled GEMM & Batched GEMM, 256-thread parallel reductions, race-free `ScatterAdd`, and on-GPU `Scan`/`ScanBwd` utility kernels. |
 | **CUDA Codegen** | `src/cuda_codegen.*` | Sole closed `.cu` emitter (`f64`, `f32`, and `df64`), covering all 51 IR ops, elementwise fusion, tiled GEMM & Batched GEMM, warp-compacted `ScatterAdd`, warp-shuffled `Softmax`/reductions, and `Scan`/`ScanBwd` utility kernels. |
-| **Runtimes, Solvers & Examples** | `src/metal_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, `Accelerate` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, `adam`/`sgd`, custom `via rule(step)`, native 70-figure `:dark` comparison generator, and 29-case benchmark runner. |
+| **Runtimes, Solvers & Examples** | `src/metal_runtime.*`, `src/exec_cpu.*`, `src/solvers.*`, `tools/make_gallery.mm` | Shared-queue + cached-`MTLLibrary` `Metal.framework` Unified Memory executor, `Accelerate` `float64` executor, `lbfgs`, damped Cholesky & CG `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, generalized `eigen`, `Saddle`, `nelder`, `grid`, `adam`/`sgd`, custom `via rule(step)`, native 70-figure `:dark` comparison generator, and 33-case benchmark runner. |
 
 See [`THESIS.md`](THESIS.md) for the verification criteria, planted-bug
 falsifiability checks, and design invariants.

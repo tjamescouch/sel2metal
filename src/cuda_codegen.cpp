@@ -416,6 +416,9 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "  if (b.hi == 0.0f && b.lo == 0.0f) return s_one();\n"
           "  if (b.hi == -1.0f && b.lo == 0.0f) return df_div(s_one(), a);\n"
           "  if (b.hi == 3.0f && b.lo == 0.0f) return df_mul(df_mul(a, a), a);\n"
+          // a zero base: log is -inf there and the product below is not a
+          // number, so 0^b is said outright (0 for b > 0, infinity for b < 0)
+          "  if (a.hi == 0.0f && a.lo == 0.0f) return df64{b.hi > 0.0f ? 0.0f : INFINITY, 0.0f};\n"
           "  df64 r = s_exp(df_mul(b, s_log(s_abs(a))));\n"
           "  if (!(a.hi < 0.0f || (a.hi == 0.0f && a.lo < 0.0f))) return r;\n"
           // a negative base: a whole exponent keeps or flips the sign, any

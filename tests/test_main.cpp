@@ -2671,8 +2671,9 @@ t[i] = tanh(T[i])
       x[static_cast<size_t>(3 * cols + c)] = c == 1 ? inf : 0.5;
     }
     dm["X"] = TensorData{{4, cols}, x};
-    dm["B"] = TensorData{{8}, {-2.0, -2.0, -2.0, -1.5, -3.0, 2.0, -2.0, -2.0}};
-    dm["Q"] = TensorData{{8}, {5.0, 4.0, -3.0, 7.0, 0.5, 5.0, 2.0, 3.0}};
+    // the last three: a zero base, to a positive, a small and a negative power
+    dm["B"] = TensorData{{11}, {-2.0, -2.0, -2.0, -1.5, -3.0, 2.0, -2.0, -2.0, 0.0, 0.0, 0.0}};
+    dm["Q"] = TensorData{{11}, {5.0, 4.0, -3.0, 7.0, 0.5, 5.0, 2.0, 3.0, 1.25, 0.4, -1.5}};
     dm["T"] = TensorData{{6}, {inf, -inf, 50.0, -50.0, 0.25, -0.25}};
     for (const char* tgt : {"lse", "p", "t"}) {
       auto low = lower_program(parse_program(src), dm, target_opts(tgt));
