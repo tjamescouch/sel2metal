@@ -171,7 +171,8 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "inline df64 s_fma(df64 a, df64 b, df64 c) { return df_add(df_mul(a, b), c); }\n"
           "inline df64 s_div(df64 a, df64 b) { return df_div(a, b); }\n"
           "inline df64 s_sqrt(df64 a) {\n"
-          "  if (a.hi <= 0.0f && a.lo <= 0.0f) return s_zero();\n"
+          "  if (a.hi < 0.0f || (a.hi == 0.0f && a.lo < 0.0f)) return df64{NAN, 0.0f};\n"
+          "  if (a.hi == 0.0f && a.lo == 0.0f) return s_zero();\n"
           "  if (!isfinite(a.hi)) return df64{a.hi, 0.0f};\n"
           "  float x = sqrt(max(a.hi, 0.0f));\n"
           "  if (x == 0.0f) return s_zero();\n"
@@ -487,14 +488,17 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
 
   os << "kernel void k_util_sgd_step(device Scalar* x [[buffer(0)]],\n"
         "                            device const Scalar* g [[buffer(1)]],\n"
-        "                            constant Scalar* hp [[buffer(2)]],\n"
-        "                            constant uint4& meta [[buffer(3)]],\n"
-        "                            device const Scalar* clip_scale [[buffer(4)]],\n"
+        "                            device Scalar* m [[buffer(2)]],\n"
+        "                            constant Scalar* hp [[buffer(3)]],\n"
+        "                            constant uint4& meta [[buffer(4)]],\n"
+        "                            device const Scalar* clip_scale [[buffer(5)]],\n"
         "                            uint gid [[thread_position_in_grid]]) {\n"
         "  if (gid >= meta.x) return;\n"
         "  Scalar gi = ((meta.w & 1u) != 0u) ? s_mul(g[gid], clip_scale[0]) : g[gid];\n"
+        "  Scalar mi = s_add(s_mul(hp[4], m[gid]), gi);\n"
+        "  m[gid] = mi;\n"
         "  Scalar x_base = ((meta.w & 2u) != 0u) ? s_mul(x[gid], hp[3]) : x[gid];\n"
-        "  Scalar xi = s_sub(x_base, s_mul(hp[0], gi));\n"
+        "  Scalar xi = s_sub(x_base, s_mul(hp[0], mi));\n"
         "  if (meta.y != 0u) xi = s_max(xi, hp[1]);\n"
         "  if (meta.z != 0u) xi = s_min(xi, hp[2]);\n"
         "  x[gid] = xi;\n"
@@ -645,6 +649,28 @@ std::vector<char> fused_into_reader(const IRGraph& g) {
     reads[i] = r;
     const bool one_reader = readers[i] == 1 || (n.op == OpKind::Broadcast && readers[i] >= 1);
     fused[i] = one_reader && !other_reader[i] && c <= kFuseNodes && r <= kFuseReads;
+  }
+  for (size_t i = 0; i < N; ++i) {
+    if (fused[i] || is_renaming(g.nodes[i].op)) continue;
+    int total_r = 0;
+    for (ValueId in : g.nodes[i].inputs) {
+      const size_t b = static_cast<size_t>(through_renames(g, in));
+      total_r += fused[b] ? reads[b] : 1;
+    }
+    while (total_r > 28) {
+      size_t best_b = N;
+      int best_r = 1;
+      for (ValueId in : g.nodes[i].inputs) {
+        const size_t b = static_cast<size_t>(through_renames(g, in));
+        if (fused[b] && reads[b] > best_r) {
+          best_r = reads[b];
+          best_b = b;
+        }
+      }
+      if (best_b == N) break;
+      fused[best_b] = 0;
+      total_r -= (best_r - 1);
+    }
   }
   return fused;
 }
@@ -1022,7 +1048,7 @@ class GraphEmitter {
              << "  uint tmp = gid / " << inner << "u;\n"
              << "  uint k = tmp % " << idx_n << "u;\n"
              << "  uint o = tmp / " << idx_n << "u;\n"
-             << "  int ix = int(rint(s_to_f32(idx[k])));\n"
+             << "  int ix = int(trunc(s_to_f32(idx[k])));\n"
              << "  if (ix < 0) ix += " << dim << ";\n"
              << "  ix = clamp(ix, 0, " << (dim - 1) << ");\n"
              << "  out[gid] = tbl[((o * " << dim << "u) + uint(ix)) * " << inner << "u + i];\n"
@@ -1154,7 +1180,7 @@ class GraphEmitter {
              << "  if (gid >= " << nelem << "u) return;\n"
              << "  uint k = gid / " << V << "u;\n"
              << "  int c = int(gid % " << V << "u);\n"
-             << "  int ix = int(rint(s_to_f32(idx[k])));\n"
+             << "  int ix = int(trunc(s_to_f32(idx[k])));\n"
              << "  out[gid] = (ix == c) ? s_one() : s_zero();\n"
              << "}\n\n";
           plan.steps.push_back(make_1d_step(kname, {idx_b, out_buf}, nelem));

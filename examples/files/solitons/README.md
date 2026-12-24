@@ -25,16 +25,16 @@
 | what the solver said | `stationary`, max gradient 6.5e-11 |
 | time | 0.65 s to solve and draw |
 
-<details><summary>Against sel, case <code>skyrmion</code>: sel's time over sel2metal's is 15.9x cold and 10.8x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>skyrmion</code>: sel's time over sel2metal's is 16.5x cold and 10.9x warm; the answers agree</summary>
 
 **Against sel: `skyrmion`** (energy of the hedgehog Skyrmion (radial profile BVP))
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **0.29 s** | 4.62 s | 0.26 s |
+| cold | **0.28 s** | 4.62 s | 0.26 s |
 | warm | **0.26 s** (best of 3) | 2.80 s | 12.7 ms |
-| sel's time over sel2metal's | cold 15.9x, warm 10.8x | | |
+| sel's time over sel2metal's | cold 16.5x, warm 10.9x | | |
 
 - **Agreement:** `PASS: largest difference 1.2e-14, tolerance 1e-07`, against sel's published answer for the same inputs.
 - **What the solver said:** skyrmion: stationary, 430 iterations, max gradient 6.5e-11.
@@ -46,7 +46,7 @@
 
 </details>
 
-*sel2metal `ffc0d6a`, sel `38c6fe4`, benchmark run 2026-12-24T04:11Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `47374bb`, sel `38c6fe4`, benchmark run 2026-12-24T06:31Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

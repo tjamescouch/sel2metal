@@ -25,16 +25,16 @@
 | what the solver said | `stationary`, max gradient 4.9e-16, constraint violation 4.4e-16 |
 | time | 0.61 s to solve and draw |
 
-<details><summary>Against sel, case <code>overdrive</code>: sel's time over sel2metal's is 13.4x cold and 11.5x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>overdrive</code>: sel's time over sel2metal's is 16.8x cold and 14.5x warm; the answers agree</summary>
 
 **Against sel: `overdrive`** (periodic steady state of a clipping op-amp circuit)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **0.79 s** | 10.6 s | 0.29 s |
-| warm | **0.76 s** (best of 3) | 8.77 s | 67.4 ms |
-| sel's time over sel2metal's | cold 13.4x, warm 11.5x | | |
+| cold | **0.63 s** | 10.6 s | 0.29 s |
+| warm | **0.61 s** (best of 3) | 8.77 s | 67.4 ms |
+| sel's time over sel2metal's | cold 16.8x, warm 14.5x | | |
 
 - **Agreement:** `PASS: largest difference 1.0e-15, tolerance 1e-03`, against sel's published answer for the same inputs.
 - **What the solver said:** overdrive: stationary, 1406 iterations, max gradient 4.9e-16, constraint violation 4.4e-16.
@@ -46,7 +46,7 @@
 
 </details>
 
-*sel2metal `ffc0d6a`, sel `38c6fe4`, benchmark run 2026-12-24T04:11Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `47374bb`, sel `38c6fe4`, benchmark run 2026-12-24T06:31Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

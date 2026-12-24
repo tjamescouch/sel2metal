@@ -634,7 +634,7 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
       int64_t V = n.num_classes;
       out.assign(nelem, 0.0);
       for (size_t k = 0; k < indices.size(); ++k) {
-        int64_t ix = static_cast<int64_t>(std::llround(indices[k]));
+        int64_t ix = static_cast<int64_t>(std::trunc(indices[k]));
         if (ix >= 0 && ix < V) {
           out[k * static_cast<size_t>(V) + static_cast<size_t>(ix)] = 1.0;
         }

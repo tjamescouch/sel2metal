@@ -800,6 +800,9 @@ class Lowerer {
   bool non_smooth_seen = false;
   int probe_depth = 0;
   int quad_override = 0;
+  // which draw this is, in the order the program makes them: the noise is
+  // the same on every run, and does not depend on what else the process ran
+  uint64_t mc_draws = 0;
   int batch_override = 0;
   int samples_override = 64;
   uint64_t param_seed_counter = 1001;
@@ -4238,10 +4241,21 @@ class Lowerer {
       BatchedTensor x = require_tensor(args[0], name);
       Shape is = x.item_shape(*g);
       if (is.empty()) throw RefuseError(name + "(x) requires rank >= 1");
-      int last_ax = static_cast<int>(g->node(x.val).shape.size()) - 1;
       BatchedTensor out;
-      out.val = (name == "softmax") ? ir_softmax(*g, x.val, last_ax)
-                                    : ir_reduce(*g, OpKind::ReduceLse, x.val, last_ax, false);
+      if (name == "softmax") {
+        int last_ax = static_cast<int>(g->node(x.val).shape.size()) - 1;
+        out.val = ir_softmax(*g, x.val, last_ax);
+      } else {
+        ValueId xv = x.val;
+        if (is.size() > 1) {
+          Shape fs = g->node(xv).shape;
+          Shape flat_s(fs.begin(), fs.begin() + static_cast<ptrdiff_t>(x.batch_axes.size()));
+          flat_s.push_back(shape_numel(is));
+          xv = ir_reshape(*g, xv, flat_s);
+        }
+        int last_ax = static_cast<int>(g->node(xv).shape.size()) - 1;
+        out.val = ir_reduce(*g, OpKind::ReduceLse, xv, last_ax, false);
+      }
       out.batch_axes = x.batch_axes;
       return out;
     }
@@ -4886,6 +4900,12 @@ class Lowerer {
         continue;
       }
 
+      // Case 1b: Static negative offset on a loop/range index (`v[t - 1]` with `t: 0..3`)
+      if (ibt.pure_axis_id >= 0 && ibt.pure_axis_offset < 0) {
+        throw RefuseError("index '" + to_ascii(node.args[k]) + "' goes below 0 in " +
+                          to_ascii(node.base) + "[" + to_ascii(node.args[k]) + "]");
+      }
+
       // Case 2: Zero-copy batch-axis view `X[i]`
       if (ibt.pure_axis_id >= 0 && ibt.pure_axis_offset == 0 && item_pos == 0 &&
           axes.size(ibt.pure_axis_id) == axis_len &&
@@ -4934,14 +4954,7 @@ class Lowerer {
 
       // Fast O(N^2) gather path when `cur.batch_axes` and `ibt.batch_axes` are disjoint!
       if (axes_disjoint(cur.batch_axes, ibt.batch_axes)) {
-        Shape is_b = g->node(ibt.val).shape;
-        ValueId zero_i = ir_zeros(*g, is_b);
-        ValueId neg_m = ir_binary(*g, OpKind::CmpLt, ibt.val, zero_i);
-        ValueId wrapped = ir_where(
-            *g, neg_m,
-            ir_binary(*g, OpKind::Add, ibt.val, ir_full(*g, is_b, static_cast<double>(axis_len))),
-            ibt.val);
-        ValueId gathered = ir_gather(*g, cur.val, wrapped, ir_ax);
+        ValueId gathered = ir_gather(*g, cur.val, ibt.val, ir_ax);
         int nb_cur = static_cast<int>(cur.batch_axes.size());
         int nb_idx = static_cast<int>(ibt.batch_axes.size());
         if (item_pos > 0 && nb_idx > 0) {
@@ -5511,7 +5524,7 @@ class Lowerer {
 
       std::mt19937_64 rng(0xD1B54A32D192ED03ULL ^
                            (static_cast<uint64_t>(opts.seed + 37) * 0x94D049BB133111EBULL) ^
-                           reinterpret_cast<uintptr_t>(bind_key));
+                           (++mc_draws * 0x9E3779B97F4A7C15ULL));
       std::vector<double> eps_vals(static_cast<size_t>(shape_numel(z_full_s)));
       if (is_normal) {
         std::normal_distribution<double> nd(0.0, 1.0);
@@ -5856,6 +5869,20 @@ class Lowerer {
         throw RefuseError("strategy option '" + opt.key + "' is not supported in sel2metal");
       }
     }
+    bool has_first_order = false;
+    bool has_rule = false;
+    for (const auto& st_spec : spec.stages) {
+      if (st_spec.method == "adam" || st_spec.method == "sgd") has_first_order = true;
+      if (st_spec.method == "rule") has_rule = true;
+    }
+    if (spec.rule_steps > 0 && !has_rule) {
+      throw RefuseError("strategy option 'steps' requires 'via rule(...)'");
+    }
+    if (!has_first_order &&
+        (spec.warmup_steps > 0 || spec.cosine_decay || spec.weight_decay > 0.0 ||
+         spec.grad_clip > 0.0)) {
+      throw RefuseError("options warmup, decay, wd, and clip require a first-order solver (adam or sgd)");
+    }
     return spec;
   }
 
@@ -6060,6 +6087,13 @@ class Lowerer {
       walk_expr(diff_expr, [&](const ExprPtr& e) {
         auto* call = std::get_if<ECall>(&e->v);
         if (!call || call->args.size() != n_axes) return;
+        bool mentions_u = false;
+        walk_expr(call->fn, [&](const ExprPtr& sub) {
+          if (auto* fnm = std::get_if<EName>(&sub->v); fnm && fnm->id == primary_cheb->name) {
+            mentions_u = true;
+          }
+        });
+        if (!mentions_u) return;
         for (size_t k = 0; k < n_axes; ++k) {
           auto* nm = std::get_if<EName>(&call->args[k]->v);
           if (!nm || axis_taken[k]) continue;
@@ -6767,8 +6801,8 @@ class Lowerer {
         }
         if (!s->explicit_start.has_value()) {
           s->explicit_start = found_td->values;
+          ++preloaded_from_ext_count;
         }
-        ++preloaded_from_ext_count;
       }
 
       if (const TensorData* found_m = lookup_ext_tensor(
@@ -7014,7 +7048,7 @@ class Lowerer {
 
     // Expose selection where-helpers (e.g. `u(x, y)` in soapfilm, `phi(x)` in solitons)
     // into fallback scope when they don't shadow top-level definitions!
-    if (!sv.where_defs.empty()) {
+    if (!sv.where_defs.empty() && !opts.post_solve_sel.empty()) {
       auto where_env = env->child();
       bind_defs(where_env, sv.where_defs);
       for (const auto& wd : sv.where_defs) {

@@ -585,27 +585,30 @@ struct MetalCompiledGraph::Impl {
   void encode_sgd_step(id<MTLComputeCommandEncoder> enc,
                        id<MTLBuffer> x_buf,
                        id<MTLBuffer> g_buf,
+                       id<MTLBuffer> m_buf,
                        id<MTLBuffer> clip_scale_buf,
                        double lr,
                        double lo_v,
                        double hi_v,
                        double wd_keep,
+                       double momentum,
                        const MslUInt4& meta) {
     if (meta.x == 0) return;
     [enc setComputePipelineState:pso_sgd_step];
     [enc setBuffer:x_buf offset:0 atIndex:0];
     [enc setBuffer:g_buf offset:0 atIndex:1];
+    [enc setBuffer:m_buf offset:0 atIndex:2];
     if (compiled.precision == Precision::F32) {
-      float hp[4] = {static_cast<float>(lr), static_cast<float>(lo_v), static_cast<float>(hi_v),
-                     static_cast<float>(wd_keep)};
-      [enc setBytes:hp length:sizeof(hp) atIndex:2];
+      float hp[5] = {static_cast<float>(lr), static_cast<float>(lo_v), static_cast<float>(hi_v),
+                     static_cast<float>(wd_keep), static_cast<float>(momentum)};
+      [enc setBytes:hp length:sizeof(hp) atIndex:3];
     } else {
-      Df64Host hp[4] = {double_to_df64(lr), double_to_df64(lo_v), double_to_df64(hi_v),
-                        double_to_df64(wd_keep)};
-      [enc setBytes:hp length:sizeof(hp) atIndex:2];
+      Df64Host hp[5] = {double_to_df64(lr), double_to_df64(lo_v), double_to_df64(hi_v),
+                        double_to_df64(wd_keep), double_to_df64(momentum)};
+      [enc setBytes:hp length:sizeof(hp) atIndex:3];
     }
-    [enc setBytes:&meta length:sizeof(MslUInt4) atIndex:3];
-    [enc setBuffer:clip_scale_buf offset:0 atIndex:4];
+    [enc setBytes:&meta length:sizeof(MslUInt4) atIndex:4];
+    [enc setBuffer:clip_scale_buf offset:0 atIndex:5];
     dispatch_1d(enc, meta.x);
   }
 
@@ -918,12 +921,16 @@ void MetalCompiledGraph::run_first_order_steps(
       throw std::runtime_error("MetalCompiledGraph::run_first_order_steps: total_dim mismatch");
     }
 
-    // 1. Upload initial parameters and (for Adam) first/second moments once
-    if (is_adam && impl_->opt_m_bufs.size() != P) {
+    // 1. Upload initial parameters and first/second moments once
+    if (impl_->opt_m_bufs.size() != P) {
       impl_->opt_m_bufs.resize(P, nil);
-      impl_->opt_v_bufs.resize(P, nil);
       for (size_t p = 0; p < P; ++p) {
         impl_->opt_m_bufs[p] = impl_->alloc_shared_buffer(static_cast<int64_t>(sizes[p]));
+      }
+    }
+    if (is_adam && impl_->opt_v_bufs.size() != P) {
+      impl_->opt_v_bufs.resize(P, nil);
+      for (size_t p = 0; p < P; ++p) {
         impl_->opt_v_bufs[p] = impl_->alloc_shared_buffer(static_cast<int64_t>(sizes[p]));
       }
     }
@@ -931,8 +938,8 @@ void MetalCompiledGraph::run_first_order_steps(
       int p_bid = plan.param_bufs[p];
       write_host_ptr_to_mtl_buffer(rt.buffers[static_cast<size_t>(p_bid)], 0, prec,
                                    flat_x + offsets[p], sizes[p]);
+      write_host_ptr_to_mtl_buffer(impl_->opt_m_bufs[p], 0, prec, flat_m + offsets[p], sizes[p]);
       if (is_adam) {
-        write_host_ptr_to_mtl_buffer(impl_->opt_m_bufs[p], 0, prec, flat_m + offsets[p], sizes[p]);
         write_host_ptr_to_mtl_buffer(impl_->opt_v_bufs[p], 0, prec, flat_v + offsets[p], sizes[p]);
       }
     }
@@ -1086,8 +1093,8 @@ void MetalCompiledGraph::run_first_order_steps(
                                     shp.bc2, eps, has_lo ? lo_v : 0.0, has_hi ? hi_v : 0.0,
                                     wd_keep, meta);
           } else {
-            impl_->encode_sgd_step(enc, x_buf, g_buf, clip_scale_buf, shp.lr, has_lo ? lo_v : 0.0,
-                                   has_hi ? hi_v : 0.0, wd_keep, meta);
+            impl_->encode_sgd_step(enc, x_buf, g_buf, impl_->opt_m_bufs[p], clip_scale_buf, shp.lr,
+                                   has_lo ? lo_v : 0.0, has_hi ? hi_v : 0.0, wd_keep, 0.9, meta);
           }
         }
       }
@@ -1112,8 +1119,8 @@ void MetalCompiledGraph::run_first_order_steps(
       int p_bid = plan.param_bufs[p];
       read_mtl_buffer_to_host_ptr(rt.buffers[static_cast<size_t>(p_bid)], prec,
                                   flat_x + offsets[p], sizes[p]);
+      read_mtl_buffer_to_host_ptr(impl_->opt_m_bufs[p], prec, flat_m + offsets[p], sizes[p]);
       if (is_adam) {
-        read_mtl_buffer_to_host_ptr(impl_->opt_m_bufs[p], prec, flat_m + offsets[p], sizes[p]);
         read_mtl_buffer_to_host_ptr(impl_->opt_v_bufs[p], prec, flat_v + offsets[p], sizes[p]);
       }
     }

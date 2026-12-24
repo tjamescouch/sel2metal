@@ -129,6 +129,7 @@ EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
   if (opts.backend == EvalBackend::CpuRef || !has_gpu) {
     return EvalBackend::CpuRef;
   }
+  if (opts.require_gpu) return EvalBackend::MetalDF64;
   return should_auto_use_metal(g, has_serial_hessian_probes) ? EvalBackend::MetalDF64
                                                              : EvalBackend::CpuRef;
 #endif
@@ -450,12 +451,21 @@ ValGrad eval_full_dataset_val_grad(GraphRunner& runner,
     if (t == 0) {
       acc.eq_res = step_vg.eq_res;
       acc.ineq_res = step_vg.ineq_res;
+    } else {
+      for (size_t i = 0; i < acc.eq_res.size() && i < step_vg.eq_res.size(); ++i) {
+        acc.eq_res[i] += step_vg.eq_res[i];
+      }
+      for (size_t i = 0; i < acc.ineq_res.size() && i < step_vg.ineq_res.size(); ++i) {
+        acc.ineq_res[i] += step_vg.ineq_res[i];
+      }
     }
   }
   double inv = 1.0 / static_cast<double>(num_tiles);
   acc.loss *= inv;
   acc.raw_obj *= inv;
   for (double& v : acc.grad) v *= inv;
+  for (double& v : acc.eq_res) v *= inv;
+  for (double& v : acc.ineq_res) v *= inv;
   return acc;
 }
 
@@ -571,7 +581,10 @@ int run_lbfgs_stage(GraphRunner& runner,
   if (!al && objective_is_quadratic(runner, layout, x, vg, al, has_eq, has_ineq)) {
     int steps = 0;
     run_newton_cg_stage(runner, layout, x, vg, 2, tol, al, has_eq, has_ineq, max_iters, &steps);
-    return steps;
+    if (layout.projected_grad_inf(x, vg.grad) <= tol) {
+      return steps;
+    }
+    iters_used += steps;
   }
 
   for (int it = 0; it < max_iters; ++it) {
@@ -954,13 +967,15 @@ int run_newton_cg_stage(GraphRunner& runner,
   int iters_used = 0;
   const double base_h = runner.fd_step_for_hessian();
 
-  const bool is_quadratic =
+  bool is_quadratic =
       objective_is_quadratic(runner, layout, x, vg, al, has_eq, has_ineq);
 
-  int eff_max_iters = is_quadratic ? std::min(max_iters, 2) : max_iters;
-  for (int it = 0; it < eff_max_iters; ++it) {
+  for (int it = 0; it < max_iters; ++it) {
     double pg_inf = layout.projected_grad_inf(x, vg.grad);
     if (pg_inf <= tol) break;
+    if (is_quadratic && it >= 2) {
+      is_quadratic = false;
+    }
     ++iters_used;
 
     std::vector<bool> active(D, false);
@@ -1307,11 +1322,11 @@ int run_first_order_stage(GraphRunner& runner,
                           FirstOrderState* opt_state = nullptr) {
   const size_t D = layout.total_dim;
   const bool is_adam = (method == "adam");
-  std::vector<double> m;
+  std::vector<double> m =
+      (opt_state != nullptr && opt_state->m.size() == D) ? std::move(opt_state->m)
+                                                           : std::vector<double>(D, 0.0);
   std::vector<double> v;
   if (is_adam) {
-    m = (opt_state != nullptr && opt_state->m.size() == D) ? std::move(opt_state->m)
-                                                           : std::vector<double>(D, 0.0);
     v = (opt_state != nullptr && opt_state->v.size() == D) ? std::move(opt_state->v)
                                                            : std::vector<double>(D, 0.0);
   }
@@ -1361,7 +1376,7 @@ int run_first_order_stage(GraphRunner& runner,
 
     runner.metal_runner->run_first_order_steps(
         is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
-        layout.param_bounds, x.data(), is_adam ? m.data() : nullptr, is_adam ? v.data() : nullptr,
+        layout.param_bounds, x.data(), m.data(), is_adam ? v.data() : nullptr,
         D, static_in, dyn_names,
         [&](int step_zero_based, double& lr_out, double& bc1_out, double& bc2_out,
             std::vector<std::vector<double>>& dyn_vals) {
@@ -1439,8 +1454,9 @@ int run_first_order_stage(GraphRunner& runner,
           for (size_t k = 0; k < sz; ++k) {
             const size_t i = off + k;
             double gi = (strat.grad_clip > 0.0) ? (vg.grad[i] * clip_scale) : vg.grad[i];
+            m[i] = 0.9 * m[i] + gi;
             if (do_wd) x[i] *= wd_keep;
-            x[i] -= lr * gi;
+            x[i] -= lr * m[i];
           }
         }
       }
@@ -2763,6 +2779,9 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
 // ------------------------------------------------------------------ Saddle Solver
 
 TargetResult solve_saddle_target(const CompiledTarget& target, const RunOptions& opts) {
+  if (target.num_eq > 0 || target.num_ineq > 0) {
+    throw RefuseError("'" + target.name + "': constraints on a min-max game are not supported");
+  }
   const auto& g = target.val_grad_graph;
   FlatParamLayout layout(g.params);
   GraphRunner runner(g, opts, layout.total_dim <= 128);
@@ -2785,6 +2804,9 @@ TargetResult solve_saddle_target(const CompiledTarget& target, const RunOptions&
     method = target.strategy.stages[0].method;
     lr = target.strategy.stages[0].lr;
     steps = target.strategy.stages[0].steps > 0 ? target.strategy.stages[0].steps : 1000;
+    if (method != "eg" && method != "gda" && method != "adam" && method != "sgd") {
+      throw RefuseError("'" + target.name + "': min-max game does not support solver '" + method + "'");
+    }
   }
 
   std::vector<const InputSpec*> mb_specs;
@@ -3306,7 +3328,18 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   }
 
   if (target.kind == TaskKind::Eigen) {
-    return solve_eigen_target(target, opts);
+    try {
+      return solve_eigen_target(target, opts);
+    } catch (const RefuseError&) {
+      if (!target.strategy.stages.empty() && target.strategy.stages[0].method == "eigen") {
+        throw;
+      }
+      // If eigen was auto-selected (e.g. a . b = 1), fall back to general constrained selection
+      CompiledTarget fallback = target;
+      fallback.kind = TaskKind::Selection;
+      fallback.strategy.stages = {SolverStageSpec{"auto", 1e-2, 0}};
+      return run_target(fallback, opts);
+    }
   }
 
   if (target.kind == TaskKind::Saddle) {
@@ -3434,8 +3467,10 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
     double viol = max_constraint_viol(vg);
     double merit = vg.raw_obj * (target.maximize ? -1.0 : 1.0) + 1e6 * viol;
     if (!is_constrained) merit = vg.loss;
+    if (!std::isfinite(merit)) merit = std::numeric_limits<double>::infinity();
 
-    if (merit < best_merit || best_x.empty()) {
+    if (best_x.empty() || merit < best_merit ||
+        (std::isfinite(merit) && !std::isfinite(best_merit))) {
       best_merit = merit;
       best_x = x;
       best_vg = vg;
@@ -3491,8 +3526,10 @@ TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
   // still fail where the solver stopped (x = 0 with x = 1).
   if (!std::isfinite(best_vg.raw_obj) || !std::isfinite(pg_inf) || !std::isfinite(c_viol)) {
     res.status = "not finite";
-  } else if (layout.empty_box || c_viol > 1e-6) {
+  } else if (layout.empty_box) {
     res.status = "infeasible";
+  } else if (c_viol > 1e-6) {
+    res.status = (pg_inf <= 1.0 && c_viol <= 1e6) ? "infeasible" : "not converged";
   }
   // The gradient test passed. Before saying so, look for a lower point next to
   // the answer: one is there when the tolerance does not suit the objective's
