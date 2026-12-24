@@ -7,6 +7,7 @@ import { drawView, viewsFor, lineChart, heatmap, histogram, scatter, rgbImage, f
 const $ = (id) => document.getElementById(id);
 const log = $("log"), prompt = $("prompt"), go = $("go"), stop = $("stop");
 const example = $("example"), backend = $("backend");
+const hint = $("hint");
 const tensorList = $("tensors"), viewer = $("viewer"), viewing = $("viewing");
 
 const session = new Session();
@@ -18,6 +19,7 @@ let worker = null;
 let running = null;             // the run in flight: {id, cell, ...}
 let nextRun = 1;
 let selected = "";
+let preset = null;              // the example whose program is in the box, not yet run
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -38,9 +40,19 @@ function estimate(s) {
   return `about ${Math.round(s / 60)} min`;
 }
 
+// The transcript keeps its last line in view, as a terminal does, unless
+// the reader has scrolled up to look at something.
+let following = true;
 function scrollDown() {
+  following = true;
   log.scrollTop = log.scrollHeight;
 }
+log.addEventListener("scroll", () => {
+  following = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+});
+const follow = () => { if (following) log.scrollTop = log.scrollHeight; };
+new MutationObserver(follow).observe(log, { childList: true, subtree: true });
+new ResizeObserver(follow).observe(log);
 
 // ---- tensors: everything the session has computed, by name ----
 
@@ -335,24 +347,96 @@ function say(text, cls = "message plain") {
   scrollDown();
 }
 
+// Choosing an example only fills the box. Nothing is printed and nothing
+// runs until Run: the program is there to be read and changed first.
 async function load(name) {
   const ex = examples.find((x) => x.name === name);
   if (!ex) {
     say(`No example called ${name}. The menu lists them.`, "message");
     return;
   }
-  const text = await (await fetch(`./programs/${name}.sel`)).text();
-  // an example is a whole program: it starts a session of its own, so that
-  // what was there before is not solved again beside it
+  if (running) return;
+  preset = null;
+  let text = "";
+  const url = ex.program || (ex.seconds !== undefined ? `./programs/${name}.sel` : "");
+  if (url) {
+    const got = await fetch(url).catch(() => null);
+    if (got && got.ok) text = (await got.text()).trimEnd();
+    else if (ex.seconds !== undefined) {
+      say(`Could not fetch ${name}'s program.`, "message");
+      return;
+    }
+  }
+  preset = { ex, text };
+  prompt.value = text || `${name}`;
+  grow();
+  prompt.focus();
+  prompt.setSelectionRange(0, 0);
+  prompt.scrollTop = 0;
+  hint.textContent = ex.seconds !== undefined
+    ? `${name}: ${ex.about} Edit it if you like, then press Run (or Ctrl+Enter): ${estimate(ex.seconds)} as it stands.`
+    : `${name}: ${ex.about} Not solved in this tab: ${ex.why}. Run shows the tensors exported when sel solved it.`;
+}
+
+// Run the example in the box as a whole program, in a session of its own,
+// so that what was there before is not solved again beside it.
+function runPreset(text) {
+  const { ex, text: original } = preset;
+  preset = null;
+  hint.textContent = "";
   session.reset();
   tensors.clear();
   selected = "";
   drawTensorList();
   viewing.textContent = "Viewer";
   viewer.replaceChildren(el("div", "none", "Pick a tensor above."));
+  if (ex.seconds === undefined) {
+    exported(ex);
+    return;
+  }
+  const changed = text.trim() !== original.trim();
   const action = session.add(text, definitionsOf(text), [], null);
-  run(action, { title: `${name}: ${ex.about} (${estimate(ex.seconds)}; click to read the program). It starts a new session.`,
+  run(action, { title: `${ex.name}${changed ? ", as you changed it" : ""}: ${estimate(ex.seconds)}${changed ? " before your changes" : ""}; click to read the program`,
                 seconds: ex.seconds });
+}
+
+// An example this page cannot solve: the tensors a run elsewhere exported,
+// read from `ex.data` (a folder with an index.json and one file a tensor),
+// put in the list and drawn, with the reason it is not solved here.
+async function exported(ex) {
+  const cell = el("div", "cell");
+  cell.append(el("div", "src", `${ex.name}: ${ex.about}`));
+  cell.append(el("div", "note", `Not solved in this tab: ${ex.why || "it has no measured time here"}.`));
+  log.append(cell);
+  if (!ex.data) { scrollDown(); return; }
+  const results = el("div", "results");
+  cell.append(el("div", "note", "These are the tensors exported when it was solved by sel, in float32 (volumes in 8 bits)."), results);
+  let index;
+  try {
+    index = await (await fetch(`${ex.data}/index.json`)).json();
+  } catch {
+    cell.append(el("div", "message", "Its exported tensors could not be fetched."));
+    return;
+  }
+  const bin = async (file, dtype) => {
+    const buf = await (await fetch(`${ex.data}/${file}`)).arrayBuffer();
+    return dtype === "uint8" ? new Uint8Array(buf) : new Float32Array(buf);
+  };
+  for (const e of index.entries) {
+    if (e.error) continue;
+    let data;
+    if ("value" in e) data = Float64Array.of(Number(e.value));
+    else {
+      const raw = await bin(e.file, e.dtype);
+      data = e.dtype === "uint8" ? Float64Array.from(raw, (v) => e.lo + (v / 255) * (e.hi - e.lo))
+                                 : Float64Array.from(raw);
+    }
+    const t = { key: e.key, name: e.key, origin: `[exported, ${e.origin || e.role}]`,
+                shape: "value" in e ? [] : e.shape, data };
+    keep(t);
+    results.append(tensorCard(t, null));
+  }
+  scrollDown();
 }
 
 function definitionsOf(text) {
@@ -370,6 +454,10 @@ function submit() {
   historyAt = history.length;
   prompt.value = "";
   grow();
+  if (preset) {
+    runPreset(text);
+    return;
+  }
   const action = session.enter(text);
   if (action.kind === "error") {
     say(`sel> ${text.trim()}\n${action.message}`, "message");
@@ -404,12 +492,15 @@ function reset() {
 
 function grow() {
   prompt.style.height = "auto";
-  prompt.style.height = `${Math.min(220, prompt.scrollHeight + 2)}px`;
+  prompt.style.height = `${Math.min(Math.max(220, Math.round(window.innerHeight * 0.55)), prompt.scrollHeight + 2)}px`;
 }
 
-prompt.addEventListener("input", grow);
+prompt.addEventListener("input", () => {
+  if (!prompt.value.trim()) { preset = null; hint.textContent = ""; }   // emptied: a prompt again
+  grow();
+});
 prompt.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (e.key === "Enter" && !e.shiftKey && !(preset && !(e.metaKey || e.ctrlKey))) {
     e.preventDefault();
     submit();
   } else if (e.key === "ArrowUp" && !prompt.value.includes("\n") && historyAt > 0) {
@@ -448,21 +539,14 @@ example.addEventListener("change", () => {
 startWorker();
 try {
   examples = await (await fetch("./examples.json")).json();
-  const groups = new Map();
-  for (const ex of examples) {
-    const g = ex.seconds >= 5 ? "Long-running" : ex.section;
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(ex);
-  }
-  for (const [name, list] of groups) {
-    const og = document.createElement("optgroup");
-    og.label = name;
-    for (const ex of list) {
-      const o = el("option", "", `${ex.name}: ${estimate(ex.seconds)}`);
-      o.value = ex.name;
-      og.append(o);
-    }
-    example.append(og);
+  // one list, by name; the time, or that it is not solved here, is in the label
+  const byName = [...examples].sort((x, y) => x.name.localeCompare(y.name));
+  for (const ex of byName) {
+    const what = ex.seconds === undefined ? "exported tensors, not solved here"
+               : ex.seconds >= 5 ? `long: ${estimate(ex.seconds)}` : estimate(ex.seconds);
+    const o = el("option", "", `${ex.name}: ${what}`);
+    o.value = ex.name;
+    example.append(o);
   }
 } catch {
   examples = [];
@@ -470,3 +554,6 @@ try {
 say("sel, solved in this tab. Type a definition and press Enter, or pick an example. :help lists what else there is.\n" +
     "Times beside the examples were measured on one machine (an M3 Ultra, on the CPU); yours will differ.");
 prompt.focus();
+// ?ex=<name> opens that example
+const asked = new URLSearchParams(location.search).get("ex");
+if (asked) load(asked);
