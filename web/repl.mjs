@@ -39,9 +39,19 @@ function estimate(s) {
   return `about ${Math.round(s / 60)} min`;
 }
 
+// The transcript keeps its last line in view, as a terminal does, unless
+// the reader has scrolled up to look at something.
+let following = true;
 function scrollDown() {
+  following = true;
   log.scrollTop = log.scrollHeight;
 }
+log.addEventListener("scroll", () => {
+  following = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+});
+const follow = () => { if (following) log.scrollTop = log.scrollHeight; };
+new MutationObserver(follow).observe(log, { childList: true, subtree: true });
+new ResizeObserver(follow).observe(log);
 
 // ---- tensors: everything the session has computed, by name ----
 
