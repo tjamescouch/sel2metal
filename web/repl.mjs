@@ -145,8 +145,12 @@ function startWorker() {
 
 function setBusy(busy) {
   stop.disabled = !busy;
-  go.disabled = busy;
+  // while it runs, the button under the hand is the way out
   go.classList.toggle("busy", busy);
+  go.replaceChildren();
+  if (busy) go.append(el("span", "spin"));
+  go.append(document.createTextNode(busy ? "Stop" : "Run"));
+  go.title = busy ? "End this solve (Esc)" : "";
   example.disabled = busy;
 }
 
@@ -168,7 +172,7 @@ function run(action, opts = {}) {
   cell.append(status, trace, results);
   log.append(cell);
   running = { id: nextRun++, action, cell, status, trace, results, shown: new Set(), t0: performance.now(),
-              expect: opts.seconds, points: [], target: "", evals: 0, objective: null, lastTrace: 0 };
+              expect: opts.seconds, ex: opts.ex, points: [], target: "", evals: 0, objective: null, lastTrace: 0 };
   running.timer = setInterval(() => tick(running), 200);
   tick(running);
   setBusy(true);
@@ -184,6 +188,8 @@ function tick(r) {
   if (r.evals) parts.push(`${r.evals} evaluations, objective ${fmt(r.objective)}`);
   let time = seconds(performance.now() - r.t0);
   if (r.expect !== undefined) time += ` of ${estimate(r.expect)} (measured on an M3 Ultra, on the CPU)`;
+  else if (r.ex && r.ex.atLeast) time += `; it took more than ${estimate(r.ex.atLeast).replace("about ", "")} when timed on an M3 Ultra`;
+  if (r.expect === undefined || r.expect >= 5 || performance.now() - r.t0 > 5000) time += " · Stop or Esc ends it";
   // the spinner is made once, so that redrawing the line does not restart its turn
   if (!r.spin) { r.spin = el("span", "spin"); r.spin.setAttribute("aria-hidden", "true"); }
   r.status.replaceChildren(r.spin, el("b", "", parts.join(": ")), document.createTextNode(` · ${time}`));
@@ -268,6 +274,7 @@ function finish(r, w, arrays, ms) {
     r.status.replaceChildren();
     r.cell.append(el("div", "message", `${w.refused ? "Refused" : "Error"}: ${w.message}`));
     if (r.action.id) session.drop(r.action.id);
+    if (r.ex && r.ex.data) exported(r.ex);
     scrollDown();
     prompt.focus();
     return;
@@ -382,9 +389,16 @@ async function load(name) {
   prompt.focus();
   prompt.setSelectionRange(0, 0);
   prompt.scrollTop = 0;
-  hint.textContent = ex.seconds !== undefined
-    ? `${name}: ${ex.about} Edit it if you like, then press Run (or Ctrl+Enter): ${estimate(ex.seconds)} as it stands.`
-    : `${name}: ${ex.about} Not solved in this tab: ${ex.why}. Run shows the tensors exported when sel solved it.`;
+  // nothing is held back: a long or doubtful one is run like any other, with a warning
+  const ends = "Stop or Esc ends it at any time.";
+  hint.replaceChildren();
+  if (ex.seconds === undefined || ex.seconds >= 5) {
+    hint.append(el("b", "warn", ex.seconds === undefined ? "Warning: " : "Long solve: "));
+  }
+  hint.append(document.createTextNode(
+    ex.seconds === undefined ? `${name}. ${ex.warn || "It has no measured time here."} Press Run (or Ctrl+Enter) to try it; ${ends}`
+    : ex.seconds >= 5 ? `${name} takes ${estimate(ex.seconds)} on an M3 Ultra as it stands. Press Run (or Ctrl+Enter); ${ends}`
+    : `${name}: ${ex.about} Edit it if you like, then press Run (or Ctrl+Enter): ${estimate(ex.seconds)} as it stands.`));
 }
 
 // Run the example in the box as a whole program, in a session of its own,
@@ -399,23 +413,19 @@ function runPreset(text) {
   drawTensorList();
   viewing.textContent = "Viewer";
   viewer.replaceChildren(el("div", "none", "Pick a tensor above."));
-  if (ex.seconds === undefined) {
-    exported(ex);
-    return;
-  }
   const changed = text.trim() !== ascii(original).trim();
   const action = session.add(text, definitionsOf(text), [], null);
-  run(action, { title: `${ex.name}${changed ? ", as you changed it" : ""}: ${estimate(ex.seconds)}${changed ? " before your changes" : ""}; click to read the program`,
-                seconds: ex.seconds });
+  const time = ex.seconds === undefined ? "no measured time" : estimate(ex.seconds) + (changed ? " before your changes" : "");
+  run(action, { title: `${ex.name}${changed ? ", as you changed it" : ""}: ${time}; click to read the program`,
+                seconds: ex.seconds, ex });
 }
 
-// An example this page cannot solve: the tensors a run elsewhere exported,
+// An example that did not finish here: the tensors a run elsewhere exported,
 // read from `ex.data` (a folder with an index.json and one file a tensor),
 // put in the list and drawn, with the reason it is not solved here.
 async function exported(ex) {
   const cell = el("div", "cell");
-  cell.append(el("div", "src", `${ex.name}: ${ex.about}`));
-  cell.append(el("div", "note", `Not solved in this tab: ${ex.why || "it has no measured time here"}.`));
+  cell.append(el("div", "src", `${ex.name} was not solved here.`));
   log.append(cell);
   if (!ex.data) { scrollDown(); return; }
   const results = el("div", "results");
@@ -582,10 +592,10 @@ prompt.addEventListener("keydown", (e) => {
     grow();
   }
 });
-go.addEventListener("click", submit);
+go.addEventListener("click", () => (running ? stopRun() : submit()));
 $("helpb").addEventListener("click", () => say(HELP));
 $("reset").addEventListener("click", reset);
-stop.addEventListener("click", () => {
+function stopRun() {
   const r = running;
   if (!r) return;
   worker.terminate();
@@ -596,6 +606,13 @@ stop.addEventListener("click", () => {
   r.trace.replaceChildren();
   r.status.textContent = `Stopped after ${seconds(performance.now() - r.t0)}. What had finished is shown; the entry is not kept.`;
   if (r.action.id) session.drop(r.action.id);
+  if (r.ex && r.ex.data) exported(r.ex);
+  prompt.focus();
+}
+stop.addEventListener("click", stopRun);
+// Esc, anywhere on the page, ends the solve
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && running) { e.preventDefault(); stopRun(); }
 });
 example.addEventListener("change", () => {
   const name = example.value;
@@ -609,7 +626,7 @@ try {
   // one list, by name; the time, or that it is not solved here, is in the label
   const byName = [...examples].sort((x, y) => x.name.localeCompare(y.name));
   for (const ex of byName) {
-    const what = ex.seconds === undefined ? "exported tensors, not solved here"
+    const what = ex.seconds === undefined ? (ex.label || "no measured time")
                : ex.seconds >= 5 ? `long: ${estimate(ex.seconds)}` : estimate(ex.seconds);
     const o = el("option", "", `${ex.name}: ${what}`);
     o.value = ex.name;
