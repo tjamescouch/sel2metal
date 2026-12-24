@@ -123,6 +123,21 @@ export function helpersOf(source) {
   return out;
 }
 
+// A script for a program that has none: sel's examples name what they
+// want seen `picture`, so that is drawn once the selections are solved.
+// Gives "" when there is no picture of one or two indices.
+export function defaultScript(program) {
+  const m = new RegExp(`^picture\\[([^\\]]*)\\]\\s*=`, "mu").exec(program);
+  if (!m) return "";
+  const rank = outside(m[1], ",").length;
+  if (rank > 2) return "";
+  const xaxis = /^-- xaxis:\s*(.+)$/m.exec(program);
+  return [...unknownsOf(program).keys(),
+          rank === 2 ? ":panel picture ; ; ; bare" : `:panel picture ; ${xaxis ? xaxis[1].trim() : "index"}`,
+          rank === 2 ? ":add image picture ; origin=upper" : ":add curve picture",
+          ":figure"].join("\n");
+}
+
 // A figures file: "## name" and the lines that draw it. -> {name: text}
 export function sections(text) {
   const out = {}, parts = text.split(/^## (\w+)[ \t]*$/m);

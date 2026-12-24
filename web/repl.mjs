@@ -3,7 +3,7 @@
 // thread, plots.mjs draws.
 import { Session, HELP, functionUnknowns } from "./session.mjs";
 import { pretty, ascii, afterInsert } from "./pretty.mjs";
-import { play, sections } from "./figure-script.mjs";
+import { play, sections, defaultScript } from "./figure-script.mjs";
 import { drawFigure } from "./figure.mjs";
 import { bindings } from "./data.mjs";
 import { drawView, viewsFor, lineChart, heatmap, histogram, scatter, rgbImage, fmt } from "./plots.mjs";
@@ -421,6 +421,11 @@ async function load(name) {
       figureFiles.set(ex.script, f && f.ok ? sections(await f.text()) : {});
     }
     const script = figureFiles.get(ex.script)[name];
+    if (script) text = `${text}\n\n${MARK}\n${script}`;
+  }
+  if (text && !text.includes(MARK)) {
+    // no script of its own: the program's `picture`, if it names one
+    const script = defaultScript(text);
     if (script) text = `${text}\n\n${MARK}\n${script}`;
   }
   preset = { ex, text };

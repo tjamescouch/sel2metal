@@ -217,6 +217,11 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         JSON.stringify([...unknownsOf(program)]) === '[["a",["u"]],["b",["u"]],["g",["v"]],["h",["z"]]]' &&
         JSON.stringify(helpersOf(program).get("g").names) === '["r"]' &&
         JSON.stringify(helpersOf("s = @[v: R -> R] int[t: 0..1] p(t)^2\n  st q(0) = 0\n  where\n    p(t) = v(t) - t\n    q(t) = 2 p(t)\ns via newton").get("s").names) === '["p","q"]');
+  const { defaultScript } = await import("./figure-script.mjs");
+  check("a program with no script gets one that draws its picture, after its selections",
+        defaultScript(program + "\n-- xaxis: n\npicture[i: 0..4] = x[i]\n") === "a\nb\ng\nh\n:panel picture ; n\n:add curve picture\n:figure" &&
+        defaultScript("picture[i: 0..1, j: 0..1] = i + j\n").includes(":add image picture ; origin=upper") &&
+        defaultScript(program) === "" && defaultScript("picture[i: 0..1, j: 0..1, c: 0..2] = i\n") === "");
   const draw = async (script) => {
     const session = new Session();
     session.addProgram(program);
