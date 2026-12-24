@@ -25,16 +25,16 @@
 | what the solver said | `stationary`, max gradient 6.7e-13, constraint violation 1.4e-14 |
 | time | 27.4 ms to solve and draw |
 
-<details><summary>Against sel, case <code>pendulum</code>: sel's time over sel2metal's is 114.6x cold and 155.0x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>pendulum</code>: sel's time over sel2metal's is 122.9x cold and 149.2x warm; the answers agree</summary>
 
 **Against sel: `pendulum`** (a damped pendulum's swing from 2.4 rad over 20 s)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **54.8 ms** | 6.28 s | 0.23 s |
-| warm | **25.6 ms** (best of 3) | 3.96 s | 7.6 ms |
-| sel's time over sel2metal's | cold 114.6x, warm 155.0x | | |
+| cold | **51.1 ms** | 6.28 s | 0.23 s |
+| warm | **26.6 ms** (best of 3) | 3.96 s | 7.6 ms |
+| sel's time over sel2metal's | cold 122.9x, warm 149.2x | | |
 
 - **Agreement:** `PASS: largest difference 4.9e-15, tolerance 1e-03`, against sel's published answer for the same inputs.
 - **What the solver said:** swing: stationary, 9 iterations, max gradient 6.7e-13, constraint violation 1.4e-14.
@@ -46,7 +46,7 @@
 
 </details>
 
-*sel2metal `7f71d9b`, sel `29f6b43`, benchmark run 2026-12-24T13:05Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

@@ -67,10 +67,23 @@ bool graph_has_scan(const IRGraph& g) {
   return false;
 }
 
+// Which processor `auto` picks for one graph. A fixed rule on the graph's
+// shape, so the same program takes the same route on every run. Measured on
+// sel's 33 benchmark cases, each on the CPU and on the GPU:
+//  - Hessian probes one column at a time, and very long graphs, go to the CPU.
+//  - A recurrence goes to the GPU when one step of it carries 2^16 values:
+//    magnet, 102,400 a step, is 6.6x faster there (13.7 s to 2.1 s); flow,
+//    29,241 a step, is 2.2x slower. turing, 32,768 a step, is 2x faster on the
+//    GPU and stays on the CPU: one step's size does not tell it from flow.
+//  - Otherwise the GPU needs 4M multiply-adds of matrix product or an array of
+//    2^18 values (video, 36,864 values, is 2x slower on the GPU).
+constexpr int64_t kAutoGpuScanStepNumel = 65'536;
+constexpr int64_t kAutoGpuNumel = 262'144;
+constexpr int64_t kAutoGpuGemmMacs = 4'000'000;
+
 [[maybe_unused]] bool should_auto_use_metal(const IRGraph& g, bool has_serial_hessian_probes) {
   if (has_serial_hessian_probes) return false;
   if (g.nodes.size() > 900) return false;
-  if (graph_has_scan(g)) return false;
 
   int64_t max_numel = 0;
   int64_t total_gemm_macs = 0;
@@ -98,7 +111,16 @@ bool graph_has_scan(const IRGraph& g) {
       }
     }
   }
-  return (total_gemm_macs >= 4'000'000 || max_numel >= 262'144);
+  if (graph_has_scan(g)) {
+    int64_t step_numel = 0;   // the values one step of the largest recurrence carries
+    for (const auto& n : g.nodes) {
+      if ((n.op == OpKind::Scan || n.op == OpKind::ScanBwd) && !n.shape.empty() && n.shape[0] > 0) {
+        step_numel = std::max(step_numel, shape_numel(n.shape) / n.shape[0]);
+      }
+    }
+    return step_numel >= kAutoGpuScanStepNumel;
+  }
+  return total_gemm_macs >= kAutoGpuGemmMacs || max_numel >= kAutoGpuNumel;
 }
 
 }  // namespace

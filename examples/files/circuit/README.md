@@ -25,7 +25,7 @@
 | what the solver said | `stationary`, max gradient 7.8e-13 |
 | time | 0.16 s to solve and draw |
 
-<details><summary>Against sel, case <code>rectifier</code>: sel's time over sel2metal's is 19.0x cold and 11.5x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>rectifier</code>: sel's time over sel2metal's is 18.8x cold and 11.5x warm; the answers agree</summary>
 
 **Against sel: `rectifier`** (half-wave rectifier transient, 801 time points)
 
@@ -34,7 +34,7 @@
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
 | cold | **0.19 s** | 3.54 s | 0.40 s |
 | warm | **0.16 s** (best of 3) | 1.85 s | 0.17 s |
-| sel's time over sel2metal's | cold 19.0x, warm 11.5x | | |
+| sel's time over sel2metal's | cold 18.8x, warm 11.5x | | |
 
 - **Agreement:** `PASS: largest difference 7.7e-14, tolerance 5e-03`, against sel's published answer for the same inputs.
 - **What the solver said:** tran: stationary, 1204 iterations, max gradient 7.8e-13.
@@ -46,7 +46,7 @@
 
 </details>
 
-*sel2metal `7f71d9b`, sel `29f6b43`, benchmark run 2026-12-24T13:05Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
