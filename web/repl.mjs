@@ -341,7 +341,7 @@ async function load(name) {
     say(`No example called ${name}. The menu lists them.`, "message");
     return;
   }
-  const text = await (await fetch(`./programs/${name}.sel`)).text();
+  if (running) return;
   // an example is a whole program: it starts a session of its own, so that
   // what was there before is not solved again beside it
   session.reset();
@@ -350,9 +350,58 @@ async function load(name) {
   drawTensorList();
   viewing.textContent = "Viewer";
   viewer.replaceChildren(el("div", "none", "Pick a tensor above."));
+  if (ex.seconds === undefined) {
+    await exported(ex);
+    return;
+  }
+  const got = await fetch(ex.program || `./programs/${name}.sel`);
+  if (!got.ok) {
+    say(`Could not fetch ${name}'s program (${got.status}).`, "message");
+    return;
+  }
+  const text = await got.text();
   const action = session.add(text, definitionsOf(text), [], null);
   run(action, { title: `${name}: ${ex.about} (${estimate(ex.seconds)}; click to read the program). It starts a new session.`,
                 seconds: ex.seconds });
+}
+
+// An example this page cannot solve: the tensors a run elsewhere exported,
+// read from `ex.data` (a folder with an index.json and one file a tensor),
+// put in the list and drawn, with the reason it is not solved here.
+async function exported(ex) {
+  const cell = el("div", "cell");
+  cell.append(el("div", "src", `${ex.name}: ${ex.about}`));
+  cell.append(el("div", "note", `Not solved in this tab: ${ex.why || "it has no measured time here"}.`));
+  log.append(cell);
+  if (!ex.data) { scrollDown(); return; }
+  const results = el("div", "results");
+  cell.append(el("div", "note", "These are the tensors exported when it was solved by sel, in float32 (volumes in 8 bits)."), results);
+  let index;
+  try {
+    index = await (await fetch(`${ex.data}/index.json`)).json();
+  } catch {
+    cell.append(el("div", "message", "Its exported tensors could not be fetched."));
+    return;
+  }
+  const bin = async (file, dtype) => {
+    const buf = await (await fetch(`${ex.data}/${file}`)).arrayBuffer();
+    return dtype === "uint8" ? new Uint8Array(buf) : new Float32Array(buf);
+  };
+  for (const e of index.entries) {
+    if (e.error) continue;
+    let data;
+    if ("value" in e) data = Float64Array.of(Number(e.value));
+    else {
+      const raw = await bin(e.file, e.dtype);
+      data = e.dtype === "uint8" ? Float64Array.from(raw, (v) => e.lo + (v / 255) * (e.hi - e.lo))
+                                 : Float64Array.from(raw);
+    }
+    const t = { key: e.key, name: e.key, origin: `[exported, ${e.origin || e.role}]`,
+                shape: "value" in e ? [] : e.shape, data };
+    keep(t);
+    results.append(tensorCard(t, null));
+  }
+  scrollDown();
 }
 
 function definitionsOf(text) {
@@ -450,7 +499,8 @@ try {
   examples = await (await fetch("./examples.json")).json();
   const groups = new Map();
   for (const ex of examples) {
-    const g = ex.seconds >= 5 ? "Long-running" : ex.section;
+    const g = ex.seconds === undefined ? "Not solved here: exported tensors" :
+              ex.seconds >= 5 ? "Long-running" : ex.section;
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g).push(ex);
   }
@@ -458,7 +508,7 @@ try {
     const og = document.createElement("optgroup");
     og.label = name;
     for (const ex of list) {
-      const o = el("option", "", `${ex.name}: ${estimate(ex.seconds)}`);
+      const o = el("option", "", ex.seconds === undefined ? ex.name : `${ex.name}: ${estimate(ex.seconds)}`);
       o.value = ex.name;
       og.append(o);
     }
@@ -470,3 +520,6 @@ try {
 say("sel, solved in this tab. Type a definition and press Enter, or pick an example. :help lists what else there is.\n" +
     "Times beside the examples were measured on one machine (an M3 Ultra, on the CPU); yours will differ.");
 prompt.focus();
+// ?ex=<name> opens that example
+const asked = new URLSearchParams(location.search).get("ex");
+if (asked) load(asked);
