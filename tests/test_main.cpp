@@ -1676,6 +1676,44 @@ void test_certification_fuzz() {
 
 // The FORCE_GPU_COMPUTATION contract, checked in both builds: a tiny problem
 // that `auto` would send to the CPU, and a request for the CPU itself.
+// What `auto` does with a recurrence and with a plain array, by size. The
+// sizes are the benchmark's: magnet carries 102,400 values a step and is 6.6x
+// faster on the GPU, flow carries 29,241 and is 2.2x slower there, and video's
+// 36,864-value arrays are 2x slower there.
+void test_auto_routes_a_recurrence_by_the_size_of_one_step() {
+  if (built_to_force_gpu() || !metal_gpu_available()) return;
+  auto backend_of = [](const std::string& src) {
+    LowerOptions lo;
+    lo.target_name = "y";
+    return execute_sel_program(src, {}, lo, RunOptions{}).at(0).active_backend;
+  };
+  auto recurrence = [](int n) {
+    const std::string N = std::to_string(n);
+    return "x0[i: 0.." + N + "] = i / " + N + "\n"
+           "X[t: 0..3] = 0.5 X[t-1] + 0.1\n"
+           "X[0] = x0\n"
+           "y[i: 0.." + N + "] = X[3, i]\n";
+  };
+  const std::string cpu = backend_name(EvalBackend::CpuRef);
+  CHECK(backend_of(recurrence(102399)).rfind("metal-df64", 0) == 0);   // magnet's step
+  CHECK(backend_of(recurrence(29240)) == cpu);                         // flow's step
+  CHECK(backend_of(recurrence(87)) == cpu);                            // lqr's size
+  // the same answer on either route
+  {
+    LowerOptions lo;
+    lo.target_name = "y";
+    auto g = execute_sel_program(recurrence(102399), {}, lo, RunOptions{}).at(0);
+    auto c = execute_sel_program(recurrence(102399), {}, lo, cpu_run_opts()).at(0);
+    CHECK(g.value.size() == c.value.size());
+    double worst = 0.0;
+    for (size_t i = 0; i < c.value.size(); ++i) worst = std::max(worst, std::abs(g.value[i] - c.value[i]));
+    CHECK(worst <= 1e-12);
+  }
+  // no recurrence: an array of video's size stays on the CPU, a large one does not
+  CHECK(backend_of("y[i: 0..36863] = sin(i / 100)\n") == cpu);
+  CHECK(backend_of("y[i: 0..299999] = sin(i / 100)\n").rfind("metal-df64", 0) == 0);
+}
+
 void test_force_gpu_build_has_no_route_to_the_cpu() {
   const char* src = "f = @[x] (x - 3)^2 + 1\n";
   auto prog = compile_sel_source(src);
@@ -3375,6 +3413,7 @@ int main() {
              test_published_pages_say_how_they_ran);
     run_test("Ordinary build: small graphs go to the CPU (FORCE_GPU_COMPUTATION off)",
              test_force_gpu_build_has_no_route_to_the_cpu);
+    run_test("auto routes a recurrence by the size of one step", test_auto_routes_a_recurrence_by_the_size_of_one_step);
     run_test("A weight applied across a batch is one product, not a copy per position",
              test_weight_applied_across_a_batch_is_not_copied);
     run_test("CPU executor: permutes, broadcasts and transposed products match the index formula",

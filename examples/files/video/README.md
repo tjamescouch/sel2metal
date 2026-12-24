@@ -27,16 +27,16 @@ Photo credit: the portrait is the official U.S. Navy photograph of Commodore Gra
 | what the solver said | `stationary`, max gradient 2.2e-14 |
 | time | 0.30 s to solve and draw |
 
-<details><summary>Against sel, case <code>video</code>: sel's time over sel2metal's is 3.5x cold and 2.9x warm; the answers agree; own inputs, not sel's</summary>
+<details><summary>Against sel, case <code>video</code>: sel's time over sel2metal's is 3.4x cold and 2.9x warm; the answers agree; own inputs, not sel's</summary>
 
 **Against sel: `video`** (Horn-Schunck optical flow, one frame pair (73,728 unknowns))
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **1.14 s** | 3.98 s | 0.49 s |
+| cold | **1.16 s** | 3.98 s | 0.49 s |
 | warm | **1.11 s** (best of 3) | 3.23 s | 0.23 s |
-| sel's time over sel2metal's | cold 3.5x, warm 2.9x | | |
+| sel's time over sel2metal's | cold 3.4x, warm 2.9x | | |
 
 - **Agreement:** `PASS: largest difference 1.4e-08, tolerance 1e-03`, against a C++ reference in `tools/make_gallery.mm`, on sel2metal's own inputs.
 - **What the solver said:** flow: stationary, 494 iterations, max gradient 2.1e-14.
@@ -49,7 +49,7 @@ Photo credit: the portrait is the official U.S. Navy photograph of Commodore Gra
 
 </details>
 
-*sel2metal `7f71d9b`, sel `29f6b43`, benchmark run 2026-12-24T13:05Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

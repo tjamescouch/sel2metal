@@ -27,16 +27,16 @@
 | what the solver said | `stationary`, max gradient 1.1e-15 |
 | time | 0.53 s to solve and draw |
 
-<details><summary>Against sel, case <code>schmitt</code>: sel's time over sel2metal's is 13.2x cold and 20.0x warm; the answers agree</summary>
+<details><summary>Against sel, case <code>schmitt</code>: sel's time over sel2metal's is 20.3x cold and 20.0x warm; the answers agree</summary>
 
 **Against sel: `schmitt`** (switching waveform of a comparator and a Schmitt trigger)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **0.95 s** | 12.4 s | 0.31 s |
+| cold | **0.61 s** | 12.4 s | 0.31 s |
 | warm | **0.53 s** (best of 3) | 10.6 s | 81.7 ms |
-| sel's time over sel2metal's | cold 13.2x, warm 20.0x | | |
+| sel's time over sel2metal's | cold 20.3x, warm 20.0x | | |
 
 - **Agreement:** `PASS: largest difference 4.6e-13, tolerance 5e-02`, against sel's published answer for the same inputs.
 - **What the solver said:** plain: stationary, 256 iterations, max gradient 6.3e-15; schmitt: stationary, 1503 iterations, max gradient 1.1e-15.
@@ -49,7 +49,7 @@
 
 </details>
 
-*sel2metal `7f71d9b`, sel `29f6b43`, benchmark run 2026-12-24T13:05Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math
