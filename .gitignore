@@ -27,3 +27,4 @@ build-wasm-fault/
 web/sel2metal-wasm.mjs
 web/sel2metal-wasm.wasm
 web/expected.json
+build-webgpu/

@@ -20,6 +20,28 @@ jobs:
           else
             make test
           fi
+      # The WebGPU backend, on Dawn (pinned release), on this runner's GPU:
+      # every WGSL kernel against the CPU reference.
+      - name: WebGPU backend against the CPU reference (Dawn, pinned)
+        env:
+          DAWN_TAG: v20261223.164059
+          DAWN_NAME: Dawn-5f44e9a4bbf8a56a2829486be47347f532fe0df6-macos-latest-Release
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/dawn.tar.gz" \
+            "https://github.com/google/dawn/releases/download/$DAWN_TAG/$DAWN_NAME.tar.gz"
+          tar -xzf "$RUNNER_TEMP/dawn.tar.gz" -C "$RUNNER_TEMP"
+          make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" -j4
+          if system_profiler SPDisplaysDataType 2>/dev/null | grep -qi "Metal"; then
+            SEL2METAL_REQUIRE_WEBGPU=1 make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" test
+            ./build-webgpu/sel2metal run examples/ols.sel --backend webgpu-f32 | tee /tmp/wg.out
+            grep -q 'backend: "webgpu-f32 (' /tmp/wg.out
+          else
+            make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" test
+          fi
+          if ./build/sel2metal run examples/ols.sel --backend webgpu-f32 > /tmp/nowg.out 2>&1; then
+            echo "ERROR: a build without WEBGPU=1 ran webgpu-f32"; exit 1
+          fi
+          grep -q 'no WebGPU execution backend' /tmp/nowg.out
 
   # The same sources with no Apple framework: the CPU reference on Linux,
   # linked with OpenBLAS and LAPACK. No Metal, so no GPU check here.

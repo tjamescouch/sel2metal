@@ -63,6 +63,21 @@ else
 CORE_CPP += src/cuda_stub.cpp
 endif
 
+# make WEBGPU=1 DAWN=<dir> <target>: adds the WebGPU backend (webgpu-f32),
+# run through Dawn, Chrome's WebGPU implementation. DAWN is an unpacked Dawn
+# release (github.com/google/dawn/releases: include/ and lib/libwebgpu_dawn.a).
+# It builds into build-webgpu/ and is otherwise the ordinary build, so on a
+# Mac it has Metal and Accelerate too. Without WEBGPU=1 the backend is a stub
+# that refuses by name, and WGSL is still emitted.
+ifeq ($(WEBGPU),1)
+ifeq ($(DAWN),)
+$(error WEBGPU=1 needs DAWN=<an unpacked Dawn release>)
+endif
+CORE_CPP += src/webgpu_runtime.cpp
+else
+CORE_CPP += src/webgpu_stub.cpp
+endif
+
 CORE_MM  := \
 	src/data_loader.mm \
 	src/metal_runtime.mm
@@ -121,6 +136,18 @@ OBJCXXFLAGS := $(CXXFLAGS) -x c++
 LINK        := $(CXX) $(CXXFLAGS)
 else
 LINK        := $(OBJCXX) $(OBJCXXFLAGS)
+endif
+
+ifeq ($(WEBGPU),1)
+BUILD       := $(BUILD)-webgpu
+CXXFLAGS    += -I$(DAWN)/include
+OBJCXXFLAGS += -I$(DAWN)/include
+LDFLAGS     += $(DAWN)/lib/libwebgpu_dawn.a
+ifeq ($(shell uname -s),Darwin)
+LDFLAGS     += -framework IOKit -framework IOSurface -framework QuartzCore -framework CoreFoundation
+else
+LDFLAGS     += -ldl -lpthread
+endif
 endif
 
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(CORE_CPP)) \

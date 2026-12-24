@@ -17,6 +17,7 @@ enum class EvalBackend {
   CudaDF64,   // NVIDIA CUDA GPU double-float (~48-bit mantissa via hardware FMA)
   CudaF32,    // NVIDIA CUDA GPU native IEEE-754 float32 (register-tiled 64x64/32x32 GEMM)
   CudaTC,     // NVIDIA CUDA GPU Tensor Core AMP (FP16 wmma -> FP32 accumulate, FP32 master state)
+  WebGpuF32,  // WebGPU (Dawn, or a browser) native float32; never chosen by Auto
   CpuRef,     // Accelerate / OpenBLAS IEEE-754 float64 reference
 };
 

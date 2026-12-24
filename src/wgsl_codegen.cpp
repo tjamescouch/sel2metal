@@ -9,7 +9,8 @@
 //     first element, and "finite" is |a| <= the largest float32.
 //   - pow of a negative base is not defined; s_pow gives what powf gives for
 //     a whole exponent.
-//   - No erf, log1p or expm1: they are written out below.
+//   - No erf, log1p or expm1: they are written out below, the last two as
+//     series near zero.
 //   - A dispatch is at most 65535 groups a dimension; past that the second
 //     dimension is used and the kernel folds the two into one index.
 #include "wgsl_codegen.hpp"
@@ -64,21 +65,21 @@ void emit_preamble(std::ostringstream& os) {
         "  let e = exp(a);\n"
         "  return e / (1.0 + e);\n"
         "}\n"
-        // log(1 + a) without losing a small a: the error made in forming
-        // 1 + a is the same in log(u) and in u - 1, and divides out
+        // log(1 + a) and exp(a) - 1 lose a small a's digits in float32. Near
+        // zero they are their series, which costs no cancellation. (The
+        // usual correction, log(u) * a / (u - 1), does not survive a shader
+        // compiler: Metal's simplifies a / (u - 1) to 1.)
         "fn s_log1p(a : f32) -> f32 {\n"
-        "  let u = 1.0 + a;\n"
-        "  if (u == 1.0) { return a; }\n"
-        "  if (u - 1.0 == u) { return log(u); }\n"
-        "  return log(u) * a / (u - 1.0);\n"
+        "  if (abs(a) < 0.05) {\n"
+        "    return a * (1.0 + a * (-0.5 + a * (0.33333334 + a * (-0.25 + a * (0.2 - a * 0.16666667)))));\n"
+        "  }\n"
+        "  return log(1.0 + a);\n"
         "}\n"
         "fn s_expm1(a : f32) -> f32 {\n"
-        "  let u = exp(a);\n"
-        "  if (u == 1.0) { return a; }\n"
-        "  let um = u - 1.0;\n"
-        "  if (um == -1.0) { return -1.0; }\n"
-        "  if (um == u) { return u; }\n"
-        "  return um * a / log(u);\n"
+        "  if (abs(a) < 0.05) {\n"
+        "    return a * (1.0 + a * (0.5 + a * (0.16666667 + a * (0.041666668 + a * 0.008333334))));\n"
+        "  }\n"
+        "  return exp(a) - 1.0;\n"
         "}\n"
         "fn s_softplus(a : f32) -> f32 { return max(a, 0.0) + s_log1p(exp(-abs(a))); }\n"
         // powf's answers where WGSL's pow has none: a negative base with a
