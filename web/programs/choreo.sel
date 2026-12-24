@@ -1,0 +1,26 @@
+n    = 3
+K    = 8
+M    = 96
+soft = 1e-12
+
+a0[k: 0..K-1] = select(k, 0, 1.2)
+b0[k: 0..K-1] = select(k - 1, 0, 0.55)
+
+t[m: 0..M-1] = 2 pi m / M
+
+action(A, B) = (n / 2) * mean(dX^2 + dY^2)
+             + (n / 2) * (+[d: 1..n-1] mean(gap(d)^(-1/2)))
+  where dX[m: 0..M-1] = +[k: 0..K-1] -(k + 1) A[k] sin((k + 1) t[m])
+        dY[m: 0..M-1] = +[k: 0..K-1]  (k + 1) B[k] cos((k + 1) t[m])
+        cx(d)[m: 0..M-1] = +[k: 0..K-1] A[k] cos((k + 1) (t[m] + 2 pi d / n))
+        cy(d)[m: 0..M-1] = +[k: 0..K-1] B[k] sin((k + 1) (t[m] + 2 pi d / n))
+        gap(d)[m: 0..M-1] = (cx(0)[m] - cx(d)[m])^2
+                          + (cy(0)[m] - cy(d)[m])^2 + soft
+
+orbit = @[A: [K], B: [K]] action(A, B)
+
+orbit via lbfgs start A: a0, B: b0
+
+picture[m: 0..M-1, c: 0..1] =
+  select(c, +[k: 0..K-1] B[k] sin((k + 1) 2 pi m / M),
+            +[k: 0..K-1] A[k] cos((k + 1) 2 pi m / M))

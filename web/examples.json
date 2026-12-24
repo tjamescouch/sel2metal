@@ -1,0 +1,218 @@
+[
+ {
+  "name": "arbitrage",
+  "section": "Geometry and motion",
+  "about": "free money in a table of currency quotes, or the fair prices that prove there is none.",
+  "seconds": 0.0
+ },
+ {
+  "name": "elastica",
+  "section": "Geometry and motion",
+  "about": "Euler buckling as a constrained selection: above λ c = π² the straight rod is a constrained…",
+  "seconds": 0.0
+ },
+ {
+  "name": "catenoid",
+  "section": "Geometry and motion",
+  "about": "the soap film between two rings, swept across the Goldschmidt exchange to the existence limit; past it the…",
+  "seconds": 0.1
+ },
+ {
+  "name": "nosecone",
+  "section": "Geometry and motion",
+  "about": "the oldest problem in the calculus of variations, with the famous flat-nose shoulder solved as a scalar…",
+  "seconds": 0.1
+ },
+ {
+  "name": "tsp",
+  "section": "Geometry and motion",
+  "about": "the travelling salesman by annealed elastic net: a continuous relaxation of a combinatorial problem,…",
+  "seconds": 0.1
+ },
+ {
+  "name": "heavyfilm",
+  "section": "Geometry and motion",
+  "about": "a soap film under gravity, loaded until no film can hang; SEL certifies k = 1.99 and refuses 2.00.",
+  "seconds": 0.2
+ },
+ {
+  "name": "routes",
+  "section": "Geometry and motion",
+  "about": "homotopy classes as starts: one functional, four seeded selections, three stable routes.",
+  "seconds": 0.2
+ },
+ {
+  "name": "allencahn",
+  "section": "Geometry and motion",
+  "about": "two phases forced to meet: the bridge is certified positive-definite, and the bare double well's u = 0…",
+  "seconds": 0.4
+ },
+ {
+  "name": "nurbs",
+  "section": "Geometry and motion",
+  "about": "rational NURBS surface fitting in one argmin: optimise a 7x6 bicubic control net and its rational weights…",
+  "seconds": 0.9
+ },
+ {
+  "name": "schwarz",
+  "section": "Geometry and motion",
+  "about": "differentiable marching tetrahedra, no lookup table: minimise the area of the extracted surface and triply…",
+  "seconds": 6.7
+ },
+ {
+  "name": "dualcontour",
+  "section": "Geometry and motion",
+  "about": "an isosurface as one argmin: every cell's vertex is the least-squares point of its crossing-edge tangent…",
+  "seconds": 39.0
+ },
+ {
+  "name": "denoise",
+  "section": "Imaging",
+  "about": "the denoising family, one line apart; L1 fidelity shrugs off the impulses that pockmark every L2 method.",
+  "seconds": 0.6
+ },
+ {
+  "name": "thinfilm",
+  "section": "Imaging",
+  "about": "the colours of a soap film: interference at 36 wavelengths, as a 512 by 512 picture",
+  "seconds": 1.7
+ },
+ {
+  "name": "lqr",
+  "section": "Learning",
+  "about": "finite-horizon optimal control as one argmin: a double integrator driven to the origin, the trajectory…",
+  "seconds": 0.1
+ },
+ {
+  "name": "kan",
+  "section": "Learning",
+  "about": "a 27-parameter Kolmogorov–Arnold network recovers every part of exp(sin(pi x) + y²) as a readable curve.",
+  "seconds": 1.4
+ },
+ {
+  "name": "overdrive",
+  "section": "Learning",
+  "about": "a Tube Screamer-style op-amp diode clipper, the whole cycle as one KCL least-squares selection with a…",
+  "seconds": 3.6
+ },
+ {
+  "name": "schmitt",
+  "section": "Learning",
+  "about": "a plain inverting gate and a Schmitt trigger on the same slow noisy ramp, both gate ODEs solved whole; the…",
+  "seconds": 5.9
+ },
+ {
+  "name": "reforming",
+  "section": "Physics and PDEs",
+  "about": "chemical equilibrium without writing a reaction: methane and steam settle at the composition with the…",
+  "seconds": 0.0
+ },
+ {
+  "name": "ring",
+  "section": "Physics and PDEs",
+  "about": "sixteen coupled sites in a circle: the state of least energy, and every other level, from one eigen solve.",
+  "seconds": 0.0
+ },
+ {
+  "name": "bell",
+  "section": "Physics and PDEs",
+  "about": "the bead-loaded string: three eigenmodes by deflation, the witness objective is ½ω², and the solved…",
+  "seconds": 0.1
+ },
+ {
+  "name": "choreo",
+  "section": "Physics and PDEs",
+  "about": "three bodies, one curve: the figure-eight as a strict local minimum of the action, seed-selected. Fourier…",
+  "seconds": 0.1
+ },
+ {
+  "name": "pendulum",
+  "section": "Physics and PDEs",
+  "about": "an ODE as an argmin.",
+  "seconds": 0.1
+ },
+ {
+  "name": "schrodinger",
+  "section": "Physics and PDEs",
+  "about": "eigenstates as selections: argmin ⟨ψ|H|ψ⟩ st ‖ψ‖ = 1, excited states by one more constraint.",
+  "seconds": 0.1
+ },
+ {
+  "name": "vortex",
+  "section": "Physics and PDEs",
+  "about": "the Burgers–Rott vortex family of the 3D Navier–Stokes equations, at three viscosities.",
+  "seconds": 0.1
+ },
+ {
+  "name": "blowup",
+  "section": "Physics and PDEs",
+  "about": "finite-time blow-up of u t = u xx + u³: profile and quantized eigenvalue solved jointly.",
+  "seconds": 0.2
+ },
+ {
+  "name": "hydrogen",
+  "section": "Physics and PDEs",
+  "about": "the real atom: solve the radial functional, then read off the experiments by unit conversion alone.",
+  "seconds": 0.2
+ },
+ {
+  "name": "soapfilm",
+  "section": "Physics and PDEs",
+  "about": "the minimal surface pinned to a wavy wire. The whole problem is three lines",
+  "seconds": 0.2
+ },
+ {
+  "name": "tunneling",
+  "section": "Physics and PDEs",
+  "about": "a 2×10⁻¹⁷ tunnelling splitting read off float64 witnesses: Herring's boundary-flux formula as one sel…",
+  "seconds": 0.2
+ },
+ {
+  "name": "qbounce",
+  "section": "Physics and PDEs",
+  "about": "a neutron bouncing on a mirror under gravity: quantum states tens of micrometres tall, the system the ILL…",
+  "seconds": 0.4
+ },
+ {
+  "name": "solitons",
+  "section": "Physics and PDEs",
+  "about": "four solitons from high energy physics, solved as classical fields, each the least-energy field with its…",
+  "seconds": 1.2
+ },
+ {
+  "name": "stokes",
+  "section": "Physics and PDEs",
+  "about": "least dissipation st div(u) = 0 : a constraint on a continuum.",
+  "seconds": 2.8
+ },
+ {
+  "name": "aufbau",
+  "section": "Physics and PDEs",
+  "about": "the shells, and why 4s fills before 3d: one selection per (n, l), orthogonal to the states below;…",
+  "seconds": 12.0
+ },
+ {
+  "name": "bec",
+  "section": "Physics and PDEs",
+  "about": "a Bose-Einstein condensate: the ground state of the Gross-Pitaevskii energy in a trap",
+  "seconds": 83.0
+ },
+ {
+  "name": "optimizers",
+  "section": "Solvers and machinery",
+  "about": "optimizers written in SEL ( via rule(step) ), raced down the Rosenbrock valley.",
+  "seconds": 0.0
+ },
+ {
+  "name": "wells",
+  "section": "Solvers and machinery",
+  "about": "twelve starts, twelve certified answers, three valleys: what a certificate does and does not say.",
+  "seconds": 0.0
+ },
+ {
+  "name": "chirp",
+  "section": "Solvers and machinery",
+  "about": "the residuals of a one-mode fit name the mode it is missing; the second fit leaves only the ripple.",
+  "seconds": 0.1
+ }
+]

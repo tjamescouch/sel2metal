@@ -1,0 +1,16 @@
+H  = 40
+A  = [[1, 0.1], [0, 1]]
+B  = [[0.005], [0.1]]
+Q  = [[10, 0], [0, 1]]
+R  = [[0.5]]
+Qf = [[50, 0], [0, 10]]
+x0 = [1.0, 0.0]
+
+lqr = @[u: [H, 1]]
+  (+[t] (x[t+1] . (Q x[t+1]) + u[t] . (R u[t]))) + x[H] . (Qf x[H])
+  where x[t: 0..H] = A x[t-1] + B u[t-1], x[0] = x0
+
+lqr via newton
+
+picture[t: 0..H] = A picture[t-1] + B u[t-1]
+picture[0] = x0

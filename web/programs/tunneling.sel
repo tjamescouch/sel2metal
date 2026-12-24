@@ -1,0 +1,23 @@
+a = 2.0
+Vw(x) = (x^2 - a^2)^2 / 8
+dpsi(u) = \x. '[x] u(x)
+
+gs(x)  = exp(-a x^2 / 2)
+sw0(x) = gs(x - a) + gs(x + a)
+sw1(x) = gs(x - a) - gs(x + a)
+
+w0 = @[v0: R -> R]
+  int[x: -6..6] (0.5 dpsi(v0)(x)^2 + Vw(x) v0(x)^2)
+  st int[x: -6..6] v0(x)^2 = 1
+w0 via newton disc v0: cheb(96) quad 128 start v0: sw0
+
+w1 = @[v1: R -> R]
+  int[x: -6..6] (0.5 dpsi(v1)(x)^2 + Vw(x) v1(x)^2)
+  st int[x: -6..6] v1(x)^2 = 1,
+     int[x: -6..6] v1(x) v0(x) = 0
+w1 via newton disc v1: cheb(96) quad 128 start v1: sw1
+
+split = v0(0.0) * dpsi(v1)(0.0) / (2 * int[x: 0.0..6.0] v0(x) v1(x))
+
+parity0 = int[x: -6..6] v0(x) v0(0 - x)
+parity1 = int[x: -6..6] v1(x) v1(0 - x)

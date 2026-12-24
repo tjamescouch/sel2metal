@@ -1,0 +1,28 @@
+omega = 0.88
+g = 80.0
+
+bec = @[u: (R, R) -> R, v: (R, R) -> R]
+  int[x: -6..6, y: -6..6] (
+    0.5 * (dx(u)(x, y)^2 + dy(u)(x, y)^2 + dx(v)(x, y)^2 + dy(v)(x, y)^2)
+    + 0.5 * (x^2 + y^2) * (u(x, y)^2 + v(x, y)^2)
+    + 0.5 * g * (u(x, y)^2 + v(x, y)^2)^2
+    - omega * (u(x, y) * (x * dy(v)(x, y) - y * dx(v)(x, y))
+               - v(x, y) * (x * dy(u)(x, y) - y * dx(u)(x, y)))
+  )
+  st int[x: -6..6, y: -6..6] (u(x, y)^2 + v(x, y)^2) = 1
+
+re2(x, y) = x^2 - y^2
+im2(x, y) = 2 x y
+re4(x, y) = re2(x, y)^2 - im2(x, y)^2
+im4(x, y) = 2 re2(x, y) im2(x, y)
+re8(x, y) = re4(x, y)^2 - im4(x, y)^2
+im8(x, y) = 2 re4(x, y) im4(x, y)
+env(x, y) = 0.001 exp(-(x^2 + y^2) / 4)
+su(x, y) = env(x, y) (re8(x, y) - 2.3^7 x)
+sv(x, y) = env(x, y) (im8(x, y) - 2.3^7 y)
+
+bec via lbfgs >> lbfgs >> lbfgs disc u: cheb(34, 34), v: cheb(34, 34) quad 50
+  start u: su, v: sv
+
+picture[i: 0..120, j: 0..120] = u(xi, yj)^2 + v(xi, yj)^2
+  where xi = -6 + 12 i / 120, yj = -6 + 12 j / 120

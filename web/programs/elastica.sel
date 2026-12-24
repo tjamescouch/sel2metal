@@ -1,0 +1,12 @@
+lam = 10.5
+
+elastica = @[th: R -> R]
+  int[s: 0.0..1.0] (0.5 * thp(s)^2 + lam * cos(th(s)))
+  st int[s: 0.0..1.0] sin(th(s)) = 0.0
+  where thp(s) = '[s] th(s)
+
+elastica via newton disc th: cheb(20) quad 48
+
+-- xaxis: arc length s
+picture[i: 0..240] = th(i / 240)
+picture_x[i: 0..240] = i / 240

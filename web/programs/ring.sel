@@ -1,0 +1,9 @@
+n = 16
+idx = linspace(0, n - 1, n)
+K[i, j] = (2.0 + 0.6 * cos(2 * pi * idx[i] / n)) * (idx[i] = idx[j])
+        - (abs(idx[i] - idx[j]) = 1)
+        - 0.5 * (abs(idx[i] - idx[j]) = n - 1)
+        - 0.15 * cos(0.7 * (idx[i] + idx[j]))
+
+ground = @[v: [n]] v . (K v) st v . v = 1
+ground via eigen

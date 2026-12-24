@@ -8,11 +8,14 @@
 //     page's GPU (the module built with WEBGPU=1 only)
 //     {"ok": true, "backend": "cpu-wasm-f64", "results": [
 //        {"name", "status", "backend", "solver", "objective", "grad_inf",
-//         "iterations", "evals", "shape", "numel", "witness"} ...]}
+//         "iterations", "evals", "shape", "numel", "kind", "params",
+//         "witness"} ...]}
 //     {"ok": false, "refused": true|false, "message": "..."}
 //   sel2metal_value(i), sel2metal_value_len(i): the i-th result's numbers,
 //     float64, read straight out of the module's memory. Valid until the
 //     next sel2metal_run.
+#include <emscripten.h>
+
 #include <cmath>
 #include <cstdio>
 #include <sstream>
@@ -64,6 +67,67 @@ std::string failure(bool refused, const std::string& message) {
          ", \"message\": " + quoted(message) + "}";
 }
 
+// One result, as the JSON the page reads.
+std::string result_json(const TargetResult& r) {
+  std::ostringstream os;
+  os << "{\"name\": " << quoted(r.name) << ", \"status\": " << quoted(r.status)
+     << ", \"backend\": " << quoted(r.active_backend) << ", \"solver\": "
+     << quoted(r.solver_chain);
+  if (r.kind != TaskKind::Evaluate) {
+    os << ", \"objective\": " << number(r.objective) << ", \"grad_inf\": "
+       << number(r.grad_inf_norm) << ", \"iterations\": " << r.iterations
+       << ", \"evals\": " << r.eval_calls;
+  }
+  os << ", \"shape\": [";
+  for (size_t d = 0; d < r.value_shape.size(); ++d) os << (d ? ", " : "") << r.value_shape[d];
+  os << "], \"numel\": " << r.value.size() << ", \"kind\": "
+     << quoted(r.kind == TaskKind::Evaluate ? "value" : "selection") << ", \"params\": [";
+  // every unknown of a selection, by name: `value` holds only the first
+  for (size_t p = 0; p < r.params.size(); ++p) {
+    os << (p ? ", " : "") << "{\"name\": " << quoted(r.params[p].name) << ", \"shape\": [";
+    for (size_t d = 0; d < r.params[p].shape.size(); ++d) {
+      os << (d ? ", " : "") << r.params[p].shape[d];
+    }
+    os << "], \"numel\": " << r.params[p].values.size() << "}";
+  }
+  os << "], \"witness\": " << quoted(format_target_result(r)) << "}";
+  return os.str();
+}
+
+// While a program runs, the page is told what the solver is doing: at most
+// ten times a second {"target", "evals", "objective"}, and for every target
+// as it finishes {"done": true, "result": {...}}. During that second call
+// the finished result is result -1 to sel2metal_value and sel2metal_param,
+// so the page can draw it before the rest of the program is done.
+EM_JS(void, sel2metal_post_progress, (const char* json), {
+  if (Module["onProgress"]) Module["onProgress"](UTF8ToString(json));
+});
+
+const TargetResult* g_live = nullptr;
+double g_last_post = -1e300;
+
+void watch(const Progress& p) {
+  if (p.result) {
+    g_live = p.result;
+    const std::string j = "{\"done\": true, \"result\": " + result_json(*p.result) + "}";
+    sel2metal_post_progress(j.c_str());
+    g_live = nullptr;
+    return;
+  }
+  const double now = emscripten_get_now();
+  if (now - g_last_post < 100.0) return;
+  g_last_post = now;
+  const std::string j = "{\"done\": false, \"target\": " + quoted(p.target) + ", \"evals\": " +
+                        std::to_string(p.evals) + ", \"objective\": " + number(p.objective) + "}";
+  sel2metal_post_progress(j.c_str());
+}
+
+const TargetResult* result_at(int i) {
+  if (i == -1) return g_live;
+  if (i < 0 || static_cast<size_t>(i) >= g_results.size()) return nullptr;
+  return &g_results[static_cast<size_t>(i)];
+}
+
 // "red, green blue" -> {"red", "green", "blue"}
 std::vector<std::string> split_names(const char* s) {
   std::vector<std::string> out;
@@ -87,6 +151,7 @@ extern "C" {
 const char* sel2metal_run(const char* source, const char* targets, int seed,
                           const char* backend) {
   g_results.clear();
+  set_progress_observer(watch);
   try {
     LowerOptions lopts;
     std::vector<std::string> names = split_names(targets);
@@ -113,22 +178,7 @@ const char* sel2metal_run(const char* source, const char* targets, int seed,
     std::ostringstream os;
     os << "{\"ok\": true, \"backend\": " << quoted(g_results[0].active_backend)
        << ", \"results\": [";
-    for (size_t i = 0; i < g_results.size(); ++i) {
-      const TargetResult& r = g_results[i];
-      if (i) os << ", ";
-      os << "{\"name\": " << quoted(r.name) << ", \"status\": " << quoted(r.status)
-         << ", \"backend\": " << quoted(r.active_backend) << ", \"solver\": "
-         << quoted(r.solver_chain);
-      if (r.kind != TaskKind::Evaluate) {
-        os << ", \"objective\": " << number(r.objective) << ", \"grad_inf\": "
-           << number(r.grad_inf_norm) << ", \"iterations\": " << r.iterations
-           << ", \"evals\": " << r.eval_calls;
-      }
-      os << ", \"shape\": [";
-      for (size_t d = 0; d < r.value_shape.size(); ++d) os << (d ? ", " : "") << r.value_shape[d];
-      os << "], \"numel\": " << r.value.size() << ", \"witness\": "
-         << quoted(format_target_result(r)) << "}";
-    }
+    for (size_t i = 0; i < g_results.size(); ++i) os << (i ? ", " : "") << result_json(g_results[i]);
     os << "]}";
     g_json = os.str();
   } catch (const RefuseError& e) {
@@ -142,13 +192,26 @@ const char* sel2metal_run(const char* source, const char* targets, int seed,
 }
 
 const double* sel2metal_value(int i) {
-  if (i < 0 || static_cast<size_t>(i) >= g_results.size()) return nullptr;
-  return g_results[static_cast<size_t>(i)].value.data();
+  const TargetResult* r = result_at(i);
+  return r ? r->value.data() : nullptr;
 }
 
 int sel2metal_value_len(int i) {
-  if (i < 0 || static_cast<size_t>(i) >= g_results.size()) return 0;
-  return static_cast<int>(g_results[static_cast<size_t>(i)].value.size());
+  const TargetResult* r = result_at(i);
+  return r ? static_cast<int>(r->value.size()) : 0;
+}
+
+// The k-th unknown of the i-th result (a selection's), and its length.
+const double* sel2metal_param(int i, int k) {
+  const TargetResult* r = result_at(i);
+  if (!r || k < 0 || static_cast<size_t>(k) >= r->params.size()) return nullptr;
+  return r->params[static_cast<size_t>(k)].values.data();
+}
+
+int sel2metal_param_len(int i, int k) {
+  const TargetResult* r = result_at(i);
+  if (!r || k < 0 || static_cast<size_t>(k) >= r->params.size()) return 0;
+  return static_cast<int>(r->params[static_cast<size_t>(k)].values.size());
 }
 
 }  // extern "C"

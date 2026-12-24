@@ -180,7 +180,7 @@ $(BUILD)/api.o: portable/wasm/api.cpp | $(BUILD)
 $(WEB_MODULE): $(CORE_OBJS) $(BUILD)/api.o
 	$(CXX) $(CXXFLAGS) $^ -sUSE_ZLIB=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB \
 	  -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker,node --no-entry \
-	  -sEXPORTED_FUNCTIONS=_sel2metal_run,_sel2metal_value,_sel2metal_value_len,_malloc,_free \
+	  -sEXPORTED_FUNCTIONS=_sel2metal_run,_sel2metal_value,_sel2metal_value_len,_sel2metal_param,_sel2metal_param_len,_malloc,_free \
 	  -sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,HEAPF64 $(WEB_LINK) -o $@
 
 .PHONY: web web-check

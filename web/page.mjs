@@ -49,6 +49,7 @@ function draw(shape, arrays) {
 }
 
 worker.onmessage = async (e) => {
+  if (e.data.progress) return;       // the demo page shows the end only
   const { json, arrays, ms } = e.data;
   runButton.disabled = false;
   const w = JSON.parse(json);

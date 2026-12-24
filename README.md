@@ -251,6 +251,30 @@ cd web && python3 -m http.server 8000     # then open http://localhost:8000
 - Nothing under `src/` knows about a page; the document is touched only by
   `web/page.mjs`.
 
+**A REPL.** [`web/repl.html`](web/repl.html) is sel at a prompt, solved in
+the tab: type a definition and press Enter, and it joins a session that
+later entries can use. An expression alone is evaluated; a name defined
+again replaces its entry; an entry that fails is not kept.
+
+- **Every tensor can be looked at.** Each value and each solved unknown is
+  listed beside the transcript and opens in a viewer: a line, a picture with
+  a window to drag, three cuts through a volume, a histogram, or the
+  numbers. `:plot f(x) ; x=0..1` samples an expression, two ranges give a
+  field, and `:scatter`, `:hist` and `:rgb` do what they say. Three
+  pictures named `red`, `green` and `blue` are shown as one.
+- **A solve says what it is doing.** While a selection runs, the page shows
+  its objective against the count of evaluations, redrawn as it goes, and
+  each target's answer appears when that target finishes, not when the
+  program does. Stop ends the run.
+- **Examples carry a time.** The menu holds 36 of sel's examples, unchanged
+  (`web/check.mjs` compares them with sel's), each with the seconds it took
+  on the CPU module on an M3 Ultra, one run each; those of five seconds or
+  more are grouped as long-running, and the elapsed time is shown against
+  that figure. The examples left out need what a browser does not have (a
+  file to read, or names a Python driver supplies) or did not finish in
+  the time they were given here: 40 seconds for `helium`, `maxwell`,
+  `orbitals` and `trefoil`, seven minutes for `flow`.
+
 **On the page's GPU.** `make WASM=1 WEBGPU=1 web` builds a second module,
 `web/sel2metal-webgpu.mjs`, with the `webgpu-f32` backend: the same runtime
 as the native one, on the browser's own WebGPU through Emscripten's port of
