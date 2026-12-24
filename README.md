@@ -75,6 +75,18 @@ where sel's `via lbfgs` hits its iteration limit while sel2metal recognises the
 quadratic and solves it by conjugate gradients. A case that fails and is not on
 its list fails the build, and so does a listed case that starts passing.
 
+**On the float32 backends.** `make conformance BACKEND=metal-f32` and
+`make WEBGPU=1 DAWN=<dir> conformance BACKEND=webgpu-f32` run the same 107
+cases on that backend. A number is held to 1e-5 of its size where the suite
+asks for more than float32 carries (most ask for 1e-9 or tighter); a verdict
+is held as written. Every number agrees on both. What differs is the verdict
+on two cases (three on Metal), where the value is right and the float32 solve
+stops short of the test for `stationary`: they are listed with the reason in
+[`tests/conformance_gaps_webgpu-f32.txt`](tests/conformance_gaps_webgpu-f32.txt)
+and [`tests/conformance_gaps_metal-f32.txt`](tests/conformance_gaps_metal-f32.txt).
+The adversarial suite is not held on float32: 12 of its 34 programs differ
+there, and they have not been gone through.
+
 ## Build & Verify
 
 Requires macOS with Xcode Command Line Tools (`clang++` with C++20, `Metal.framework`, `Accelerate.framework`) for Metal execution; see [Without a Mac](#without-a-mac-the-cpu-reference-on-linux) below for Linux CPU builds.

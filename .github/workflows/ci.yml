@@ -35,6 +35,10 @@ jobs:
             SEL2METAL_REQUIRE_WEBGPU=1 make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" test
             ./build-webgpu/sel2metal run examples/ols.sel --backend webgpu-f32 | tee /tmp/wg.out
             grep -q 'backend: "webgpu-f32 (' /tmp/wg.out
+            # sel's conformance suite on the two float32 backends, numbers
+            # held to 1e-5 of their size
+            make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" conformance BACKEND=webgpu-f32
+            make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" conformance BACKEND=metal-f32
           else
             make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" test
           fi
