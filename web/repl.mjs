@@ -2,12 +2,16 @@
 // session.mjs decides what an entry means, worker.mjs runs it off this
 // thread, plots.mjs draws.
 import { Session, HELP, functionUnknowns } from "./session.mjs";
+import { pretty, ascii, afterInsert } from "./pretty.mjs";
 import { drawView, viewsFor, lineChart, heatmap, histogram, scatter, rgbImage, fmt } from "./plots.mjs";
 
 const $ = (id) => document.getElementById(id);
 const log = $("log"), prompt = $("prompt"), go = $("go"), stop = $("stop");
 const example = $("example"), backend = $("backend");
 const hint = $("hint");
+const unicodify = $("unicodify");
+// sel as the page shows it: in the cheat sheet's symbols when the box is ticked
+const show = (text) => (unicodify.checked ? pretty(text) : text);
 const tensorList = $("tensors"), viewer = $("viewer"), viewing = $("viewing");
 
 const session = new Session();
@@ -150,10 +154,10 @@ function run(action, opts = {}) {
   const cell = el("div", "cell");
   if (opts.title) {
     const d = el("details", "src");
-    d.append(el("summary", "", opts.title), el("pre", "mono", action.text));
+    d.append(el("summary", "", opts.title), el("pre", "mono", show(action.text)));
     cell.append(d);
   } else {
-    cell.append(el("pre", "src mono", action.text));
+    cell.append(el("pre", "src mono", show(action.text)));
   }
   if (action.replaced.length) {
     cell.append(el("div", "note", "This replaces an earlier entry that defined the same name."));
@@ -373,7 +377,7 @@ async function load(name) {
     }
   }
   preset = { ex, text };
-  prompt.value = text || `${name}`;
+  prompt.value = show(text) || `${name}`;
   grow();
   prompt.focus();
   prompt.setSelectionRange(0, 0);
@@ -399,7 +403,7 @@ function runPreset(text) {
     exported(ex);
     return;
   }
-  const changed = text.trim() !== original.trim();
+  const changed = text.trim() !== ascii(original).trim();
   const action = session.add(text, definitionsOf(text), [], null);
   run(action, { title: `${ex.name}${changed ? ", as you changed it" : ""}: ${estimate(ex.seconds)}${changed ? " before your changes" : ""}; click to read the program`,
                 seconds: ex.seconds });
@@ -453,9 +457,11 @@ function definitionsOf(text) {
 }
 
 function submit() {
-  const text = prompt.value;
-  if (!text.trim() || running) return;
-  history.push(text);
+  if (!prompt.value.trim() || running) return;
+  history.push(prompt.value);
+  // the session keeps ASCII, whatever the box shows; both are the same tokens
+  const text = ascii(prompt.value);
+  swapped = null;
   historyAt = history.length;
   prompt.value = "";
   grow();
@@ -500,11 +506,67 @@ function grow() {
   prompt.style.height = `${Math.min(Math.max(220, Math.round(window.innerHeight * 0.55)), prompt.scrollHeight + 2)}px`;
 }
 
-prompt.addEventListener("input", () => {
+// Put `text` over prompt[start, end) as if it had been typed, so that the
+// browser's own undo still walks back through it.
+function replaceRange(start, end, text, caret) {
+  rewriting = true;
+  prompt.setSelectionRange(start, end);
+  if (!document.execCommand || !document.execCommand("insertText", false, text)) {
+    prompt.setRangeText(text, start, end, "end");
+  }
+  prompt.setSelectionRange(caret, caret);
+  rewriting = false;
+}
+
+let rewriting = false;          // the page is editing the box, not the user
+let swapped = null;             // the last symbol put in: Backspace takes it back
+prompt.addEventListener("input", (e) => {
+  if (rewriting) return;
   if (!prompt.value.trim()) { preset = null; hint.textContent = ""; }   // emptied: a prompt again
+  const typing = e.inputType === "insertText" || e.inputType === "insertLineBreak";
+  const caret = prompt.selectionStart;
+  if (unicodify.checked && !e.isComposing && caret === prompt.selectionEnd) {
+    if (typing) {
+      const r = afterInsert(prompt.value, caret);
+      swapped = null;
+      if (r) {
+        const was = prompt.value.slice(r.start, r.end);
+        replaceRange(r.start, r.end, r.with, r.caret);
+        swapped = { start: r.start, with: r.with, was, caret: r.caret, value: prompt.value };
+      }
+    } else if (e.inputType && e.inputType.startsWith("insertFrom")) {
+      // pasted or dropped text: all of it
+      const whole = pretty(prompt.value);
+      if (whole !== prompt.value) {
+        const at = pretty(prompt.value.slice(0, caret)).length;
+        replaceRange(0, prompt.value.length, whole, at);
+      }
+      swapped = null;
+    } else swapped = null;
+  }
   grow();
 });
+unicodify.addEventListener("change", () => {
+  try { localStorage.setItem("sel-unicodify", unicodify.checked ? "1" : "0"); } catch { /* private mode */ }
+  swapped = null;
+  if (!prompt.value) return;
+  const to = unicodify.checked ? pretty(prompt.value) : ascii(prompt.value);
+  if (to !== prompt.value) replaceRange(0, prompt.value.length, to, to.length);
+  grow();
+  prompt.focus();
+});
+try { if (localStorage.getItem("sel-unicodify") === "0") unicodify.checked = false; } catch { /* private mode */ }
 prompt.addEventListener("keydown", (e) => {
+  // Backspace straight after a symbol was put in gives back what was typed
+  if (e.key === "Backspace" && swapped && prompt.value === swapped.value &&
+      prompt.selectionStart === swapped.caret && prompt.selectionEnd === swapped.caret) {
+    e.preventDefault();
+    const s = swapped;
+    swapped = null;
+    replaceRange(s.start, s.start + s.with.length, s.was, s.caret - s.with.length + s.was.length);
+    grow();
+    return;
+  }
   if (e.key === "Enter" && !e.shiftKey && !(preset && !(e.metaKey || e.ctrlKey))) {
     e.preventDefault();
     submit();

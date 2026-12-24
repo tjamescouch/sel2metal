@@ -146,6 +146,56 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         ticks[ticks.length - 1].evals > ticks[0].evals, `${ticks.length} reports`);
 }
 
+// The cheat sheet's symbols (web/pretty.mjs): typed, they appear when a
+// spelling is finished and not before; a program in symbols is the same
+// program.
+{
+  const { pretty, ascii, afterInsert } = await import("./pretty.mjs");
+  const type = (str) => {
+    let text = "";
+    for (const ch of str) {
+      text += ch;
+      const r = afterInsert(text, text.length);
+      if (r) text = text.slice(0, r.start) + r.with + text.slice(r.end);
+    }
+    return text;
+  };
+  const typed = [
+    ["f = @[w: R] (w - 3)^2 ", "f = argmin[w: ℝ] (w - 3)^2 "],
+    ["h = @+[x: R] -x^2 ", "h = argmax[x: ℝ] -x^2 "],
+    ["s = +[i: 0..3] x[i] ", "s = ∑[i: 0..3] x[i] "],
+    ["y = a +[1, 2] ", "y = a +[1, 2] "],                       // plus, then a vector
+    ["q = @[x: [3]] +[i] x[i]^2 ", "q = argmin[x: [3]] ∑[i] x[i]^2 "],
+    ["pick = 2 pi ", "pick = 2 π "],                            // pi, but not the pi of pick
+    ["g = @[u: R -> R] int[x: 0..1] u(x)^2 ", "g = argmin[u: ℝ → ℝ] ∫[x: 0..1] u(x)^2 "],
+    ["s1 = @[us: (R, R, R) -> R] 1 ", "s1 = argmin[us: (ℝ, ℝ, ℝ) → ℝ] 1 "],
+    ["R = [1.0, 2.0]; z = R[0] ", "R = [1.0, 2.0]; z = R[0] "],  // a value named R is not the reals
+    ["n = ||x|| <= 1 ", "n = ‖x‖ ≤ 1 "],
+    ['t = "a -> b" -- pi <= ', 't = "a -> b" -- pi <= '],        // strings and comments are left alone
+    [":plot sin(pi x) ; x=0..pi ", ":plot sin(pi x) ; x=0..pi "],
+  ];
+  const wrong = typed.filter(([a, want]) => type(a) !== want || pretty(a) !== want)
+    .map(([a]) => `${JSON.stringify(a)} -> ${JSON.stringify(type(a))} typed, ${JSON.stringify(pretty(a))} whole`);
+  check("symbols appear as a spelling is finished, typed or pasted, and nowhere else", wrong.length === 0, wrong.join("; "));
+  const dir = path.join(root, "web", "programs");
+  let back = 0, ranSame = 0, tried = 0, bad = "";
+  const times = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(root, "web", "examples.json"), "utf8"))
+    .map((e) => [e.name, e.seconds]));
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith(".sel"));
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(dir, f), "utf8"), sym = pretty(src);
+    if (ascii(sym) === src && sym !== src) back += 1; else bad += ` ${f} does not come back;`;
+    if ((times[f.slice(0, -4)] ?? 9) <= 0.3) {
+      tried += 1;
+      const strip = (j) => JSON.stringify(JSON.parse(j).results.map((r) => [r.name, r.status, r.objective, r.shape]));
+      const a = await run(src, ""), b = await run(sym, "");
+      if (JSON.parse(a).ok && strip(a) === strip(b)) ranSame += 1; else bad += ` ${f} runs differently in symbols;`;
+    }
+  }
+  check("every example, put in symbols, comes back to sel's own text", back === files.length, bad);
+  check("the quick examples give the same answers written in symbols", tried >= 10 && ranSame === tried, `${ranSame} of ${tried};${bad}`);
+}
+
 // The REPL's examples: each is sel's own program, each has a time beside
 // it, and the quick ones run here.
 {

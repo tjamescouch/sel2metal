@@ -262,6 +262,12 @@ again replaces its entry; an entry that fails is not kept.
   numbers. `:plot f(x) ; x=0..1` samples an expression, two ranges give a
   field, and `:scatter`, `:hist` and `:rgb` do what they say. Three
   pictures named `red`, `green` and `blue` are shown as one.
+- **It writes in the cheat sheet's symbols.** With `unicodify` ticked,
+  `@[` becomes `argmin[` as you type, `+[` becomes `∑[`, `R` after a colon
+  `ℝ`, `pi` `π`, and so on: the spellings sel's lexer already takes, so the
+  program is the same one. A spelling changes when it is finished, never
+  under the caret, Backspace straight after takes the change back, and
+  strings and comments are left alone.
 - **A solve says what it is doing.** While a selection runs, the page shows
   its objective against the count of evaluations, redrawn as it goes, and
   each target's answer appears when that target finishes, not when the
