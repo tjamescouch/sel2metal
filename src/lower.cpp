@@ -800,6 +800,9 @@ class Lowerer {
   bool non_smooth_seen = false;
   int probe_depth = 0;
   int quad_override = 0;
+  // which draw this is, in the order the program makes them: the noise is
+  // the same on every run, and does not depend on what else the process ran
+  uint64_t mc_draws = 0;
   int batch_override = 0;
   int samples_override = 64;
   uint64_t param_seed_counter = 1001;
@@ -5519,10 +5522,9 @@ class Lowerer {
       for (int ax : z_axes) z_full_s.push_back(axes.size(ax));
       for (int64_t d : item_s) z_full_s.push_back(d);
 
-      static uint64_t mc_counter = 0;
       std::mt19937_64 rng(0xD1B54A32D192ED03ULL ^
                            (static_cast<uint64_t>(opts.seed + 37) * 0x94D049BB133111EBULL) ^
-                           (++mc_counter * 0x9E3779B97F4A7C15ULL));
+                           (++mc_draws * 0x9E3779B97F4A7C15ULL));
       std::vector<double> eps_vals(static_cast<size_t>(shape_numel(z_full_s)));
       if (is_normal) {
         std::normal_distribution<double> nd(0.0, 1.0);

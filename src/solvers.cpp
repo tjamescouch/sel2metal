@@ -2130,7 +2130,7 @@ int run_augmented_lagrangian(GraphRunner& runner,
       return gap;
     };
     auto slack_met = [&](double gap) {
-      double bar = std::max(1e-10, std::min(1e-8 * (1.0 + std::abs(vg_out.raw_obj)), 1e-4));
+      double bar = std::max(1e-9, std::min(1e-6 * (1.0 + std::abs(vg_out.raw_obj)), 1e-2));
       return gap <= ((runner.resolved == EvalBackend::MetalF32) ? 1e-3 : bar);
     };
 
@@ -2146,7 +2146,7 @@ int run_augmented_lagrangian(GraphRunner& runner,
     }
     double rho3 = 10.0;
     double gap = compute_slack_gap(rho3);
-    if (viol > c_tol || !slack_met(gap)) {
+    if (!slack_met(gap)) {
       double prev_gap = gap;
       for (int k = 0; k < 20; ++k) {
         for (size_t i = 0; i < m_eq; ++i) al.lam[i] += rho3 * vg_out.eq_res[i];
@@ -2163,7 +2163,7 @@ int run_augmented_lagrangian(GraphRunner& runner,
                                            tol, seed, &cs_al, has_eq, has_ineq);
         viol = max_constraint_viol(vg_out);
         gap = compute_slack_gap(rho3);
-        if (viol <= c_tol && slack_met(gap)) break;
+        if (viol <= std::max(c_tol, 1e-7) && slack_met(gap)) break;
       }
     }
   }

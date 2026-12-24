@@ -32,8 +32,8 @@
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **3.68 s** | 5.76 s | 0.25 s |
-| warm | **3.66 s** (best of 3) | 4.69 s | 21.7 ms |
+| cold | **3.63 s** | 5.76 s | 0.25 s |
+| warm | **3.60 s** (best of 3) | 4.69 s | 21.7 ms |
 | sel's time over sel2metal's | cold 1.6x, warm 1.3x | | |
 
 - **Agreement:** `PASS: largest difference 2.1e-07, tolerance 1e-04`, against a C++ reference in `tools/make_gallery.mm`, on sel2metal's own inputs.
@@ -47,16 +47,16 @@
 
 </details>
 
-<details><summary>Against sel, case <code>paths-bellman</code>: sel's time over sel2metal's is 25.2x cold and 22.0x warm; the answers agree; own inputs, not sel's</summary>
+<details><summary>Against sel, case <code>paths-bellman</code>: sel's time over sel2metal's is 35.3x cold and 37.7x warm; the answers agree; own inputs, not sel's</summary>
 
 **Against sel: `paths-bellman`** (the same field by value iteration, 96 sweeps)
 
 | | sel2metal | sel, as published | sel's reference |
 |---|---|---|---|
 | ran on | Apple M3 Ultra, 32 cores, 96 GB, macOS 27.3; backend `cpu-accelerate-f64` | Apple M3 Ultra, 32 cores, Darwin 27.3.0 (arm64); JAX 0.10.2 on cpu, float64, Python 3.11.9 | the same machine as sel; numpy and scipy on the CPU |
-| cold | **42.2 ms** | 1.06 s | 0.23 s |
-| warm | **2.4 ms** (best of 3) | 52.6 ms | 1.3 ms |
-| sel's time over sel2metal's | cold 25.2x, warm 22.0x | | |
+| cold | **30.2 ms** | 1.06 s | 0.23 s |
+| warm | **1.4 ms** (best of 3) | 52.6 ms | 1.3 ms |
+| sel's time over sel2metal's | cold 35.3x, warm 37.7x | | |
 
 - **Agreement:** `PASS: largest difference 0.0e+00, tolerance 1e-09`, against a C++ reference in `tools/make_gallery.mm`, on sel2metal's own inputs.
 - **What the solver said:** evaluated, nothing solved.
@@ -69,7 +69,7 @@
 
 </details>
 
-*sel2metal `ffc0d6a`, sel `38c6fe4`, benchmark run 2026-12-24T04:11Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
+*sel2metal `47374bb`, sel `38c6fe4`, benchmark run 2026-12-24T06:31Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
 ```math

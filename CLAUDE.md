@@ -20,8 +20,8 @@
    are never committed.
 5. **Referees on every build (`THESIS.md` T4).**
    - Native parser round-trip (`parse(to_ascii(parse(src))) == parse(src)` and
-     Unicode) across the 5 local `.sel` files and (when a sibling `sel` checkout
-     is present) `sel`'s corpus, plus `F32` & `DF64` MSL compilation.
+     Unicode) across all 95 local `.sel` files and `sel`'s 90-file corpus, plus
+     `F32` & `DF64` MSL compilation across all 94 runnable `.sel` files.
    - Analytical Tensor SSA reverse-mode AD (`VJP`) checked against central
      finite differences (`< 1e-8`).
    - Metal GPU execution (`f32` and `df64` double-float) held against the

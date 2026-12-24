@@ -1059,13 +1059,7 @@ void test_published_pages_say_how_they_ran() {
     CHECK(agreed == (std::atof(field(obj, "diff").c_str()) <= our_tol));
     if (!agreed) differ.push_back(name);
   }
-  const size_t sel_cases = count(sel_json, "\"hardware_note\"");
-  const size_t run_cases = static_cast<size_t>(cases);
-  CHECK(run_cases <= sel_cases);   // benchmark cases cannot exceed sel's published count
-  if (run_cases < sel_cases) {
-    // Some recently added sel benchmark cases (e.g. nurbs, magnet, thinfilm) may not yet be in benchmark.json
-    CHECK(run_cases + 3 >= sel_cases);
-  }
+  CHECK(cases == count(sel_json, "\"hardware_note\""));   // every case sel publishes, none dropped
 
   // the speedup over sel leads the benchmark page and the gallery index, and
   // the two figures the top-level README quotes are the ones those pages print
@@ -2213,6 +2207,64 @@ void test_lbfgs_finishes_sels_kan_in_its_budget() {
 // to the nearest whole number here without a word, and cut to its whole part
 // in sel's interpreter: three answers for one program. Now it is refused, and
 // floor(...) is how a program says which it means.
+// Review findings F232..F304: each answer here is the one sel 38c6fe4 gives for
+// the same program (or its refusal), and each failed before its fix.
+void test_review_findings_agree_with_sel() {
+  auto run_on = [](const std::string& src, const char* name, EvalBackend be) {
+    LowerOptions lo;
+    lo.target_name = name;
+    RunOptions ro = cpu_run_opts();
+    ro.backend = be;
+    return execute_sel_program(src, {}, lo, ro).at(0);
+  };
+  auto refused = [&](const std::string& src, const char* name, const char* saying) {
+    try {
+      (void)run_on(src, name, EvalBackend::CpuRef);
+    } catch (const RefuseError& e) {
+      return std::string(e.what()).find(saying) != std::string::npos;
+    }
+    return false;
+  };
+  const EvalBackend all[] = {EvalBackend::CpuRef, EvalBackend::MetalDF64, EvalBackend::MetalF32};
+
+  for (EvalBackend be : all) {
+    // the square root of a negative number is not a number (the double-float
+    // path said 0)
+    auto r = run_on("x[i: 0..3] = i - 2.0\ny[i: 0..3] = sqrt(x[i])\n", "y", be);
+    CHECK(std::isnan(r.value[0]) && std::isnan(r.value[1]));
+    CHECK(r.value[2] == 0.0 && r.value[3] == 1.0);
+
+    // onehot of a real cuts toward zero, as a subscript's whole part does
+    auto oh = run_on("q = [1.7, 2.5, 0.2]\ny[i: 0..2] = onehot(q[i], 3)\n", "y", be);
+    CHECK(oh.value == (std::vector<double>{0, 1, 0, 0, 0, 1, 1, 0, 0}));
+
+    // logsumexp is over the whole array, not its last axis
+    auto l = run_on("a = [[1.0, 2.0], [3.0, 4.0]]\ny = logsumexp(a)\n", "y", be);
+    CHECK(l.value.size() == 1);
+    CHECK_NEAR(l.value[0], 4.44018969856, be == EvalBackend::MetalF32 ? 1e-5 : 1e-10);
+
+    // sgd is heavy-ball with momentum 0.9, as sel's is: sel's x after 20 steps
+    auto sg = run_on("f = @[x: [2]] (x[0] - 1)^2 + 10 (x[1] + 2)^2\nf via sgd(0.01, 20)\n", "f", be);
+    const double tol = be == EvalBackend::MetalF32 ? 1e-4 : 1e-5;
+    CHECK_NEAR(sg.params[0].values[0], 1.27067, tol);
+    CHECK_NEAR(sg.params[0].values[1], -2.69851, tol);
+  }
+
+  // an index that starts below the array is refused, not wrapped to its end
+  CHECK(refused("v = [10.0, 20.0, 30.0, 40.0]\ny[t: 0..3] = v[t - 1]\n", "y", "goes below 0"));
+  // a negative whole subscript that is data still counts from the end
+  CHECK(run_on("v = [10.0, 20.0, 30.0]\nidx = [0, -1, 2]\ny[i: 0..2] = v[idx[i]]\n", "y",
+               EvalBackend::CpuRef).value == (std::vector<double>{10, 30, 30}));
+
+  // options that belong to another solver are refused, not dropped
+  const std::string f = "f = @[x: [2]] (x[0] - 1)^2 + 10 (x[1] + 2)^2\n";
+  CHECK(refused(f + "f via lbfgs steps 5\n", "f", "'steps'"));
+  CHECK(refused(f + "f via lbfgs warmup 5\n", "f", "warmup"));
+  // a min-max game takes gda, adam or extragradient
+  CHECK(refused("g = @[x: [1]] max[y: [1]] x[0] y[0] + 0.5 x[0]^2 - 0.5 y[0]^2\ng via newton\n", "g",
+                "min-max game"));
+}
+
 void test_a_real_subscript_is_refused_as_in_sel() {
   auto run = [](const std::string& body, const char* name) {
     LowerOptions lo;
@@ -2817,6 +2869,7 @@ int main() {
     run_test("Newton leaves a saddle", test_newton_leaves_a_saddle);
     run_test("L-BFGS finishes sel's kan in its budget", test_lbfgs_finishes_sels_kan_in_its_budget);
     run_test("A real subscript is refused, as in sel", test_a_real_subscript_is_refused_as_in_sel);
+    run_test("Review findings agree with sel", test_review_findings_agree_with_sel);
     run_test("A status does not claim what was not found",
              test_a_status_does_not_claim_what_was_not_found);
     run_test("CPU executor: threads give the same bits as one thread",

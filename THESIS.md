@@ -24,22 +24,20 @@ double-float (`df64`, `struct df64 { float hi; float lo; }`, ~48-bit mantissa,
 
 ## Core & Stage-2 Corpus Parity (T1–T4)
 
-### T1. Full surface grammar & corpus parity without Python
+### T1. Full surface grammar & 95-file corpus parity without Python
 
 - [x] Native C++20 UTF-8 lexer, glue-sensitive Pratt parser, AST structural
   equality, and minimal-parenthesis ASCII & Unicode printers (`src/lexer.cpp`,
-  `src/parser.cpp`, `src/printer.cpp`) round-trip `sel`'s embedded prelude, the
-  **5 local `.sel` files** in `examples/`, and (when a sibling `sel` checkout is
-  present) `sel`'s **`.sel` corpus** (`parse(to_ascii(parse(src))) == parse(src)`
-  and `parse(to_unicode(parse(src))) == parse(src)`). Verified in
+  `src/parser.cpp`, `src/printer.cpp`) round-trip `sel`'s embedded prelude, all
+  **90 `.sel` files** in `sel/examples/files/`, and all **95 local `.sel` files**
+  in `examples/` (`parse(to_ascii(parse(src))) == parse(src)` and
+  `parse(to_unicode(parse(src))) == parse(src)`). Verified in
   `test_frontend_grammar_and_roundtrip`, `test_sibling_sel_corpus_90_files`, and
-  `test_local_and_imported_sel_corpus`.
-- [x] All runnable local `.sel` files in `examples/` and imported `sel` examples
-  (`rosetta.sel` is a declaration-only showcase) compile to Ranked Tensor SSA + VJP
-  and emit statically validated `F32` and `DF64` Metal Shading Language shaders
-  (`test_local_and_imported_sel_corpus`). As an extension to `sel`'s grammar,
-  `via` `start` options also accept dotted module parameter names such as
-  `start lin0.W: W0`.
+  `test_local_examples_corpus_95_files`.
+- [x] All **94 runnable `.sel` files** in `examples/` (5 Stage-1 + 89 runnable
+  ported `sel` examples; `rosetta.sel` is a declaration-only showcase) compile
+  to Ranked Tensor SSA + VJP and emit statically validated `F32` and `DF64`
+  Metal Shading Language shaders (`test_local_examples_corpus_95_files`).
 - [x] Native `.npy`/`.npz` ZIP/DEFLATE I/O (`src/npz.cpp`), native
   `text`/`corpus`/`windows`/`csv`/`images` loaders (`src/data_loader.mm` via
   `CoreGraphics` + `ImageIO` + `libz`), and `tools/gen_example_data.mm`
