@@ -368,11 +368,12 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
     { key: "data.q", shape: [3], dtype: "uint8", lo: 1, hi: 3, file: "q.bin" },
     { key: "data.have", shape: [2], dtype: "float32", file: "m.bin" },
     { key: "data.gone", shape: [4], dtype: "float32" },
+    { key: "data.half", shape: [2], of: [4], dtype: "float32", file: "m.bin" },
   ] }).replace('"value":3', '"value": 3.0');
   const files = { "m.bin": new Float32Array([1, 2.5, 3, 4, 5, 0.1]).buffer, "q.bin": new Uint8Array([0, 255, 51]).buffer };
   const b = await bindings(index, ["have"], async (f) => files[f]);
   check("an example's exported data becomes sel the program can read, a whole scalar as an integer",
-        b.names.join() === "n,eps,M,q" && b.left.length === 1 && b.left[0].name === "gone" &&
+        b.names.join() === "n,eps,M,q" && b.left.map((l) => l.name).join() === "gone,half" && b.left[1].why.includes("2 of 4") &&
         b.text.includes("n = 3\n") && b.text.includes("eps = 0.25\n") && b.text.includes("[4.0, 5.0, 0.1]") &&
         b.text.includes("q = [1.0, 3.0, 1.4]"), b.text);
   const got = JSON.parse(await run(b.text + "t = (+[i: 0..n-1] q[i]) + M[1, 2] + eps\n", "t"));

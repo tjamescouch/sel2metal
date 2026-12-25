@@ -50,6 +50,8 @@ export async function bindings(indexText, defined, bin) {
     }
     const size = e.shape.reduce((a, b) => a * b, 1);
     if (!e.file || size === 0) { left.push({ name, why: "it was not exported" }); continue; }
+    // every k-th entry of something larger is not the tensor the program wants
+    if (e.of) { left.push({ name, why: `it was exported reduced, ${e.shape.join(" × ")} of ${e.of.join(" × ")}` }); continue; }
     if (size > MOST) { left.push({ name, why: `it has ${size} numbers` }); continue; }
     const buf = await bin(e.file);
     let data;
