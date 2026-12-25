@@ -20,6 +20,7 @@ const MAPS = {
   plasma: ["#0d0887", "#46039f", "#7201a8", "#9c179e", "#bd3786", "#d8576b", "#ed7953", "#fb9f3a", "#fdca26", "#f0f921"],
   coolwarm: ["#3b4cc0", "#6788ee", "#9abbff", "#c9d7f0", "#dddcdc", "#f2cbb7", "#f7a889", "#e26952", "#b40426"],
   RdBu: ["#b2182b", "#d6604d", "#f4a582", "#fddbc7", "#f7f7f7", "#d1e5f0", "#92c5de", "#4393c3", "#2166ac"],
+  cividis: ["#00224e", "#123570", "#3b496c", "#575d6d", "#707173", "#8a8678", "#a59c74", "#c3b369", "#e1cc55", "#fee838"],
   cool: ["#00ffff", "#40bfff", "#8080ff", "#bf40ff", "#ff00ff"],
   gray: ["#000000", "#ffffff"],
   seq: ["#0f2f5c", "#1757ac", "#1b64be", "#2370cd", "#338ced", "#519ced", "#6aabf1", "#84b9f3", "#b6d5f8", "#e6f1fe"],
@@ -79,9 +80,153 @@ function contour(z, w, h, level, line) {
   }
 }
 
+const SOLID = new Set(["surface", "floor", "path3", "points3"]);
+
+// A panel with depth: surfaces as shaded facets, paths and points in space,
+// drawn far to near; drag turns it. view=elevation/azimuth in degrees, as
+// sellab's, and zoom.
+function drawSolid(box, panel) {
+  const o = panel.opts, layers = panel.layers;
+  // the box everything sits in
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  const reach = (a, v) => { if (Number.isFinite(v)) { if (v < lo[a]) lo[a] = v; if (v > hi[a]) hi[a] = v; } };
+  for (const L of layers) {
+    for (let k = 0; k < L.x.length; k += 1) { reach(0, L.x[k]); reach(1, L.y[k]); if (L.z && L.kind !== "floor") reach(2, L.z[k]); }
+  }
+  for (let a = 0; a < 3; a += 1) { if (lo[a] === Infinity) { lo[a] = 0; hi[a] = 1; } if (hi[a] === lo[a]) { lo[a] -= 0.5; hi[a] += 0.5; } }
+  const mid = [0, 1, 2].map((a) => (lo[a] + hi[a]) / 2), half = [0, 1, 2].map((a) => (hi[a] - lo[a]) / 2);
+  const all = Math.max(...half);
+  // equal: one scale for the three axes; otherwise each fills the box, the height a little less
+  const unit = (a, v) => (o.equal ? (v - mid[a]) / all : (v - mid[a]) / half[a] * (a === 2 ? 0.62 : 1));
+  const floorZ = o.equal ? -half[2] / all : -0.62;
+  // what to draw, in the box's own units
+  const prims = [];
+  let turn = 0;
+  const legend = [];
+  for (const L of layers) {
+    const lo2 = L.opts || {};
+    if (L.kind === "surface" || L.kind === "floor") {
+      const step = Math.max(1, Math.ceil(Math.max(L.w, L.h) / 64));
+      const [zl, zh] = bounds([L.z]);
+      const table = lo2.color ? null : lut(lo2.cmap || "viridis", false);
+      const flat = lo2.color ? hex(/^#[0-9a-f]{6}$/i.test(colour(lo2.color, "")) ? colour(lo2.color) : "#d2a106") : null;
+      for (let j = 0; j + step < L.h; j += step) {
+        for (let i = 0; i + step < L.w; i += step) {
+          const ks = [j * L.w + i, j * L.w + i + step, (j + step) * L.w + i + step, (j + step) * L.w + i];
+          if (ks.some((k) => !Number.isFinite(L.z[k]) || !Number.isFinite(L.x[k]) || !Number.isFinite(L.y[k]))) continue;
+          const pts = ks.map((k) => [unit(0, L.x[k]), unit(1, L.y[k]), L.kind === "floor" ? floorZ : unit(2, L.z[k])]);
+          const zm = (L.z[ks[0]] + L.z[ks[1]] + L.z[ks[2]] + L.z[ks[3]]) / 4;
+          const t = Math.max(0, Math.min(255, Math.round((zm - zl) / (zh - zl || 1) * 255)));
+          const rgb = flat || [table[3 * t], table[3 * t + 1], table[3 * t + 2]];
+          prims.push({ kind: "quad", pts, rgb, lit: L.kind === "surface" });
+        }
+      }
+      continue;
+    }
+    const col = colour(lo2.color, null) || SERIES[turn++ % SERIES.length];
+    if (L.label) legend.push({ name: L.label, col, dot: L.kind === "points3", dashed: false });
+    const zOf = (k) => (L.z ? unit(2, L.z[k]) : floorZ);
+    if (L.kind === "path3" || L.kind === "path" || L.kind === "curve") {
+      for (let k = 0; k + 1 < L.x.length; k += 1) {
+        const a = [unit(0, L.x[k]), unit(1, L.y[k]), zOf(k)], b = [unit(0, L.x[k + 1]), unit(1, L.y[k + 1]), zOf(k + 1)];
+        if ([...a, ...b].every(Number.isFinite)) prims.push({ kind: "seg", pts: [a, b], col, width: lo2.width ? Math.max(0.8, lo2.width * 1.2) : 2 });
+      }
+    } else {
+      let table = null, cl = 0, ch = 1;
+      const tint = L.c || (lo2.cmap && L.z);
+      if (tint) { [cl, ch] = bounds([tint]); table = lut(lo2.cmap, false); }
+      const r = Math.max(1, Math.sqrt(lo2.size || 20) * 0.62);
+      for (let k = 0; k < L.x.length; k += 1) {
+        const p = [unit(0, L.x[k]), unit(1, L.y[k]), zOf(k)];
+        if (!p.every(Number.isFinite)) continue;
+        let c = col;
+        if (table) { const t = Math.max(0, Math.min(255, Math.round((tint[k] - cl) / (ch - cl || 1) * 255))); c = `rgb(${table[3 * t]},${table[3 * t + 1]},${table[3 * t + 2]})`; }
+        prims.push({ kind: "dot", pts: [p], col: c, r });
+      }
+    }
+  }
+  const W = 380, H = 320, dpr = window.devicePixelRatio || 1;
+  const c = el("canvas");
+  c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
+  c.style.width = `${W}px`; c.style.height = `${H}px`; c.style.cursor = "grab";
+  const g = c.getContext("2d");
+  g.scale(dpr, dpr);
+  const view = /^\s*(-?[\d.]+)\s*\/\s*(-?[\d.]+)/.exec(o.view || "");
+  let elev = view ? Number(view[1]) : 30, azim = view ? Number(view[2]) : -60;
+  const scale = Math.min(W, H) * 0.36 * (o.zoom || 1);
+  const draw = () => {
+    const az = azim * Math.PI / 180, e = elev * Math.PI / 180;
+    const ca = Math.cos(az), sa = Math.sin(az), ce = Math.cos(e), se = Math.sin(e);
+    // toward the eye, to its right, and up
+    const put = ([x, y, z]) => {
+      const fwd = x * ca + y * sa;
+      return [W / 2 + (-x * sa + y * ca) * scale, H / 2 - (z * ce - fwd * se) * scale, fwd * ce + z * se];
+    };
+    const eye = [ca * ce, sa * ce, se];
+    const list = prims.map((p) => {
+      const q = p.pts.map(put);
+      return { p, q, depth: q.reduce((a, v) => a + v[2], 0) / q.length };
+    }).sort((a, b) => a.depth - b.depth);
+    g.fillStyle = SURFACE; g.fillRect(0, 0, W, H);
+    for (const { p, q } of list) {
+      if (p.kind === "quad") {
+        let shade = 1;
+        if (p.lit) {
+          const [a, b, , d] = p.pts, u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
+          const nx = u[1] * v[2] - u[2] * v[1], ny = u[2] * v[0] - u[0] * v[2], nz = u[0] * v[1] - u[1] * v[0];
+          const len = Math.hypot(nx, ny, nz) || 1;
+          shade = 0.62 + 0.38 * Math.abs((nx * eye[0] + ny * eye[1] + nz * eye[2]) / len);
+        }
+        const fill = `rgb(${Math.round(p.rgb[0] * shade)},${Math.round(p.rgb[1] * shade)},${Math.round(p.rgb[2] * shade)})`;
+        g.beginPath(); g.moveTo(q[0][0], q[0][1]);
+        for (let k = 1; k < 4; k += 1) g.lineTo(q[k][0], q[k][1]);
+        g.closePath(); g.fillStyle = fill; g.fill();
+        g.strokeStyle = fill; g.lineWidth = 0.7; g.stroke();      // closes the seams between facets
+      } else if (p.kind === "seg") {
+        g.strokeStyle = p.col; g.lineWidth = p.width; g.lineCap = "round";
+        g.beginPath(); g.moveTo(q[0][0], q[0][1]); g.lineTo(q[1][0], q[1][1]); g.stroke();
+      } else {
+        g.fillStyle = p.col; g.beginPath(); g.arc(q[0][0], q[0][1], p.r, 0, 2 * Math.PI); g.fill();
+      }
+    }
+  };
+  draw();
+  let from = null;
+  c.addEventListener("pointerdown", (e) => { from = [e.clientX, e.clientY, elev, azim]; c.setPointerCapture(e.pointerId); c.style.cursor = "grabbing"; });
+  c.addEventListener("pointermove", (e) => {
+    if (!from) return;
+    azim = from[3] - (e.clientX - from[0]) * 0.5;
+    elev = Math.max(-89, Math.min(89, from[2] + (e.clientY - from[1]) * 0.5));
+    draw();
+  });
+  const end = () => { from = null; c.style.cursor = "grab"; };
+  c.addEventListener("pointerup", end); c.addEventListener("pointercancel", end);
+  box.append(c, el("div", "pread", "drag to turn it"));
+  return legend;
+}
+
+function legendOf(box, legend) {
+  if (!legend.length) return;
+  const lg = el("div", "plegend");
+  for (const it of legend) {
+    const row = el("span", "pkey"), sw = el("i");
+    sw.style.background = it.dot ? it.col : "none";
+    sw.style.borderTop = it.dot ? "none" : `2px ${it.dashed ? "dashed" : "solid"} ${it.col}`;
+    if (it.dot) { sw.style.height = "8px"; sw.style.width = "8px"; sw.style.borderRadius = "50%"; }
+    row.append(sw, document.createTextNode(it.name));
+    lg.append(row);
+  }
+  box.append(lg);
+}
+
 function drawPanel(parent, panel) {
   const box = el("div", "panel");
   if (panel.title) box.append(el("div", "ptitle", panel.title));
+  if (panel.layers.some((L) => SOLID.has(L.kind))) {
+    legendOf(box, drawSolid(box, panel));
+    parent.append(box);
+    return;
+  }
   const o = panel.opts, layers = panel.layers;
   const tx = (v) => (o.logx ? Math.log10(v) : v), ty = (v) => (o.logy ? Math.log10(v) : v);
   // what the axes must hold

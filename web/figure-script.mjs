@@ -10,9 +10,9 @@
 // layer becomes sel definitions to sample (the module evaluates them), and
 // afterwards the numbers come back as layers for figure.mjs to draw.
 
-export const KINDS = ["curve", "fill", "path", "points", "bars", "image", "lines", "stream", "arrows"];
+export const KINDS = ["surface", "floor", "zero", "curve", "fill", "path", "points", "bars", "image", "lines", "stream", "arrows"];
 // sellab draws these too; the page does not yet
-export const LATER = ["surface", "floor", "zero", "levels", "fixed"];
+export const LATER = ["levels", "fixed"];
 const FLAGS = new Set(["dashed", "bar", "plain", "each", "logx", "logy", "equal", "bare", "down", "log", "path"]);
 const NUMBERS = new Set(["size", "width", "density", "base", "zoom", "n", "levels"]);
 const WORDS = new Set(["cmap", "color", "origin", "aspect", "smooth"]);
@@ -206,13 +206,15 @@ export class Figure {
       ? `${d.name} = (${d.lo}) * ((${d.hi}) / (${d.lo}))^(${index} / ${n - 1})`
       : `${d.name} = (${d.lo}) + ((${d.hi}) - (${d.lo})) ${index} / ${n - 1}`);
     const value = (e) => this.define((n) => `${n} = ${q(e)}${where([], e)}`);
+    // a bracketed expression's parts: [x, y] is 2, [x, y, z] is 3
+    const parts3 = (e) => (e.trim().startsWith("[") && outside(e.trim().slice(1, -1), ",").length === 3 ? 3 : 2);
     const line = (e, pair) => {
       const d = doms[0], n = Math.max(2, opts.n || 401);
       layer.need.x0 = this.number(d.lo);
       layer.need.x1 = this.number(d.hi);
       layer.log = !!opts.log;
       return this.define((nm) => (pair
-        ? `${nm}[k_: 0..${n - 1}, d_: 0..1] = (${q(e)})[d_]${where([along(d, "k_", n, opts.log)], e)}`
+        ? `${nm}[k_: 0..${n - 1}, d_: 0..${parts3(e) - 1}] = (${q(e)})[d_]${where([along(d, "k_", n, opts.log)], e)}`
         : `${nm}[k_: 0..${n - 1}] = (${q(e)})${where([along(d, "k_", n, opts.log)], e)}`));
     };
     const grid = (e, n, parts2) => {
@@ -222,7 +224,7 @@ export class Figure {
       layer.need.y0 = this.number(dy.lo); layer.need.y1 = this.number(dy.hi);
       const own = [along(dx, "i_", n), along(dy, "j_", n)];
       return this.define((nm) => (parts2
-        ? `${nm}[j_: 0..${n - 1}, i_: 0..${n - 1}, d_: 0..1] = (${q(e)})[d_]${where(own, e)}`
+        ? `${nm}[j_: 0..${n - 1}, i_: 0..${n - 1}, d_: 0..${parts2 - 1}] = (${q(e)})[d_]${where(own, e)}`
         : `${nm}[j_: 0..${n - 1}, i_: 0..${n - 1}] = (${q(e)})${where(own, e)}`));
     };
 
@@ -251,9 +253,21 @@ export class Figure {
     } else if (kind === "image" || kind === "lines") {
       if (doms.length) layer.need.z = grid(expr0, Math.max(2, opts.n || (kind === "lines" ? 81 : 121)), false);
       else layer.need.z = value(expr0);
+    } else if (kind === "surface" || kind === "floor") {
+      // a height over two ranges, or [x, y, z] of two parameters
+      const n = Math.max(2, Math.min(opts.n || 61, 121));
+      if (kind === "surface" && parts3(expr0) === 3 && expr0.trim().startsWith("[")) layer.need.xyz = grid(expr0, n, 3);
+      else layer.need.z = grid(expr0, n, false);
+    } else if (kind === "zero") {
+      // where a function of three variables is zero: sampled on a grid, crossings found here
+      if (doms.length !== 3) throw new Error("'zero' needs three ranges, e.g. x=0..1, y=0..1, z=0..1");
+      const n = Math.max(2, Math.min(opts.n || 44, 64));
+      doms.forEach((d, a) => { layer.need[`lo${a}`] = this.number(d.lo); layer.need[`hi${a}`] = this.number(d.hi); });
+      const own = [along(doms[0], "i_", n), along(doms[1], "j_", n), along(doms[2], "k_", n)];
+      layer.need.f = this.define((nm) => `${nm}[i_: 0..${n - 1}, j_: 0..${n - 1}, k_: 0..${n - 1}] = (${q(expr0)})${where(own, expr0)}`);
     } else {                               // stream, arrows: a field of two components
       layer.kind = "arrows";
-      layer.need.uv = grid(expr0, Math.max(2, opts.n || 18), true);
+      layer.need.uv = grid(expr0, Math.max(2, opts.n || 18), 2);
     }
     this.panels[this.panels.length - 1].layers.push(layer);
   }
@@ -312,6 +326,48 @@ export class Figure {
           for (let c = 0; c < cols; c += 1) {
             out.layers.push({ ...base, kind: L.kind, x, label: names[c] || "",
                               y: cols === 1 ? y.data : Float64Array.from({ length: n }, (_, k) => y.data[k * cols + c]) });
+          }
+        } else if (L.kind === "surface" || L.kind === "floor") {
+          const g = got.xyz || got.z, h = g.shape[0], w = g.shape[1];
+          const x = new Float64Array(h * w), y = new Float64Array(h * w), z = new Float64Array(h * w);
+          for (let j = 0; j < h; j += 1) {
+            for (let i = 0; i < w; i += 1) {
+              const k = j * w + i;
+              if (got.xyz) { x[k] = g.data[3 * k]; y[k] = g.data[3 * k + 1]; z[k] = g.data[3 * k + 2]; }
+              else {
+                x[k] = got.x0.data[0] + (got.x1.data[0] - got.x0.data[0]) * i / (w - 1);
+                y[k] = got.y0.data[0] + (got.y1.data[0] - got.y0.data[0]) * j / (h - 1);
+                z[k] = g.data[k];
+              }
+            }
+          }
+          out.layers.push({ ...base, kind: L.kind, x, y, z, h, w });
+        } else if (L.kind === "zero") {
+          const f = got.f, n = f.shape[0], P = [[], [], []];
+          const at = (a, i) => got[`lo${a}`].data[0] + (got[`hi${a}`].data[0] - got[`lo${a}`].data[0]) * i / (n - 1);
+          const step = [n * n, n, 1];
+          for (let i = 0; i < n; i += 1) for (let j = 0; j < n; j += 1) for (let k = 0; k < n; k += 1) {
+            const c = (i * n + j) * n + k, v = f.data[c], idx = [i, j, k];
+            for (let a = 0; a < 3; a += 1) {
+              if (idx[a] + 1 >= n) continue;
+              const u = f.data[c + step[a]];
+              if (!((v < 0) !== (u < 0)) || !Number.isFinite(v) || !Number.isFinite(u)) continue;
+              const t = v / (v - u);
+              for (let b = 0; b < 3; b += 1) P[b].push(at(b, idx[b] + (a === b ? t : 0)));
+            }
+          }
+          out.layers.push({ ...base, kind: "points3", x: Float64Array.from(P[0]), y: Float64Array.from(P[1]),
+                            z: Float64Array.from(P[2]), c: null, opts: { size: 3, ...opts } });
+        } else if ((L.kind === "path" || L.kind === "points") && got.p && got.p.shape[got.p.shape.length - 1] === 3 &&
+                   got.p.shape.length >= 2 && !(got.p.shape.length === 2 && got.p.shape[0] === 2)) {
+          // rows of [x, y, z]: one path each for a stack of them
+          const g = got.p, m = g.shape.length === 3 ? g.shape[0] : 1, len = g.shape[g.shape.length - 2];
+          for (let r = 0; r < (L.kind === "path" ? m : 1); r += 1) {
+            const count = L.kind === "path" ? len : m * len, from = L.kind === "path" ? r * len : 0;
+            const x = new Float64Array(count), y = new Float64Array(count), z = new Float64Array(count);
+            for (let k = 0; k < count; k += 1) { x[k] = g.data[3 * (from + k)]; y[k] = g.data[3 * (from + k) + 1]; z[k] = g.data[3 * (from + k) + 2]; }
+            out.layers.push({ ...base, kind: L.kind === "path" ? "path3" : "points3", x, y, z, label: r ? "" : L.label,
+                              c: got.c ? got.c.data : null });
           }
         } else if (L.kind === "path" || L.kind === "points") {
           let list = got.p ? pairs(got.p) : [[got.x.data, got.y.data]];
