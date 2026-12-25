@@ -147,6 +147,145 @@ DataMap load_data_file(const std::string& path) {
   std::ifstream ifs(path, std::ios::binary | std::ios::ate);
   if (!ifs) throw std::runtime_error("cannot open data file: " + path);
   std::streamoff file_sz = ifs.tellg();
+
+  // Stream multi-GiB .npz archives entry-by-entry so we don't hold a duplicate 10.5 GiB raw file buffer!
+  if (file_sz > (32LL << 20)) {
+    uint8_t magic[6] = {0};
+    ifs.seekg(0, std::ios::beg);
+    ifs.read(reinterpret_cast<char*>(magic), 6);
+    if (!(ifs && magic[0] == 0x93 && std::memcmp(magic + 1, "NUMPY", 5) == 0)) {
+      const size_t tail_sz = static_cast<size_t>(std::min<std::streamoff>(file_sz, 65600));
+      const uint64_t tail_off = static_cast<uint64_t>(file_sz) - tail_sz;
+      std::vector<uint8_t> tail(tail_sz);
+      ifs.seekg(static_cast<std::streamoff>(tail_off), std::ios::beg);
+      if (!ifs.read(reinterpret_cast<char*>(tail.data()), static_cast<std::streamsize>(tail_sz))) {
+        throw std::runtime_error("failed reading .npz tail: " + path);
+      }
+      long eocd = -1;
+      for (long i = static_cast<long>(tail.size()) - 22; i >= 0; --i) {
+        if (read_u32_le(tail.data() + i) == 0x06054b50U) {
+          eocd = i;
+          break;
+        }
+      }
+      if (eocd < 0) throw std::runtime_error(path + ": not a valid .npz ZIP archive");
+      uint64_t num_entries = read_u16_le(tail.data() + eocd + 10);
+      uint64_t cd_offset = read_u32_le(tail.data() + eocd + 16);
+      if (eocd >= 20 && read_u32_le(tail.data() + eocd - 20) == 0x07064b50U) {
+        uint64_t z64_off = read_u64_le(tail.data() + eocd - 12);
+        uint8_t z64_hdr[56];
+        ifs.seekg(static_cast<std::streamoff>(z64_off), std::ios::beg);
+        if (!ifs.read(reinterpret_cast<char*>(z64_hdr), 56) || read_u32_le(z64_hdr) != 0x06064b50U) {
+          throw std::runtime_error(path + ": corrupt ZIP64 end of central directory");
+        }
+        num_entries = read_u64_le(z64_hdr + 32);
+        cd_offset = read_u64_le(z64_hdr + 48);
+      }
+      tail.clear();
+      tail.shrink_to_fit();
+
+      const uint64_t cd_bytes = static_cast<uint64_t>(file_sz) - cd_offset;
+      std::vector<uint8_t> cd_buf(static_cast<size_t>(cd_bytes));
+      ifs.seekg(static_cast<std::streamoff>(cd_offset), std::ios::beg);
+      if (!ifs.read(reinterpret_cast<char*>(cd_buf.data()), static_cast<std::streamsize>(cd_bytes))) {
+        throw std::runtime_error("failed reading .npz central directory: " + path);
+      }
+
+      DataMap out;
+      std::vector<uint8_t> entry_buf;
+      size_t pos = 0;
+      for (uint64_t e = 0; e < num_entries; ++e) {
+        if (pos + 46 > cd_buf.size() || read_u32_le(cd_buf.data() + pos) != 0x02014b50U) {
+          throw std::runtime_error(path + ": corrupt ZIP central directory");
+        }
+        uint16_t method = read_u16_le(cd_buf.data() + pos + 10);
+        uint32_t comp32 = read_u32_le(cd_buf.data() + pos + 20);
+        uint32_t uncomp32 = read_u32_le(cd_buf.data() + pos + 24);
+        uint16_t name_len = read_u16_le(cd_buf.data() + pos + 28);
+        uint16_t extra_len = read_u16_le(cd_buf.data() + pos + 30);
+        uint16_t comment_len = read_u16_le(cd_buf.data() + pos + 32);
+        uint32_t lfh32 = read_u32_le(cd_buf.data() + pos + 42);
+        if (pos + 46 + name_len + extra_len + comment_len > cd_buf.size()) {
+          throw std::runtime_error(path + ": truncated ZIP central directory entry");
+        }
+        std::string entry_name(reinterpret_cast<const char*>(cd_buf.data() + pos + 46), name_len);
+        uint64_t comp_size = comp32;
+        uint64_t uncomp_size = uncomp32;
+        uint64_t lfh_offset = lfh32;
+        if (uncomp32 == 0xFFFFFFFFU || comp32 == 0xFFFFFFFFU || lfh32 == 0xFFFFFFFFU) {
+          size_t ex_pos = pos + 46 + name_len;
+          size_t ex_end = ex_pos + extra_len;
+          while (ex_pos + 4 <= ex_end) {
+            uint16_t ex_id = read_u16_le(cd_buf.data() + ex_pos);
+            uint16_t ex_sz = read_u16_le(cd_buf.data() + ex_pos + 2);
+            ex_pos += 4;
+            if (ex_pos + ex_sz > ex_end) break;
+            if (ex_id == 0x0001U) {
+              size_t fld = ex_pos;
+              if (uncomp32 == 0xFFFFFFFFU && fld + 8 <= ex_pos + ex_sz) {
+                uncomp_size = read_u64_le(cd_buf.data() + fld);
+                fld += 8;
+              }
+              if (comp32 == 0xFFFFFFFFU && fld + 8 <= ex_pos + ex_sz) {
+                comp_size = read_u64_le(cd_buf.data() + fld);
+                fld += 8;
+              }
+              if (lfh32 == 0xFFFFFFFFU && fld + 8 <= ex_pos + ex_sz) {
+                lfh_offset = read_u64_le(cd_buf.data() + fld);
+                fld += 8;
+              }
+              break;
+            }
+            ex_pos += ex_sz;
+          }
+        }
+        pos += 46 + name_len + extra_len + comment_len;
+
+        uint8_t lfh_hdr[30];
+        ifs.seekg(static_cast<std::streamoff>(lfh_offset), std::ios::beg);
+        if (!ifs.read(reinterpret_cast<char*>(lfh_hdr), 30) || read_u32_le(lfh_hdr) != 0x04034b50U) {
+          throw std::runtime_error(path + ": corrupt ZIP local file header");
+        }
+        uint16_t l_name = read_u16_le(lfh_hdr + 26);
+        uint16_t l_extra = read_u16_le(lfh_hdr + 28);
+        uint64_t data_off = lfh_offset + 30 + l_name + l_extra;
+
+        entry_buf.resize(static_cast<size_t>(comp_size));
+        ifs.seekg(static_cast<std::streamoff>(data_off), std::ios::beg);
+        if (comp_size > 0 &&
+            !ifs.read(reinterpret_cast<char*>(entry_buf.data()), static_cast<std::streamsize>(comp_size))) {
+          throw std::runtime_error(path + ": truncated ZIP entry " + entry_name);
+        }
+
+        std::string key = entry_name;
+        if (key.size() > 4 && key.substr(key.size() - 4) == ".npy") {
+          key.resize(key.size() - 4);
+        }
+        if (method == 0) {
+          out[key] = parse_npy_bytes(entry_buf.data(), static_cast<size_t>(uncomp_size), path + ":" + entry_name);
+        } else if (method == 8) {
+          std::vector<uint8_t> raw(static_cast<size_t>(uncomp_size));
+          z_stream zs{};
+          zs.next_in = const_cast<Bytef*>(entry_buf.data());
+          zs.avail_in = static_cast<uInt>(comp_size);
+          zs.next_out = raw.data();
+          zs.avail_out = static_cast<uInt>(uncomp_size);
+          if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+            throw std::runtime_error(path + ": zlib inflateInit2 failed");
+          }
+          int ret = inflate(&zs, Z_FINISH);
+          inflateEnd(&zs);
+          if (ret != Z_STREAM_END) {
+            throw std::runtime_error(path + ": zlib inflate failed on " + entry_name);
+          }
+          out[key] = parse_npy_bytes(raw.data(), raw.size(), path + ":" + entry_name);
+        } else {
+          throw std::runtime_error(path + ": unsupported ZIP compression method on " + entry_name);
+        }
+      }
+      return out;
+    }
+  }
   std::vector<uint8_t> buf;
   if (file_sz > 0) {
     ifs.seekg(0, std::ios::beg);

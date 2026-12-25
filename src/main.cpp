@@ -291,27 +291,34 @@ int main(int argc, char** argv) {
       ropts.diloco_num_workers = diloco_num_workers;
       ropts.diloco_timeout_sec = diloco_timeout_sec;
       auto results = execute_sel_program(src, data, lopts, ropts);
+      data.clear();
       if (results.empty()) {
         throw std::runtime_error("no runnable targets found in '" + sel_file + "'");
       }
-      DataMap out_npz;
       for (const auto& r : results) {
         std::cout << format_target_result(r);
-        if (!r.value.empty()) {
-          out_npz[r.name] = TensorData{r.value_shape, r.value};
-        }
-        if (r.opt_step > 0) {
-          out_npz[r.name + ".opt_step"] = TensorData{{}, {static_cast<double>(r.opt_step)}};
-        }
-        for (const auto& p : r.params) {
-          out_npz[r.name + "." + p.name] = TensorData{p.shape, p.values};
-          if (!p.opt_m.empty() && !p.opt_v.empty()) {
-            out_npz[r.name + ".opt_m." + p.name] = TensorData{p.shape, p.opt_m};
-            out_npz[r.name + ".opt_v." + p.name] = TensorData{p.shape, p.opt_v};
-          }
-        }
       }
       if (!out_path.empty()) {
+        DataMap out_npz;
+        for (auto& r : results) {
+          if (!r.value.empty()) {
+            out_npz[r.name] = TensorData{std::move(r.value_shape), std::move(r.value)};
+          }
+          if (r.opt_step > 0) {
+            out_npz[r.name + ".opt_step"] = TensorData{{}, {static_cast<double>(r.opt_step)}};
+          }
+          for (auto& p : r.params) {
+            if (!p.opt_m.empty() && !p.opt_v.empty()) {
+              out_npz[r.name + ".opt_m." + p.name] = TensorData{p.shape, std::move(p.opt_m)};
+              out_npz[r.name + ".opt_v." + p.name] = TensorData{p.shape, std::move(p.opt_v)};
+            }
+            out_npz[r.name + "." + p.name] = TensorData{std::move(p.shape), std::move(p.values)};
+          }
+          r.params.clear();
+          r.params.shrink_to_fit();
+        }
+        results.clear();
+        results.shrink_to_fit();
         write_npz_uncompressed(out_path, out_npz);
       }
       return 0;
