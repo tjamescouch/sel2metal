@@ -208,11 +208,13 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
     "g = @[v: R -> R] int[t: 0..1] (r(t) - t^2)^2",
     "  where r(t) = c v(t)",
     "g via newton disc v: cheb(6)",
+    "k = 1.0",
+    "h = @[z: R] (z - k)^2",
     "x[0] = 1.0",
     "x[n: 0..4] = x[n - 1] / 2",
   ].join("\n");
   check("the unknowns and the where-helpers of each selection are found",
-        JSON.stringify([...unknownsOf(program)]) === '[["a",["u"]],["b",["u"]],["g",["v"]]]' &&
+        JSON.stringify([...unknownsOf(program)]) === '[["a",["u"]],["b",["u"]],["g",["v"]],["h",["z"]]]' &&
         JSON.stringify(helpersOf(program).get("g").names) === '["r"]' &&
         JSON.stringify(helpersOf("s = @[v: R -> R] int[t: 0..1] p(t)^2\n  st q(0) = 0\n  where\n    p(t) = v(t) - t\n    q(t) = 2 p(t)\ns via newton").get("s").names) === '["p","q"]');
   const draw = async (script) => {
@@ -226,7 +228,7 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         const got = JSON.parse(await run(source, targets.join(", ")));
         if (!got.ok) return { ok: false, message: got.message };
         const m = new Map();
-        for (let i = 0; i < got.results.length; i += 1) m.set(got.results[i].name, { data: await values(i), shape: got.results[i].shape });
+        for (let i = 0; i < got.results.length; i += 1) m.set(got.results[i].name, { data: await values(i), shape: got.results[i].shape, status: got.results[i].status, objective: got.results[i].objective });
         return { ok: true, get: (n) => m.get(n) };
       },
       figure: (f) => figs.push(f),
@@ -275,6 +277,12 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         L && near(L[0].y[0], 1) && near(L[1].y[0], 4), L && `${L[0].y[0]}, ${L[1].y[0]}`);
   check("layers added before a constant is rebound keep the answer they were added under",
         d.runs === 2 && L && Math.abs(L[2].y[2] - 1) < 1e-6, `${d.runs} runs`);
+  d = await draw([":add follow h k=1..3 (3) plot [2 z, z^2] ; as twice, squared", ":add curve k ; as k", ":figure"].join("\n"));
+  const F = d.figs[0] && d.figs[0].panels[0].layers;
+  check("a follow layer solves the selection at each value of the constant, which is left at the last",
+        d.runs === 4 && F && F.length === 5 && F[0].kind === "curve" && F[1].kind === "points" && F[0].label === "twice" &&
+        String(Array.from(F[0].x)) === "1,2,3" && Math.abs(F[0].y[1] - 4) < 1e-6 && Math.abs(F[2].y[2] - 9) < 1e-6 &&
+        F[2].label === "squared" && near(F[4].y[0], 3), `${d.runs} runs; ${d.notes.join(" | ")}`);
   d = await draw([":add curve nosuch(t) ; t=0..1, n=3", ":add curve t ; t=0..1, n=3", ":follow a c = 1..2", ":figure"].join("\n"));
   check("one layer that fails leaves the others drawn, and says why",
         d.figs[0] && d.figs[0].panels[0].layers.length === 1 && d.figs[0].missing.length === 1 &&

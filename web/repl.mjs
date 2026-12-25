@@ -230,10 +230,10 @@ function onMessage(e) {
 }
 
 // One finished target: a card for each of its tensors, kept for the viewer.
-const SAMPLED = /^fig\d+_\d+$/;      // a figure layer's numbers: not a result to show
+const SAMPLED = /^fig\d+_\w+$/;      // a figure layer's numbers: not a result to show
 function showResult(r, result, value, params) {
   if (r.got) {
-    r.got.set(result.name, { data: value, shape: result.shape });
+    r.got.set(result.name, { data: value, shape: result.shape, status: result.status, objective: result.objective });
     if (SAMPLED.test(result.name)) return;
   }
   const wanted = r.action.targets.length === 0 || r.action.targets.includes(result.name);
@@ -254,6 +254,9 @@ function showResult(r, result, value, params) {
   r.shown.add(result.name);
   if (r.action.view) return;              // a :plot draws its own figure at the end
   const fn = functionUnknowns(r.action.source).find((f) => f.selection === result.name);
+  // in a script a selection may be solved again and again: its latest answer stands
+  const mine = [];
+  if (r.cards) { for (const old of r.cards.get(result.name) || []) old.remove(); r.cards.set(result.name, mine); }
   made.forEach((t, k) => {
     const card = tensorCard(t, k === 0 ? result : null);
     if (fn && result.params.length === 1) {
@@ -269,9 +272,12 @@ function showResult(r, result, value, params) {
       card.append(note, b);
     }
     r.results.append(card);
+    mine.push(card);
   });
   if (result.kind === "selection" && result.params.length === 0) {
-    r.results.append(el("pre", "witness mono", result.witness.trim()));
+    const w = el("pre", "witness mono", result.witness.trim());
+    r.results.append(w);
+    mine.push(w);
   }
   scrollDown();
 }
@@ -393,6 +399,7 @@ async function load(name) {
     return;
   }
   if (running) return;
+  example.value = name;
   preset = null;
   hint.replaceChildren(el("span", "spin"), document.createTextNode(`Fetching ${name}…`));
   let text = "";
@@ -482,13 +489,14 @@ async function playScript(title, shown, script, ex) {
   log.append(cell);
   const t0 = performance.now();
   let stopped = false, runs = 0, drew = 0;
+  const cards = new Map();
   await play(session, script, {
     exec: (source, targets) => new Promise((resolve) => {
       running = { id: nextRun++, action: { id: 0, source, targets, view: null, replaced: [], text: "" },
                   cell, status, trace, results, shown: new Set(), t0: runs === 0 ? t0 : performance.now(),
                   expect: runs === 0 && ex ? ex.seconds : undefined, ex: runs === 0 ? ex : null,
                   points: [], target: "", evals: 0, objective: null, lastTrace: 0,
-                  got: new Map(), resolve, onStop: () => { stopped = true; } };
+                  got: new Map(), cards, resolve, onStop: () => { stopped = true; } };
       runs += 1;
       running.timer = setInterval(() => tick(running), 200);
       tick(running);
