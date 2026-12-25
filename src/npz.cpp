@@ -19,6 +19,11 @@ uint32_t read_u32_le(const uint8_t* p) {
          (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
 
+uint64_t read_u64_le(const uint8_t* p) {
+  return static_cast<uint64_t>(read_u32_le(p)) |
+         (static_cast<uint64_t>(read_u32_le(p + 4)) << 32);
+}
+
 void push_u16_le(std::vector<uint8_t>& b, uint16_t v) {
   b.push_back(static_cast<uint8_t>(v & 0xFF));
   b.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
@@ -26,6 +31,10 @@ void push_u16_le(std::vector<uint8_t>& b, uint16_t v) {
 
 void push_u32_le(std::vector<uint8_t>& b, uint32_t v) {
   for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+}
+
+void push_u64_le(std::vector<uint8_t>& b, uint64_t v) {
+  for (int i = 0; i < 8; ++i) b.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
 }
 
 std::vector<uint8_t> build_npy_header_f64(const std::vector<int64_t>& shape) {
@@ -167,23 +176,64 @@ DataMap load_data_file(const std::string& path) {
     }
   }
   if (eocd < 0) throw std::runtime_error(path + ": not a valid .npz ZIP archive");
-  uint16_t num_entries = read_u16_le(buf.data() + eocd + 10);
-  uint32_t cd_offset = read_u32_le(buf.data() + eocd + 16);
+  uint64_t num_entries = read_u16_le(buf.data() + eocd + 10);
+  uint64_t cd_offset = read_u32_le(buf.data() + eocd + 16);
+  if (eocd >= 20 && read_u32_le(buf.data() + eocd - 20) == 0x07064b50U) {
+    uint64_t z64_off = read_u64_le(buf.data() + eocd - 12);
+    if (z64_off + 56 > buf.size() || read_u32_le(buf.data() + z64_off) != 0x06064b50U) {
+      throw std::runtime_error(path + ": corrupt ZIP64 end of central directory");
+    }
+    num_entries = read_u64_le(buf.data() + z64_off + 32);
+    cd_offset = read_u64_le(buf.data() + z64_off + 48);
+  }
 
   DataMap out;
-  size_t pos = cd_offset;
-  for (uint16_t e = 0; e < num_entries; ++e) {
+  size_t pos = static_cast<size_t>(cd_offset);
+  for (uint64_t e = 0; e < num_entries; ++e) {
     if (pos + 46 > buf.size() || read_u32_le(buf.data() + pos) != 0x02014b50U) {
       throw std::runtime_error(path + ": corrupt ZIP central directory");
     }
     uint16_t method = read_u16_le(buf.data() + pos + 10);
-    uint32_t comp_size = read_u32_le(buf.data() + pos + 20);
-    uint32_t uncomp_size = read_u32_le(buf.data() + pos + 24);
+    uint32_t comp32 = read_u32_le(buf.data() + pos + 20);
+    uint32_t uncomp32 = read_u32_le(buf.data() + pos + 24);
     uint16_t name_len = read_u16_le(buf.data() + pos + 28);
     uint16_t extra_len = read_u16_le(buf.data() + pos + 30);
     uint16_t comment_len = read_u16_le(buf.data() + pos + 32);
-    uint32_t lfh_offset = read_u32_le(buf.data() + pos + 42);
+    uint32_t lfh32 = read_u32_le(buf.data() + pos + 42);
+    if (pos + 46 + name_len + extra_len + comment_len > buf.size()) {
+      throw std::runtime_error(path + ": truncated ZIP central directory entry");
+    }
     std::string entry_name(reinterpret_cast<const char*>(buf.data() + pos + 46), name_len);
+    uint64_t comp_size = comp32;
+    uint64_t uncomp_size = uncomp32;
+    uint64_t lfh_offset = lfh32;
+    if (uncomp32 == 0xFFFFFFFFU || comp32 == 0xFFFFFFFFU || lfh32 == 0xFFFFFFFFU) {
+      size_t ex_pos = pos + 46 + name_len;
+      size_t ex_end = ex_pos + extra_len;
+      while (ex_pos + 4 <= ex_end) {
+        uint16_t ex_id = read_u16_le(buf.data() + ex_pos);
+        uint16_t ex_sz = read_u16_le(buf.data() + ex_pos + 2);
+        ex_pos += 4;
+        if (ex_pos + ex_sz > ex_end) break;
+        if (ex_id == 0x0001U) {
+          size_t fld = ex_pos;
+          if (uncomp32 == 0xFFFFFFFFU && fld + 8 <= ex_pos + ex_sz) {
+            uncomp_size = read_u64_le(buf.data() + fld);
+            fld += 8;
+          }
+          if (comp32 == 0xFFFFFFFFU && fld + 8 <= ex_pos + ex_sz) {
+            comp_size = read_u64_le(buf.data() + fld);
+            fld += 8;
+          }
+          if (lfh32 == 0xFFFFFFFFU && fld + 8 <= ex_pos + ex_sz) {
+            lfh_offset = read_u64_le(buf.data() + fld);
+            fld += 8;
+          }
+          break;
+        }
+        ex_pos += ex_sz;
+      }
+    }
     pos += 46 + name_len + extra_len + comment_len;
 
     if (lfh_offset + 30 > buf.size() || read_u32_le(buf.data() + lfh_offset) != 0x04034b50U) {
@@ -191,7 +241,7 @@ DataMap load_data_file(const std::string& path) {
     }
     uint16_t l_name = read_u16_le(buf.data() + lfh_offset + 26);
     uint16_t l_extra = read_u16_le(buf.data() + lfh_offset + 28);
-    size_t data_off = lfh_offset + 30 + l_name + l_extra;
+    size_t data_off = static_cast<size_t>(lfh_offset) + 30 + l_name + l_extra;
     if (data_off + comp_size > buf.size()) {
       throw std::runtime_error(path + ": truncated ZIP entry " + entry_name);
     }
@@ -202,14 +252,14 @@ DataMap load_data_file(const std::string& path) {
     }
 
     if (method == 0) {
-      out[key] = parse_npy_bytes(buf.data() + data_off, uncomp_size, path + ":" + entry_name);
+      out[key] = parse_npy_bytes(buf.data() + data_off, static_cast<size_t>(uncomp_size), path + ":" + entry_name);
     } else if (method == 8) {
-      std::vector<uint8_t> raw(uncomp_size);
+      std::vector<uint8_t> raw(static_cast<size_t>(uncomp_size));
       z_stream zs{};
       zs.next_in = const_cast<Bytef*>(buf.data() + data_off);
-      zs.avail_in = comp_size;
+      zs.avail_in = static_cast<uInt>(comp_size);
       zs.next_out = raw.data();
-      zs.avail_out = uncomp_size;
+      zs.avail_out = static_cast<uInt>(uncomp_size);
       if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
         throw std::runtime_error(path + ": zlib inflateInit2 failed");
       }
@@ -233,44 +283,48 @@ void write_npz_uncompressed(const std::string& path, const DataMap& tensors) {
   struct CdRec {
     std::string name;
     uint32_t crc;
-    uint32_t size;
-    uint32_t offset;
+    uint64_t size;
+    uint64_t offset;
   };
   std::vector<CdRec> cds;
   cds.reserve(tensors.size());
   std::vector<uint8_t> lfh;
   lfh.reserve(256);
   uint64_t written = 0;
+  bool any_zip64 = false;
 
   for (const auto& [k, t] : tensors) {
     std::string fname = k + ".npy";
     std::vector<uint8_t> npy_hdr = build_npy_header_f64(t.shape);
     const size_t raw_bytes = t.values.size() * sizeof(double);
     const uint64_t npy_size64 = static_cast<uint64_t>(npy_hdr.size()) + raw_bytes;
-    if (written > std::numeric_limits<uint32_t>::max() ||
-        npy_size64 > std::numeric_limits<uint32_t>::max()) {
-      throw std::runtime_error("write_npz_uncompressed: archive exceeds 4 GiB 32-bit ZIP limit");
-    }
 
     uLong c0 = crc32_chunked(crc32(0L, Z_NULL, 0), npy_hdr.data(), npy_hdr.size());
     uint32_t crc =
         crc32_chunked(c0, reinterpret_cast<const uint8_t*>(t.values.data()), raw_bytes);
-    uint32_t offset = static_cast<uint32_t>(written);
-    uint32_t npy_size = static_cast<uint32_t>(npy_size64);
+    uint64_t offset64 = written;
+    bool lfh_z64 = (npy_size64 >= 0xFFFFFFFFULL);
+    if (lfh_z64 || offset64 >= 0xFFFFFFFFULL) any_zip64 = true;
 
     lfh.clear();
     push_u32_le(lfh, 0x04034b50U);
-    push_u16_le(lfh, 20);
+    push_u16_le(lfh, lfh_z64 ? 45 : 20);
     push_u16_le(lfh, 0);
     push_u16_le(lfh, 0);
     push_u16_le(lfh, 0);
     push_u16_le(lfh, 0);
     push_u32_le(lfh, crc);
-    push_u32_le(lfh, npy_size);
-    push_u32_le(lfh, npy_size);
+    push_u32_le(lfh, lfh_z64 ? 0xFFFFFFFFU : static_cast<uint32_t>(npy_size64));
+    push_u32_le(lfh, lfh_z64 ? 0xFFFFFFFFU : static_cast<uint32_t>(npy_size64));
     push_u16_le(lfh, static_cast<uint16_t>(fname.size()));
-    push_u16_le(lfh, 0);
+    push_u16_le(lfh, lfh_z64 ? 20 : 0);
     lfh.insert(lfh.end(), fname.begin(), fname.end());
+    if (lfh_z64) {
+      push_u16_le(lfh, 0x0001U);
+      push_u16_le(lfh, 16);
+      push_u64_le(lfh, npy_size64);
+      push_u64_le(lfh, npy_size64);
+    }
 
     ofs.write(reinterpret_cast<const char*>(lfh.data()), static_cast<std::streamsize>(lfh.size()));
     ofs.write(reinterpret_cast<const char*>(npy_hdr.data()),
@@ -280,43 +334,82 @@ void write_npz_uncompressed(const std::string& path, const DataMap& tensors) {
                 static_cast<std::streamsize>(raw_bytes));
     }
     written += lfh.size() + npy_size64;
-    cds.push_back(CdRec{fname, crc, npy_size, offset});
+    cds.push_back(CdRec{fname, crc, npy_size64, offset64});
   }
 
-  if (written > std::numeric_limits<uint32_t>::max()) {
-    throw std::runtime_error("write_npz_uncompressed: central directory offset exceeds 4 GiB");
-  }
-  uint32_t cd_start = static_cast<uint32_t>(written);
+  uint64_t cd_start64 = written;
+  if (cd_start64 >= 0xFFFFFFFFULL || cds.size() >= 0xFFFFU) any_zip64 = true;
   std::vector<uint8_t> tail;
-  tail.reserve(cds.size() * 64 + 32);
+  tail.reserve(cds.size() * 80 + 128);
+  std::vector<uint8_t> cd_extra;
   for (const auto& c : cds) {
+    bool sz_z64 = (c.size >= 0xFFFFFFFFULL);
+    bool off_z64 = (c.offset >= 0xFFFFFFFFULL);
+    cd_extra.clear();
+    if (sz_z64 || off_z64) {
+      uint16_t payload_len = (sz_z64 ? 16 : 0) + (off_z64 ? 8 : 0);
+      push_u16_le(cd_extra, 0x0001U);
+      push_u16_le(cd_extra, payload_len);
+      if (sz_z64) {
+        push_u64_le(cd_extra, c.size);
+        push_u64_le(cd_extra, c.size);
+      }
+      if (off_z64) {
+        push_u64_le(cd_extra, c.offset);
+      }
+    }
+    uint16_t ver = (sz_z64 || off_z64) ? 45 : 20;
     push_u32_le(tail, 0x02014b50U);
-    push_u16_le(tail, 20);
-    push_u16_le(tail, 20);
+    push_u16_le(tail, ver);
+    push_u16_le(tail, ver);
     push_u16_le(tail, 0);
     push_u16_le(tail, 0);
     push_u16_le(tail, 0);
     push_u16_le(tail, 0);
     push_u32_le(tail, c.crc);
-    push_u32_le(tail, c.size);
-    push_u32_le(tail, c.size);
+    push_u32_le(tail, sz_z64 ? 0xFFFFFFFFU : static_cast<uint32_t>(c.size));
+    push_u32_le(tail, sz_z64 ? 0xFFFFFFFFU : static_cast<uint32_t>(c.size));
     push_u16_le(tail, static_cast<uint16_t>(c.name.size()));
-    push_u16_le(tail, 0);
+    push_u16_le(tail, static_cast<uint16_t>(cd_extra.size()));
     push_u16_le(tail, 0);
     push_u16_le(tail, 0);
     push_u16_le(tail, 0);
     push_u32_le(tail, 0);
-    push_u32_le(tail, c.offset);
+    push_u32_le(tail, off_z64 ? 0xFFFFFFFFU : static_cast<uint32_t>(c.offset));
     tail.insert(tail.end(), c.name.begin(), c.name.end());
+    tail.insert(tail.end(), cd_extra.begin(), cd_extra.end());
   }
-  uint32_t cd_size = static_cast<uint32_t>(tail.size());
+  uint64_t cd_size64 = tail.size();
+  if (cd_size64 >= 0xFFFFFFFFULL) any_zip64 = true;
+
+  if (any_zip64) {
+    uint64_t z64_eocd_off = cd_start64 + cd_size64;
+    push_u32_le(tail, 0x06064b50U);
+    push_u64_le(tail, 44);
+    push_u16_le(tail, 45);
+    push_u16_le(tail, 45);
+    push_u32_le(tail, 0);
+    push_u32_le(tail, 0);
+    push_u64_le(tail, cds.size());
+    push_u64_le(tail, cds.size());
+    push_u64_le(tail, cd_size64);
+    push_u64_le(tail, cd_start64);
+    push_u32_le(tail, 0x07064b50U);
+    push_u32_le(tail, 0);
+    push_u64_le(tail, z64_eocd_off);
+    push_u32_le(tail, 1);
+  }
+
+  uint16_t eocd_cnt = (cds.size() >= 0xFFFFU) ? 0xFFFFU : static_cast<uint16_t>(cds.size());
+  uint32_t eocd_sz = (cd_size64 >= 0xFFFFFFFFULL) ? 0xFFFFFFFFU : static_cast<uint32_t>(cd_size64);
+  uint32_t eocd_off = (cd_start64 >= 0xFFFFFFFFULL) ? 0xFFFFFFFFU : static_cast<uint32_t>(cd_start64);
   push_u32_le(tail, 0x06054b50U);
   push_u16_le(tail, 0);
   push_u16_le(tail, 0);
-  push_u16_le(tail, static_cast<uint16_t>(cds.size()));
-  push_u16_le(tail, static_cast<uint16_t>(cds.size()));
-  push_u32_le(tail, cd_size);
-  push_u32_le(tail, cd_start);
+  push_u16_le(tail, eocd_cnt);
+  push_u16_le(tail, eocd_cnt);
+  push_u32_le(tail, eocd_sz);
+  push_u32_le(tail, eocd_off);
   push_u16_le(tail, 0);
 
   ofs.write(reinterpret_cast<const char*>(tail.data()), static_cast<std::streamsize>(tail.size()));
