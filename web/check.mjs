@@ -352,6 +352,11 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         E && E.length === 1 && E[0].kind === "points" && E[0].y.length === 2 && Math.abs(E[0].y[0] - 1) < 1e-9 &&
         Math.abs(E[0].y[1] - 3) < 1e-9 && E[0].label === "levels" && d.notes.some((n) => n.includes("'a' was not solved via eigen")),
         d.notes.join(" | "));
+  d = await draw([":panel c ; ; ; bare", ":add cloud p - 0.5 + 0 q r ; p=0..1, q=0..1, r=0..1, n=3", ":figure"].join("\n"));
+  const C = d.figs[0] && d.figs[0].panels[0].layers[0];
+  check("a cloud keeps the points where a function of three variables is large, with its sign",
+        C && C.kind === "points3" && C.x.length === 18 && Array.from(C.c).filter((v) => v > 0).length === 9 &&
+        Array.from(C.x).every((v, k) => (C.c[k] > 0 ? near(v, 1) : near(v, 0))), `${C && C.x.length}; ${d.notes.join(" | ")}`);
   d = await draw([":add curve nosuch(t) ; t=0..1, n=3", ":add curve t ; t=0..1, n=3", ":follow a c = 1..2", ":figure"].join("\n"));
   check("one layer that fails leaves the others drawn, and says why",
         d.figs[0] && d.figs[0].panels[0].layers.length === 1 && d.figs[0].missing.length === 1 &&
