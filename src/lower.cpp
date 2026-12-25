@@ -5756,6 +5756,18 @@ class Lowerer {
         }
       }
       if (auto* nm = std::get_if<EName>(&e->v)) {
+        if (nm->id == "diloco") {
+          if (spec.stages.empty() ||
+              (spec.stages.back().method != "adam" && spec.stages.back().method != "sgd")) {
+            throw RefuseError(
+                "diloco wraps a preceding first-order solver: write via adam(lr, steps) >> diloco(eta, mu, H)");
+          }
+          SolverStageSpec inner = spec.stages.back();
+          spec.stages.pop_back();
+          spec.stages.push_back(
+              SolverStageSpec{"diloco", inner.lr, inner.steps, inner.method, 0.7, 0.9, 100});
+          return;
+        }
         static const std::set<std::string> bare_solvers = {
             "lbfgs", "newton", "lsq", "adam", "sgd", "eigen", "grid", "nelder", "gda", "eg",
             "root",
@@ -5798,6 +5810,40 @@ class Lowerer {
           if (!rfn) throw RefuseError("rule(step) requires a SEL step function");
           extras.rule_fn = *rfn;
           spec.stages.push_back(SolverStageSpec{"rule", 0.0, 0});
+          return;
+        }
+        if (fn->id == "diloco") {
+          if (call->args.size() > 3) {
+            throw RefuseError("diloco takes at most 3 arguments: diloco(eta, mu, H)");
+          }
+          if (spec.stages.empty() ||
+              (spec.stages.back().method != "adam" && spec.stages.back().method != "sgd")) {
+            throw RefuseError(
+                "diloco wraps a preceding first-order solver: write via adam(lr, steps) >> diloco(eta, mu, H)");
+          }
+          double eta = 0.7;
+          double mu = 0.9;
+          int H = 100;
+          if (call->args.size() == 1) {
+            H = static_cast<int>(eval_int_const(call->args[0], env));
+          } else if (call->args.size() == 2) {
+            eta = eval_float_const(call->args[0], env);
+            mu = eval_float_const(call->args[1], env);
+          } else if (call->args.size() == 3) {
+            eta = eval_float_const(call->args[0], env);
+            mu = eval_float_const(call->args[1], env);
+            H = static_cast<int>(eval_int_const(call->args[2], env));
+          }
+          if (!std::isfinite(eta) || !std::isfinite(mu)) {
+            throw RefuseError("diloco(eta, mu, H) requires finite eta and mu");
+          }
+          if (H < 1) {
+            throw RefuseError("diloco inner step interval H must be >= 1");
+          }
+          SolverStageSpec inner = spec.stages.back();
+          spec.stages.pop_back();
+          spec.stages.push_back(
+              SolverStageSpec{"diloco", inner.lr, inner.steps, inner.method, eta, mu, H});
           return;
         }
         throw RefuseError("solver '" + fn->id + "' is not supported in sel2metal");
@@ -5851,6 +5897,11 @@ class Lowerer {
         spec.iterations = static_cast<int>(eval_int_const(opt.value, env));
       } else if (opt.key == "steps") {
         spec.rule_steps = static_cast<int>(eval_int_const(opt.value, env));
+      } else if (opt.key == "workers") {
+        spec.workers = static_cast<int>(eval_int_const(opt.value, env));
+        if (spec.workers < 1) {
+          throw RefuseError("strategy option 'workers' must be >= 1");
+        }
       } else if (opt.key == "disc") {
         std::string var = opt.target.value_or("");
         auto* call = std::get_if<ECall>(&opt.value->v);
@@ -5871,12 +5922,19 @@ class Lowerer {
     }
     bool has_first_order = false;
     bool has_rule = false;
+    bool has_diloco = false;
     for (const auto& st_spec : spec.stages) {
-      if (st_spec.method == "adam" || st_spec.method == "sgd") has_first_order = true;
+      if (st_spec.method == "adam" || st_spec.method == "sgd" || st_spec.method == "diloco") {
+        has_first_order = true;
+      }
+      if (st_spec.method == "diloco") has_diloco = true;
       if (st_spec.method == "rule") has_rule = true;
     }
     if (spec.rule_steps > 0 && !has_rule) {
       throw RefuseError("strategy option 'steps' requires 'via rule(...)'");
+    }
+    if (spec.workers > 0 && !has_diloco) {
+      throw RefuseError("strategy option 'workers' requires '>> diloco(...)'");
     }
     if (!has_first_order &&
         (spec.warmup_steps > 0 || spec.cosine_decay || spec.weight_decay > 0.0 ||

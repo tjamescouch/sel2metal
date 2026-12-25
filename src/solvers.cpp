@@ -3,9 +3,13 @@
 #include "ast.hpp"
 #include <Accelerate/Accelerate.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <memory>
@@ -13,6 +17,9 @@
 #include <random>
 #include <sstream>
 #include <stdexcept>
+#ifndef __EMSCRIPTEN__
+#include <thread>
+#endif
 
 namespace sel2metal {
 
@@ -1455,7 +1462,8 @@ int run_first_order_stage(GraphRunner& runner,
                           const ALContext* al = nullptr,
                           bool has_eq = false,
                           bool has_ineq = false,
-                          FirstOrderState* opt_state = nullptr) {
+                          FirstOrderState* opt_state = nullptr,
+                          bool final_eval = true) {
   const size_t D = layout.total_dim;
   const bool is_adam = (method == "adam");
   std::vector<double> m =
@@ -1618,8 +1626,263 @@ int run_first_order_stage(GraphRunner& runner,
     }
   }
 
-  vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq, strat.measure_rows);
+  if (final_eval) {
+    vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq, strat.measure_rows);
+  }
   return steps;
+}
+
+struct DilocoDeltaHeader {
+  char magic[8];
+  uint32_t round_idx;
+  uint32_t worker_id;
+  uint32_t num_workers;
+  uint32_t local_steps;
+  uint64_t dim;
+  uint64_t theta_fnv1a;
+};
+static_assert(sizeof(DilocoDeltaHeader) == 40, "DilocoDeltaHeader must be 40 bytes");
+
+uint64_t fnv1a64_doubles(const std::vector<double>& v) {
+  uint64_t h = 14695981039346656037ULL;
+  const auto* bytes = reinterpret_cast<const uint8_t*>(v.data());
+  const size_t nbytes = v.size() * sizeof(double);
+  for (size_t i = 0; i < nbytes; ++i) {
+    h ^= static_cast<uint64_t>(bytes[i]);
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+std::filesystem::path diloco_delta_path(const std::filesystem::path& dir,
+                                        uint32_t round_idx,
+                                        uint32_t worker_id) {
+  std::ostringstream fn;
+  fn << "round_" << std::setw(6) << std::setfill('0') << round_idx << "_worker_" << std::setw(4)
+     << std::setfill('0') << worker_id << ".delta";
+  return dir / fn.str();
+}
+
+int run_diloco_stage(GraphRunner& runner,
+                     const FlatParamLayout& layout,
+                     std::vector<double>& x,
+                     ValGrad& vg,
+                     const SolverStageSpec& st,
+                     int seed,
+                     const StrategySpec& strat,
+                     const RunOptions& opts,
+                     const ALContext* al = nullptr,
+                     bool has_eq = false,
+                     bool has_ineq = false,
+                     FirstOrderState* opt_state = nullptr) {
+  const size_t D = layout.total_dim;
+  const int total_steps = std::max(0, st.steps);
+  const int H = std::max(1, st.diloco_H);
+  const bool folder_sync = !opts.diloco_dir.empty();
+  const int K = folder_sync
+                    ? (opts.diloco_num_workers > 0 ? opts.diloco_num_workers
+                                                   : std::max(1, strat.workers > 0 ? strat.workers : 2))
+                    : std::max(1, strat.workers > 0 ? strat.workers : 2);
+  if (folder_sync && (opts.diloco_worker_id < 0 || opts.diloco_worker_id >= K)) {
+    throw std::runtime_error("--diloco-dir requires valid --worker <id>/<K> with 0 <= id < K");
+  }
+
+  const int base_offset =
+      (opt_state != nullptr) ? std::max(0, opt_state->step_offset) : std::max(0, strat.opt_step_offset);
+  StrategySpec chunk_strat = strat;
+  if (chunk_strat.opt_horizon_steps <= 0) {
+    chunk_strat.opt_horizon_steps = base_offset + total_steps;
+  }
+
+  auto make_worker_state = [&]() -> FirstOrderState {
+    FirstOrderState ws;
+    ws.step_offset = base_offset;
+    if (opt_state != nullptr && opt_state->m.size() == D) {
+      ws.m = opt_state->m;
+    } else {
+      ws.m.assign(D, 0.0);
+    }
+    if (st.inner_method == "adam") {
+      if (opt_state != nullptr && opt_state->v.size() == D) {
+        ws.v = opt_state->v;
+      } else {
+        ws.v.assign(D, 0.0);
+      }
+    }
+    return ws;
+  };
+
+  std::vector<double> theta = x;
+  std::vector<double> vel(D, 0.0);
+
+  if (!folder_sync) {
+    std::vector<FirstOrderState> worker_states(static_cast<size_t>(K));
+    for (int k = 0; k < K; ++k) worker_states[static_cast<size_t>(k)] = make_worker_state();
+
+    int done = 0;
+    while (done < total_steps) {
+      const int chunk = std::min(H, total_steps - done);
+      std::vector<double> dsum(D, 0.0);
+      for (int k = 0; k < K; ++k) {
+        std::vector<double> xk = theta;
+        ValGrad w_vg;
+        const int w_seed = (k == 0) ? seed : (seed + k * 10007);
+        run_first_order_stage(runner, layout, xk, w_vg, st.inner_method, st.lr, chunk, w_seed,
+                              chunk_strat, al, has_eq, has_ineq,
+                              &worker_states[static_cast<size_t>(k)], /*final_eval=*/false);
+        for (size_t i = 0; i < D; ++i) {
+          dsum[i] += (theta[i] - xk[i]);
+        }
+      }
+      const double inv_K = 1.0 / static_cast<double>(K);
+      for (size_t i = 0; i < D; ++i) {
+        const double davg = dsum[i] * inv_K;
+        vel[i] = st.diloco_mu * vel[i] + davg;
+        theta[i] -= st.diloco_eta * (st.diloco_mu * vel[i] + davg);
+      }
+      layout.project(theta);
+      done += chunk;
+    }
+
+    if (opt_state != nullptr && !worker_states.empty()) {
+      *opt_state = std::move(worker_states[0]);
+    }
+  } else {
+    namespace fs = std::filesystem;
+    fs::path dir(opts.diloco_dir);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+
+    FirstOrderState local_state = make_worker_state();
+    const int wid = opts.diloco_worker_id;
+    const int w_seed = (wid == 0) ? seed : (seed + wid * 10007);
+    std::random_device rd;
+    const uint64_t proc_nonce = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+
+    int done = 0;
+    uint32_t round_idx = 0;
+    while (done < total_steps) {
+      const int chunk = std::min(H, total_steps - done);
+      const uint64_t theta_hash = fnv1a64_doubles(theta);
+
+      std::vector<double> xk = theta;
+      ValGrad w_vg;
+      run_first_order_stage(runner, layout, xk, w_vg, st.inner_method, st.lr, chunk, w_seed,
+                            chunk_strat, al, has_eq, has_ineq, &local_state,
+                            /*final_eval=*/false);
+
+      std::vector<float> delta_f32(D, 0.0f);
+      for (size_t i = 0; i < D; ++i) {
+        delta_f32[i] = static_cast<float>(theta[i] - xk[i]);
+      }
+
+      DilocoDeltaHeader hdr{};
+      std::memcpy(hdr.magic, "SELDLCO1", 8);
+      hdr.round_idx = round_idx;
+      hdr.worker_id = static_cast<uint32_t>(wid);
+      hdr.num_workers = static_cast<uint32_t>(K);
+      hdr.local_steps = static_cast<uint32_t>(chunk);
+      hdr.dim = static_cast<uint64_t>(D);
+      hdr.theta_fnv1a = theta_hash;
+
+      fs::path final_path = diloco_delta_path(dir, round_idx, static_cast<uint32_t>(wid));
+      fs::path tmp_path =
+          dir / (final_path.filename().string() + ".tmp." + std::to_string(proc_nonce));
+      {
+        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!ofs) {
+          throw std::runtime_error("cannot write DiLoCo delta '" + tmp_path.string() + "'");
+        }
+        ofs.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+        if (D > 0) {
+          ofs.write(reinterpret_cast<const char*>(delta_f32.data()),
+                    static_cast<std::streamsize>(D * sizeof(float)));
+        }
+        ofs.flush();
+        if (!ofs) {
+          throw std::runtime_error("short write on DiLoCo delta '" + tmp_path.string() + "'");
+        }
+      }
+      fs::rename(tmp_path, final_path);
+
+      // Gather all K worker deltas in deterministic worker order 0..K-1 so every peer computes
+      // a bit-identical IEEE-754 float64 outer Nesterov update.
+      const auto t_start = std::chrono::steady_clock::now();
+      std::vector<double> raw_delta_sum(D, 0.0);
+      double sum_steps = 0.0;
+      double sum_steps_sq = 0.0;
+      std::vector<float> peer_buf(D, 0.0f);
+
+      for (int k = 0; k < K; ++k) {
+        fs::path ppath = diloco_delta_path(dir, round_idx, static_cast<uint32_t>(k));
+        while (true) {
+          std::error_code fec;
+          if (fs::exists(ppath, fec) &&
+              fs::file_size(ppath, fec) == sizeof(DilocoDeltaHeader) + D * sizeof(float)) {
+            break;
+          }
+          const double elapsed =
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+          if (elapsed > opts.diloco_timeout_sec) {
+            throw std::runtime_error("DiLoCo round " + std::to_string(round_idx) +
+                                     " timed out waiting for worker " + std::to_string(k) +
+                                     " delta at '" + ppath.string() + "'");
+          }
+#ifndef __EMSCRIPTEN__
+          std::this_thread::sleep_for(std::chrono::milliseconds(15));
+#endif
+        }
+
+        std::ifstream ifs(ppath, std::ios::binary);
+        DilocoDeltaHeader phdr{};
+        ifs.read(reinterpret_cast<char*>(&phdr), sizeof(phdr));
+        if (!ifs || std::memcmp(phdr.magic, "SELDLCO1", 8) != 0 || phdr.round_idx != round_idx ||
+            phdr.worker_id != static_cast<uint32_t>(k) ||
+            phdr.num_workers != static_cast<uint32_t>(K) || phdr.dim != static_cast<uint64_t>(D) ||
+            phdr.local_steps == 0) {
+          throw std::runtime_error("corrupt DiLoCo delta header in '" + ppath.string() + "'");
+        }
+        if (phdr.theta_fnv1a != theta_hash) {
+          throw std::runtime_error(
+              "DiLoCo starting-weight hash mismatch on round " + std::to_string(round_idx) +
+              " from worker " + std::to_string(k) + " (stale or drifted shared weights)");
+        }
+        if (D > 0) {
+          ifs.read(reinterpret_cast<char*>(peer_buf.data()),
+                   static_cast<std::streamsize>(D * sizeof(float)));
+          if (!ifs) {
+            throw std::runtime_error("short read on DiLoCo delta '" + ppath.string() + "'");
+          }
+        }
+        const double tau_k = static_cast<double>(phdr.local_steps);
+        sum_steps += tau_k;
+        sum_steps_sq += tau_k * tau_k;
+        for (size_t i = 0; i < D; ++i) {
+          raw_delta_sum[i] += static_cast<double>(peer_buf[i]);
+        }
+      }
+
+      // FedNova step-normalized outer displacement: reduces to 1/K when all tau_k are equal.
+      const double tau_eff = sum_steps_sq / sum_steps;
+      const double scale = tau_eff / sum_steps;
+      for (size_t i = 0; i < D; ++i) {
+        const double davg = raw_delta_sum[i] * scale;
+        vel[i] = st.diloco_mu * vel[i] + davg;
+        theta[i] -= st.diloco_eta * (st.diloco_mu * vel[i] + davg);
+      }
+      layout.project(theta);
+      done += chunk;
+      ++round_idx;
+    }
+
+    if (opt_state != nullptr) {
+      *opt_state = std::move(local_state);
+    }
+  }
+
+  x = std::move(theta);
+  vg = eval_full_dataset_val_grad(runner, layout, x, al, has_eq, has_ineq, strat.measure_rows);
+  return total_steps;
 }
 
 int run_nelder_stage(GraphRunner& runner,
@@ -1894,6 +2157,9 @@ int dispatch_stage_list(GraphRunner& runner,
     } else if (st.method == "adam" || st.method == "sgd") {
       iters += run_first_order_stage(runner, layout, x, vg, st.method, st.lr, st.steps, seed,
                                      target.strategy, al, has_eq, has_ineq, opt_state);
+    } else if (st.method == "diloco") {
+      iters += run_diloco_stage(runner, layout, x, vg, st, seed, target.strategy, opts, al, has_eq,
+                                has_ineq, opt_state);
     } else if (st.method == "nelder") {
       iters += run_nelder_stage(runner, layout, x, vg, st.steps, al, has_eq, has_ineq);
     } else if (st.method == "grid") {
@@ -3152,6 +3418,9 @@ std::string format_stage_chain(const std::vector<SolverStageSpec>& stages) {
     const auto& s = stages[i];
     if (s.method == "adam" || s.method == "sgd") {
       os << s.method << "(lr=" << s.lr << ", steps=" << s.steps << ")";
+    } else if (s.method == "diloco") {
+      os << s.inner_method << "(lr=" << s.lr << ", steps=" << s.steps << ") >> diloco(eta="
+         << s.diloco_eta << ", mu=" << s.diloco_mu << ", H=" << s.diloco_H << ")";
     } else if (s.method == "grid") {
       os << "grid";
     } else {

@@ -97,7 +97,7 @@ void print_usage(std::ostream& os) {
      << (sel2metal::built_to_force_gpu()
              ? "  (built with FORCE_GPU_COMPUTATION: every graph runs on Metal; --backend cpu is an error)\n"
              : "")
-     << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cuda-f64|cuda-df64|cuda-f32|cuda-tc|webgpu-f32|cpu] [--out out.npz]\n"
+     << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cuda-f64|cuda-df64|cuda-f32|cuda-tc|webgpu-f32|cpu] [--diloco-dir dir --worker i/K] [--out out.npz]\n"
      << "  sel2metal emit  <file.sel> [target] [-o out.metal|out.cu|out.wgsl] [--target metal|cuda|wgsl] [--precision df64|f64|f32] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal ir    <file.sel> [target] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal parse <file.sel> [--unicode]\n"
@@ -171,6 +171,10 @@ int main(int argc, char** argv) {
     std::string emit_target = "metal";
     std::string prec_str;
     std::vector<std::string> via_overrides;
+    std::string diloco_dir;
+    int diloco_worker_id = -1;
+    int diloco_num_workers = 0;
+    double diloco_timeout_sec = 600.0;
     int seed_val = 0;
     bool unicode = false;
     bool require_gpu = false;
@@ -197,6 +201,23 @@ int main(int argc, char** argv) {
         via_overrides.push_back(argv[++i]);
       } else if (a == "--seed" && i + 1 < argc) {
         seed_val = std::stoi(argv[++i]);
+      } else if (a == "--diloco-dir" && i + 1 < argc) {
+        diloco_dir = argv[++i];
+      } else if (a == "--worker" && i + 1 < argc) {
+        std::string wspec = argv[++i];
+        auto slash = wspec.find('/');
+        if (slash == std::string::npos) {
+          throw std::runtime_error("expected --worker <id>/<K> (0-based id, e.g. --worker 0/2)");
+        }
+        diloco_worker_id = std::stoi(wspec.substr(0, slash));
+        diloco_num_workers = std::stoi(wspec.substr(slash + 1));
+        if (diloco_num_workers < 1 || diloco_worker_id < 0 ||
+            diloco_worker_id >= diloco_num_workers) {
+          throw std::runtime_error("invalid --worker '" + wspec +
+                                   "': require 0 <= id < K and K >= 1");
+        }
+      } else if (a == "--diloco-timeout" && i + 1 < argc) {
+        diloco_timeout_sec = std::stod(argv[++i]);
       } else if (a == "--unicode" || a == "-u") {
         unicode = true;
       } else if (a == "--require-gpu") {
@@ -265,6 +286,10 @@ int main(int argc, char** argv) {
       RunOptions ropts;
       ropts.backend = parse_backend(backend_str);
       ropts.require_gpu = require_gpu;
+      ropts.diloco_dir = diloco_dir;
+      ropts.diloco_worker_id = diloco_worker_id;
+      ropts.diloco_num_workers = diloco_num_workers;
+      ropts.diloco_timeout_sec = diloco_timeout_sec;
       auto results = execute_sel_program(src, data, lopts, ropts);
       if (results.empty()) {
         throw std::runtime_error("no runnable targets found in '" + sel_file + "'");

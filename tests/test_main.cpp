@@ -25,6 +25,10 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <random>
+#ifndef __EMSCRIPTEN__
+#include <thread>
+#endif
 #if defined(__APPLE__) && !defined(SEL2METAL_PORTABLE)
 #include <mach/mach.h>
 #else
@@ -3773,6 +3777,135 @@ sad = @[x: [2]] ^[y: [2]] (x . y + 0.5 * ||x - [1.0, -2.0]||^2 - 0.5 * ||y - [3.
   CHECK(executed_files >= 5);
 }
 
+void test_native_diloco_solver() {
+  const int N = 64;
+  const int P = 4;
+  std::mt19937_64 rng(7);
+  std::normal_distribution<double> nd(0.0, 1.0);
+  std::vector<double> X(static_cast<size_t>(N * P));
+  std::vector<double> Y(static_cast<size_t>(N));
+  const std::vector<double> w_true = {1.5, -2.0, 0.5, 3.0};
+  for (int i = 0; i < N; ++i) {
+    double y = 0.02 * nd(rng);
+    for (int j = 0; j < P; ++j) {
+      double xij = nd(rng);
+      X[static_cast<size_t>(i * P + j)] = xij;
+      y += xij * w_true[static_cast<size_t>(j)];
+    }
+    Y[static_cast<size_t>(i)] = y;
+  }
+  DataMap data;
+  data["X"] = TensorData{{N, P}, X};
+  data["Y"] = TensorData{{N}, Y};
+
+  const std::string base =
+      "D = data(X, Y)\n"
+      "fit = @[w: [4]] E[(x, y) ~ D] (w . x - y) ^ 2\n";
+
+  LowerOptions lopts;
+  lopts.target_name = "fit";
+  RunOptions cpu_opts;
+  cpu_opts.backend = EvalBackend::CpuRef;
+
+  // 1. B1 (workers 1, eta=1.0, mu=0.0, H=20 across 3 rounds) matches B0 to float64 precision!
+  auto r_b0 = execute_sel_program(
+      base + "fit via adam(0.05, 60) batch 16 warmup 10 decay cosine\n", data, lopts, cpu_opts);
+  auto r_b1 = execute_sel_program(
+      base + "fit via adam(0.05, 60) >> diloco(1.0, 0.0, 20) workers 1 batch 16 warmup 10 decay cosine\n",
+      data, lopts, cpu_opts);
+  CHECK(r_b0.size() == 1 && r_b1.size() == 1);
+  CHECK(r_b0[0].value.size() == 4 && r_b1[0].value.size() == 4);
+  CHECK(r_b1[0].opt_step == 60);
+  for (size_t j = 0; j < 4; ++j) {
+    CHECK_NEAR(r_b1[0].value[j], r_b0[0].value[j], 1e-13);
+  }
+
+  // 2. Multi-worker in-process DiLoCo (workers 4, eta=0.7, mu=0.9, H=10) converges closely to w_true!
+  const std::string d4_src =
+      base + "fit via adam(0.002, 1000) >> diloco(0.7, 0.9, 10) workers 4 batch 16 warmup 20\n";
+  auto r_d4 = execute_sel_program(d4_src, data, lopts, cpu_opts);
+  CHECK(r_d4.size() == 1);
+  double err_sq = 0.0;
+  for (size_t j = 0; j < 4; ++j) {
+    double d = r_d4[0].value[j] - w_true[j];
+    err_sq += d * d;
+  }
+  CHECK(std::sqrt(err_sq) < 0.05);
+
+#ifndef __EMSCRIPTEN__
+  // 3. Concurrent heterogeneous-backend shared-folder DiLoCo (`--diloco-dir --worker i/2`):
+  //    Worker 0 runs CPU float64 while Worker 1 runs Metal F32 (if available, else CPU),
+  //    exchanging flat binary SELDLCO1 deltas and verifying bit-exact float64 consensus!
+  namespace fs = std::filesystem;
+  fs::path tmp_dir =
+      fs::temp_directory_path() / ("sel2metal_diloco_test_" + std::to_string(rng() & 0xFFFFFFULL));
+  fs::remove_all(tmp_dir);
+
+  const std::string d2_src =
+      base + "fit via adam(0.002, 1000) >> diloco(0.7, 0.9, 10) workers 2 batch 16 warmup 20\n";
+  TargetResult w0_res, w1_res;
+  std::exception_ptr e0, e1;
+  std::thread t0([&]() {
+    try {
+      RunOptions o0;
+      o0.backend = EvalBackend::CpuRef;
+      o0.diloco_dir = tmp_dir.string();
+      o0.diloco_worker_id = 0;
+      o0.diloco_num_workers = 2;
+      o0.diloco_timeout_sec = 30.0;
+      w0_res = execute_sel_program(d2_src, data, lopts, o0).at(0);
+    } catch (...) {
+      e0 = std::current_exception();
+    }
+  });
+  std::thread t1([&]() {
+    try {
+      RunOptions o1;
+      o1.backend = metal_gpu_available() ? EvalBackend::MetalF32 : EvalBackend::CpuRef;
+      o1.diloco_dir = tmp_dir.string();
+      o1.diloco_worker_id = 1;
+      o1.diloco_num_workers = 2;
+      o1.diloco_timeout_sec = 30.0;
+      w1_res = execute_sel_program(d2_src, data, lopts, o1).at(0);
+    } catch (...) {
+      e1 = std::current_exception();
+    }
+  });
+  t0.join();
+  t1.join();
+  fs::remove_all(tmp_dir);
+  if (e0) std::rethrow_exception(e0);
+  if (e1) std::rethrow_exception(e1);
+
+  CHECK(w0_res.value.size() == 4 && w1_res.value.size() == 4);
+  double folder_err_sq = 0.0;
+  for (size_t j = 0; j < 4; ++j) {
+    // Deterministic float64 outer Nesterov consensus guarantees bit-for-bit agreement!
+    CHECK(w0_res.value[j] == w1_res.value[j]);
+    double d = w0_res.value[j] - w_true[j];
+    folder_err_sq += d * d;
+  }
+  CHECK(std::sqrt(folder_err_sq) < 0.05);
+#endif
+
+  // 4. Clean RefuseError diagnostics when mis-chained
+  bool refused_lone = false;
+  try {
+    (void)compile_sel_source(base + "fit via diloco(0.7, 0.9, 10)\n", data, lopts);
+  } catch (const RefuseError&) {
+    refused_lone = true;
+  }
+  CHECK(refused_lone);
+
+  bool refused_orphan_workers = false;
+  try {
+    (void)compile_sel_source(base + "fit via adam(0.01, 50) workers 2\n", data, lopts);
+  } catch (const RefuseError&) {
+    refused_orphan_workers = true;
+  }
+  CHECK(refused_orphan_workers);
+}
+
 int main() {
 #ifdef FORCE_GPU_COMPUTATION
   // The rest of the suite asks for the CPU reference by name throughout, which
@@ -3885,6 +4018,8 @@ int main() {
              test_metal_buffer_arena_and_simdgroup_matmul);
     run_test("CUDA live NVRTC + GPU execution: buffer arena, AdamW/clip, solvers & full .sel corpus",
              test_cuda_live_gpu_arena_solvers_and_corpus);
+    run_test("Native DiLoCo solver (`via adam >> diloco workers K` & heterogeneous folder sync)",
+             test_native_diloco_solver);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
              test_constrained_answers_are_minima_not_saddles);
     run_test("Explicit named RefuseError diagnostics on out-of-scope constructs",
