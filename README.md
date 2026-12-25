@@ -286,7 +286,9 @@ again replaces its entry; an entry that fails is not kept.
   `[x, y, z]` of two parameters), `floor`, `zero` (where a function of
   three variables vanishes) and paths or points of three coordinates
   make a panel with depth: `view=elevation/azimuth`, `zoom`, and drag to
-  turn it. `levels` and `fixed` layers are not drawn yet, and the figure
+  turn it. `:data name=selection.unknown` binds a solved unknown to a
+  name the layers can read (a name the example's export already bound is
+  left as it is, and the figure says so). `levels` and `fixed` layers are not drawn yet, and the figure
   says so.
 - **An example's data.** Many of sel's examples read names their Python
   driver supplies (a sinogram, a point cloud, a size). Where an entry of
