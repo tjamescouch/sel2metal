@@ -337,6 +337,16 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         b.text.includes("q = [1.0, 3.0, 1.4]"), b.text);
   const got = JSON.parse(await run(b.text + "t = (+[i: 0..n-1] q[i]) + M[1, 2] + eps\n", "t"));
   check("and the solver reads it", got.ok && Math.abs((await values(0))[0] - 5.75) < 1e-6, got.message);
+  {
+    const { Session } = await import("./session.mjs");
+    const ses = new Session();
+    ses.bind(b.text, b.names);
+    ses.addProgram("eps = 0.5\nt = eps + n\n");
+    const r2 = JSON.parse(await run(ses.source(), "t"));
+    check("a bound name the session then defines gives way to the session's",
+          r2.ok && Math.abs((await values(0))[0] - 3.5) < 1e-9 && ses.source().includes("M = [[") && !ses.source().includes("eps = 0.25"),
+          r2.message);
+  }
 }
 
 // The REPL's examples: each is sel's own program, each has a time beside

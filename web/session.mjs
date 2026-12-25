@@ -86,7 +86,12 @@ export class Session {
 
   // What the solver is given: the data bound for an example, then the entries.
   source() {
-    return this.preamble + this.listing();
+    if (!this.preamble) return this.listing();
+    // a name an entry defines is the entry's: the bound one gives way to it
+    const mine = new Set();
+    for (const e of this.entries) for (const n of [...e.values, ...e.functions]) mine.add(n);
+    const kept = this.preamble.split(/\n(?=\S)/).filter((d) => !mine.has((/^(\w+)\s*=/.exec(d) || [])[1]));
+    return kept.join("\n").replace(/\n*$/, "\n") + this.listing();
   }
   // The entries alone, as they were typed.
   listing() {
