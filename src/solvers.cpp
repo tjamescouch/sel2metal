@@ -3815,12 +3815,46 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
       }
     }
   }
+  int seed_lo = target.strategy.has_seeds ? target.strategy.seed_lo : 0;
+  int seed_hi = target.strategy.has_seeds ? target.strategy.seed_hi : 0;
+
+  // For single-seed runs, materialize (x, m, v) and drop duplicate ParamSpec init buffers
+  // (~21 GiB at 943M) BEFORE GraphRunner allocates Metal/CUDA device buffers!
+  std::vector<double> pre_x;
+  FirstOrderState pre_opt_state;
+  bool has_pre_init = false;
+  if (seed_lo == seed_hi && layout.total_dim >= 65536) {
+    bool random_seed = target.strategy.has_seeds;
+    pre_x = layout.init_for_seed(target.val_grad_graph.params, random_seed, seed_lo);
+    pre_opt_state.step_offset = std::max(0, target.strategy.opt_step_offset);
+    pre_opt_state.m.assign(layout.total_dim, 0.0);
+    pre_opt_state.v.assign(layout.total_dim, 0.0);
+    auto& mut_params = const_cast<CompiledTarget&>(target).val_grad_graph.params;
+    for (size_t p = 0; p < mut_params.size(); ++p) {
+      auto& ps = mut_params[p];
+      if (!random_seed || ps.has_explicit_start) {
+        if (ps.init_opt_m.size() == layout.sizes[p]) {
+          std::copy(ps.init_opt_m.begin(), ps.init_opt_m.end(),
+                    pre_opt_state.m.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
+        }
+        if (ps.init_opt_v.size() == layout.sizes[p]) {
+          std::copy(ps.init_opt_v.begin(), ps.init_opt_v.end(),
+                    pre_opt_state.v.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
+        }
+      }
+      ps.init_values.clear();
+      ps.init_values.shrink_to_fit();
+      ps.init_opt_m.clear();
+      ps.init_opt_m.shrink_to_fit();
+      ps.init_opt_v.clear();
+      ps.init_opt_v.shrink_to_fit();
+    }
+    has_pre_init = true;
+  }
+
   GraphRunner runner(target.val_grad_graph, opts, serial_probes);
   double tol = runner.grad_tol();
   const bool is_constrained = (target.num_eq > 0 || target.num_ineq > 0);
-
-  int seed_lo = target.strategy.has_seeds ? target.strategy.seed_lo : 0;
-  int seed_hi = target.strategy.has_seeds ? target.strategy.seed_hi : 0;
 
   double best_merit = std::numeric_limits<double>::infinity();
   std::vector<double> best_x;
@@ -3832,21 +3866,28 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
 
   for (int seed = seed_lo; seed <= seed_hi; ++seed) {
     bool random_seed = target.strategy.has_seeds;
-    std::vector<double> x = layout.init_for_seed(target.val_grad_graph.params, random_seed, seed);
+    std::vector<double> x;
     FirstOrderState seed_opt_state;
-    seed_opt_state.step_offset = std::max(0, target.strategy.opt_step_offset);
-    seed_opt_state.m.assign(layout.total_dim, 0.0);
-    seed_opt_state.v.assign(layout.total_dim, 0.0);
-    for (size_t p = 0; p < target.val_grad_graph.params.size(); ++p) {
-      const auto& ps = target.val_grad_graph.params[p];
-      if (random_seed && !ps.has_explicit_start) continue;
-      if (ps.init_opt_m.size() == layout.sizes[p]) {
-        std::copy(ps.init_opt_m.begin(), ps.init_opt_m.end(),
-                  seed_opt_state.m.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
-      }
-      if (ps.init_opt_v.size() == layout.sizes[p]) {
-        std::copy(ps.init_opt_v.begin(), ps.init_opt_v.end(),
-                  seed_opt_state.v.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
+    if (has_pre_init) {
+      x = std::move(pre_x);
+      seed_opt_state = std::move(pre_opt_state);
+      has_pre_init = false;
+    } else {
+      x = layout.init_for_seed(target.val_grad_graph.params, random_seed, seed);
+      seed_opt_state.step_offset = std::max(0, target.strategy.opt_step_offset);
+      seed_opt_state.m.assign(layout.total_dim, 0.0);
+      seed_opt_state.v.assign(layout.total_dim, 0.0);
+      for (size_t p = 0; p < target.val_grad_graph.params.size(); ++p) {
+        const auto& ps = target.val_grad_graph.params[p];
+        if (random_seed && !ps.has_explicit_start) continue;
+        if (ps.init_opt_m.size() == layout.sizes[p]) {
+          std::copy(ps.init_opt_m.begin(), ps.init_opt_m.end(),
+                    seed_opt_state.m.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
+        }
+        if (ps.init_opt_v.size() == layout.sizes[p]) {
+          std::copy(ps.init_opt_v.begin(), ps.init_opt_v.end(),
+                    seed_opt_state.v.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
+        }
       }
     }
     if (!random_seed && target.strategy.batch_size == 0) {
@@ -3922,8 +3963,13 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
     if (best_x.empty() || merit < best_merit ||
         (std::isfinite(merit) && !std::isfinite(best_merit))) {
       best_merit = merit;
-      best_x = x;
-      best_vg = vg;
+      if (seed == seed_hi) {
+        best_x = std::move(x);
+        best_vg = std::move(vg);
+      } else {
+        best_x = x;
+        best_vg = vg;
+      }
       best_opt_state = std::move(seed_opt_state);
       best_seed = seed;
       best_not_minimum = seed_not_minimum;
@@ -3992,20 +4038,40 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
     if (found == Probe::gradient_not_small) res.status = "not converged";
   }
 
-  auto unflat = layout.unflatten(best_x);
-  std::vector<std::vector<double>> unflat_m, unflat_v;
-  if (best_opt_state.has_adam_moments) {
-    unflat_m = layout.unflatten(best_opt_state.m);
-    unflat_v = layout.unflatten(best_opt_state.v);
-  }
-  for (size_t p = 0; p < target.val_grad_graph.params.size(); ++p) {
-    const auto& ps = target.val_grad_graph.params[p];
-    ParamResult pr{ps.name, ps.shape, unflat[p]};
-    if (best_opt_state.has_adam_moments) {
-      pr.opt_m = std::move(unflat_m[p]);
-      pr.opt_v = std::move(unflat_v[p]);
+  // Release Metal/CUDA/WebGPU device buffers (~22 GiB at 943M) BEFORE unpacking host parameter vectors!
+  runner.metal_runner.reset();
+  runner.cuda_runner.reset();
+  runner.webgpu_runner.reset();
+
+  res.params.resize(target.val_grad_graph.params.size());
+  {
+    auto unflat = layout.unflatten(best_x);
+    best_x.clear();
+    best_x.shrink_to_fit();
+    for (size_t p = 0; p < target.val_grad_graph.params.size(); ++p) {
+      const auto& ps = target.val_grad_graph.params[p];
+      res.params[p].name = ps.name;
+      res.params[p].shape = ps.shape;
+      res.params[p].values = std::move(unflat[p]);
     }
-    res.params.push_back(std::move(pr));
+  }
+  if (best_opt_state.has_adam_moments) {
+    {
+      auto unflat_m = layout.unflatten(best_opt_state.m);
+      best_opt_state.m.clear();
+      best_opt_state.m.shrink_to_fit();
+      for (size_t p = 0; p < res.params.size(); ++p) {
+        res.params[p].opt_m = std::move(unflat_m[p]);
+      }
+    }
+    {
+      auto unflat_v = layout.unflatten(best_opt_state.v);
+      best_opt_state.v.clear();
+      best_opt_state.v.shrink_to_fit();
+      for (size_t p = 0; p < res.params.size(); ++p) {
+        res.params[p].opt_v = std::move(unflat_v[p]);
+      }
+    }
   }
 
   if (target.sel_kind == "min" || target.sel_kind == "max") {

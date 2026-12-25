@@ -1162,6 +1162,21 @@ void populate_selection_val_grad(CompiledTarget& target, double vjp_sign_scale) 
   prune_dead_nodes(target.forward_graph, std::move(fwd_refs));
 
   target.val_grad_graph = target.forward_graph;
+  target.val_grad_graph.params.clear();
+  target.val_grad_graph.params.reserve(target.forward_graph.params.size());
+  for (auto& fps : target.forward_graph.params) {
+    ParamSpec vps = fps;
+    vps.init_values = std::move(fps.init_values);
+    vps.init_opt_m = std::move(fps.init_opt_m);
+    vps.init_opt_v = std::move(fps.init_opt_v);
+    fps.init_values.clear();
+    fps.init_values.shrink_to_fit();
+    fps.init_opt_m.clear();
+    fps.init_opt_m.shrink_to_fit();
+    fps.init_opt_v.clear();
+    fps.init_opt_v.shrink_to_fit();
+    target.val_grad_graph.params.push_back(std::move(vps));
+  }
   IRGraph& g = target.val_grad_graph;
   target.raw_obj_output = target.primary_output;
   ValueId base_loss =

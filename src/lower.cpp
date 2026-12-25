@@ -1060,7 +1060,12 @@ class Lowerer {
     ps.init_kind = slot->init_kind;
     ps.cheb_meta = slot->cheb_meta;
     if (slot->explicit_start.has_value()) {
-      ps.init_values = *slot->explicit_start;
+      if (!discovery && probe_depth == 0 && slot->explicit_start->size() >= 65536) {
+        ps.init_values = std::move(*slot->explicit_start);
+        slot->explicit_start.reset();
+      } else {
+        ps.init_values = *slot->explicit_start;
+      }
       ps.has_explicit_start = true;
     } else if (slot->solved_values.has_value()) {
       ps.init_values = *slot->solved_values;
@@ -1069,10 +1074,20 @@ class Lowerer {
       ps.init_values = make_param_init(*slot->shape, slot->init_kind, slot->init_seed);
     }
     if (slot->init_opt_m.has_value()) {
-      ps.init_opt_m = *slot->init_opt_m;
+      if (!discovery && probe_depth == 0 && slot->init_opt_m->size() >= 65536) {
+        ps.init_opt_m = std::move(*slot->init_opt_m);
+        slot->init_opt_m.reset();
+      } else {
+        ps.init_opt_m = *slot->init_opt_m;
+      }
     }
     if (slot->init_opt_v.has_value()) {
-      ps.init_opt_v = *slot->init_opt_v;
+      if (!discovery && probe_depth == 0 && slot->init_opt_v->size() >= 65536) {
+        ps.init_opt_v = std::move(*slot->init_opt_v);
+        slot->init_opt_v.reset();
+      } else {
+        ps.init_opt_v = *slot->init_opt_v;
+      }
     }
     if (ps.has_bounds()) {
       for (double& v : ps.init_values) {
@@ -6845,11 +6860,19 @@ class Lowerer {
       }
       return nullptr;
     };
+    auto& mut_ext_data = const_cast<DataMap&>(ext_data);
+    auto lookup_ext_tensor_mut = [&](std::initializer_list<std::string> keys) -> TensorData* {
+      for (const auto& k : keys) {
+        auto it = mut_ext_data.find(k);
+        if (it != mut_ext_data.end()) return &it->second;
+      }
+      return nullptr;
+    };
     for (const auto& s : decision_slots) {
-      const TensorData* found_td =
-          lookup_ext_tensor({name + "." + s->name, "p::" + s->name});
+      TensorData* found_td =
+          lookup_ext_tensor_mut({name + "." + s->name, "p::" + s->name});
       if (found_td == nullptr && s->name.find('.') != std::string::npos) {
-        found_td = lookup_ext_tensor({s->name});
+        found_td = lookup_ext_tensor_mut({s->name});
       }
       if (found_td != nullptr) {
         if (found_td->shape != *s->shape) {
@@ -6858,21 +6881,33 @@ class Lowerer {
                             format_shape(*s->shape));
         }
         if (!s->explicit_start.has_value()) {
-          s->explicit_start = found_td->values;
+          if (found_td->values.size() >= 65536) {
+            s->explicit_start = std::move(found_td->values);
+            found_td->values.clear();
+            found_td->values.shrink_to_fit();
+          } else {
+            s->explicit_start = found_td->values;
+          }
           ++preloaded_from_ext_count;
         }
       }
 
-      if (const TensorData* found_m = lookup_ext_tensor(
+      if (TensorData* found_m = lookup_ext_tensor_mut(
               {name + ".opt_m." + s->name, "opt_m::" + s->name, "m::" + s->name})) {
         if (found_m->shape != *s->shape) {
           throw RefuseError("external Adam first-moment data for '" + s->name + "' has shape " +
                             format_shape(found_m->shape) + ", expected " +
                             format_shape(*s->shape));
         }
-        s->init_opt_m = found_m->values;
+        if (found_m->values.size() >= 65536) {
+          s->init_opt_m = std::move(found_m->values);
+          found_m->values.clear();
+          found_m->values.shrink_to_fit();
+        } else {
+          s->init_opt_m = found_m->values;
+        }
       }
-      if (const TensorData* found_v = lookup_ext_tensor(
+      if (TensorData* found_v = lookup_ext_tensor_mut(
               {name + ".opt_v." + s->name, "opt_v::" + s->name, "v::" + s->name})) {
         if (found_v->shape != *s->shape) {
           throw RefuseError("external Adam second-moment data for '" + s->name + "' has shape " +
@@ -6885,7 +6920,13 @@ class Lowerer {
                               "' must be finite and non-negative");
           }
         }
-        s->init_opt_v = found_v->values;
+        if (found_v->values.size() >= 65536) {
+          s->init_opt_v = std::move(found_v->values);
+          found_v->values.clear();
+          found_v->values.shrink_to_fit();
+        } else {
+          s->init_opt_v = found_v->values;
+        }
       }
     }
 
@@ -7469,7 +7510,8 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
   ProgramPlan plan = setup_program_env(lw, env, stmts);
 
   auto solve_and_publish_sel = [&](const std::string& nm,
-                                   bool allow_preloaded_bypass = false) -> TargetResult {
+                                   bool allow_preloaded_bypass = false,
+                                   bool is_final_target = false) -> TargetResult {
     IRGraph pg;
     lw.reset_graph_context(&pg);
     LVal val = lw.lookup(env, nm);
@@ -7490,8 +7532,22 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
       lw.publish_selection_solution(env, nm, sv, meta, pre.params, 0.0);
       return pre;
     }
+    if (is_final_target) {
+      // Free multi-GiB duplicate init buffers in SlotDefs & input DataMap before GPU buffers allocate!
+      for (auto& s : meta.decision_slots) {
+        s->explicit_start.reset();
+        s->init_opt_m.reset();
+        s->init_opt_v.reset();
+      }
+      const_cast<DataMap&>(data).clear();
+    }
     TargetResult res = run_target(ct, ropts);
-    lw.publish_selection_solution(env, nm, sv, meta, res.params, res.objective);
+    // Free CompiledTarget initial parameter copies (~21 GiB at 943M) immediately after run_target!
+    ct.val_grad_graph.params.clear();
+    ct.val_grad_graph.params.shrink_to_fit();
+    if (!is_final_target) {
+      lw.publish_selection_solution(env, nm, sv, meta, res.params, res.objective);
+    }
     return res;
   };
 
@@ -7598,7 +7654,8 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
                     std::holds_alternative<IteratedSelectionVal>(v.v);
       if (req_set.count(nm)) {
         if (is_sel) {
-          solved_map[nm] = solve_and_publish_sel(nm, /*allow_preloaded_bypass=*/false);
+          bool is_last = (remaining_req == 1 && lopts.post_solve_sel.empty() && lopts.extra_eval_targets.empty());
+          solved_map[nm] = solve_and_publish_sel(nm, /*allow_preloaded_bypass=*/false, is_last);
         } else if (is_non_runnable_meta_val(v)) {
           throw RefuseError("'" + nm +
                             "' is a function/module or dataset, not a runnable tensor or selection");
@@ -7607,12 +7664,12 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
         }
         if (--remaining_req == 0) break;
       } else if (is_sel) {
-        (void)solve_and_publish_sel(nm, /*allow_preloaded_bypass=*/true);
+        (void)solve_and_publish_sel(nm, /*allow_preloaded_bypass=*/true, /*is_final_target=*/false);
       }
     }
 
     for (const auto& tnm : req_targets) {
-      results.push_back(solved_map.at(tnm));
+      results.push_back(std::move(solved_map.at(tnm)));
     }
     if (!lopts.post_solve_sel.empty()) {
       auto extra_stmts = parse_program(lopts.post_solve_sel);
