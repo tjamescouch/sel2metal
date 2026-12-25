@@ -312,6 +312,37 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
   const D = d.figs[0] && d.figs[0].panels[0].layers;
   check(":data binds a solved unknown to a name the layers read, and says when there is no such unknown",
         D && D.length === 1 && Math.abs(D[0].y[2] - 12) < 1e-5 && d.notes.some((n) => n.includes("b has no unknown nosuch (it has u)")), d.notes.join(" | "));
+  {
+    // a name the export bound: the tab's own solve is used when there is one
+    const { Session } = await import("./session.mjs");
+    const { play } = await import("./figure-script.mjs");
+    const use = async (prog) => {
+      const ses = new Session();
+      ses.bind("bu = [7.0, 7.0, 7.0]\n", ["bu"]);
+      ses.addProgram(prog);
+      const figs = [], notes = [];
+      await play(ses, ":data bu=b.u\n:add curve bu\n:figure", {
+        exec: async (source, targets) => {
+          const got = JSON.parse(await run(source, targets.join(", ")));
+          if (!got.ok) return { ok: false, message: got.message };
+          const m = new Map();
+          for (let i = 0; i < got.results.length; i += 1) {
+            const res = got.results[i], ps = [];
+            for (let k = 0; k < (res.params || []).length; k += 1) ps.push({ name: res.params[k].name, shape: res.params[k].shape, data: await param(i, k) });
+            m.set(res.name, { data: await values(i), shape: res.shape, params: ps });
+          }
+          return { ok: true, get: (n) => m.get(n) };
+        },
+        figure: (f) => figs.push(f), note: (t) => notes.push(t),
+      });
+      return { y: figs[0] && figs[0].panels[0] && figs[0].panels[0].layers[0].y[0], notes };
+    };
+    const fresh = await use("b = @[u: [3]] ||u - [4.0, 5.0, 6.0]||^2");
+    const stale = await use('C = text("not-here.txt")\nb = @[u: [3]] ||u - [4.0, 5.0, 6.0]||^2 + vocab(C)');
+    check(":data prefers the tab's own solve to the export's copy, and falls back to the copy when the solve is refused",
+          Math.abs(fresh.y - 4) < 1e-5 && fresh.notes.length === 0 && stale.y === 7 &&
+          stale.notes.some((n) => n.startsWith("bu: read from the numbers exported")), `${fresh.y} ${stale.y} ${stale.notes.join(" | ")}`);
+  }
   d = await draw([":add curve nosuch(t) ; t=0..1, n=3", ":add curve t ; t=0..1, n=3", ":follow a c = 1..2", ":figure"].join("\n"));
   check("one layer that fails leaves the others drawn, and says why",
         d.figs[0] && d.figs[0].panels[0].layers.length === 1 && d.figs[0].missing.length === 1 &&
@@ -347,6 +378,16 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
           r2.ok && Math.abs((await values(0))[0] - 3.5) < 1e-9 && ses.source().includes("M = [[") && !ses.source().includes("eps = 0.25"),
           r2.message);
   }
+}
+
+// A program that reads a file by name is given it through run()'s files.
+{
+  const src = 'C = text("check-letters.txt")\nv = vocab(C)\n';
+  const without = JSON.parse(await run(src, "v"));
+  const withIt = JSON.parse(await run(src, "v", { files: { "check-letters.txt": new TextEncoder().encode("abcabcabd") } }));
+  check("a file a program names is refused when absent and read when given",
+        !without.ok && without.message.includes("no such file: check-letters.txt") &&
+        withIt.ok && (await values(0))[0] === 4, `${without.message} / ${withIt.message}`);
 }
 
 // The REPL's examples: each is sel's own program, each has a time beside
