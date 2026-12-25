@@ -217,10 +217,14 @@ struct IRGraph {
 };
 
 struct SolverStageSpec {
-  // "auto", "lbfgs", "newton", "lsq", "adam", "sgd", "eigen", "grid", "nelder", "gda", "eg", "rule"
+  // "auto", "lbfgs", "newton", "lsq", "adam", "sgd", "diloco", "eigen", "grid", "nelder", "gda", "eg", "rule"
   std::string method = "auto";
   double lr = 1e-2;
   int steps = 0; // 0 = solver default
+  std::string inner_method = "adam"; // for method == "diloco": "adam" or "sgd"
+  double diloco_eta = 0.7;
+  double diloco_mu = 0.9;
+  int diloco_H = 100;
 };
 
 struct StrategySpec {
@@ -242,6 +246,7 @@ struct StrategySpec {
   int samples = 64;            // `samples N`
   int iterations = 0;          // `iterations K` (for iterated selection recurrences)
   int rule_steps = 0;          // `steps N` (for `via rule(step) steps N`)
+  int workers = 0;             // `workers K` (for `via adam(...) >> diloco(eta, mu, H) workers K`)
   std::vector<double> grid_values; // explicit 1D search grid for `via grid(...)`
   bool grid_positive = false;
 };

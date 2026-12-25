@@ -40,6 +40,14 @@ struct RunOptions {
   // After the gradient test passes, look for a lower feasible point next to
   // the answer, and report "refuted" in place of "stationary" if there is one.
   bool probe_lower_point = true;
+
+  // Native multi-process / shared-folder DiLoCo sync (`--diloco-dir <dir> --worker <id>/<K>`).
+  // When `diloco_dir` is empty, `>> diloco(eta, mu, H) workers K` runs K persistent inner
+  // workers in-process on the compiled GraphRunner.
+  std::string diloco_dir;
+  int diloco_worker_id = -1;
+  int diloco_num_workers = 0;
+  double diloco_timeout_sec = 600.0;
 };
 
 struct ParamResult {
