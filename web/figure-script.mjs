@@ -96,8 +96,14 @@ export function helpersOf(source) {
     let j = i + 1, at = -1;
     const block = [];
     for (; j < lines.length && (/^\s/.test(lines[j]) || !lines[j].trim()); j += 1) {
-      const w = /^(\s+)where\s/.exec(lines[j]);
-      if (at < 0 && w) { at = w[0].length; block.push(" ".repeat(at) + lines[j].slice(at)); continue; }
+      const w = /^(\s+)where(\s+|$)/.exec(lines[j]);
+      if (at < 0 && w) {
+        if (lines[j].trim() === "where") {      // the names start on the next line
+          at = (lines[j + 1] || "").search(/\S/);
+          if (at < 0) break;
+        } else { at = w[0].length; block.push(" ".repeat(at) + lines[j].slice(at)); }
+        continue;
+      }
       if (at < 0 || !lines[j].trim()) continue;
       if (/^\s+st\s/.test(lines[j])) break;
       block.push(lines[j]);
