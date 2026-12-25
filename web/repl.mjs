@@ -235,7 +235,7 @@ function onMessage(e) {
 const SAMPLED = /^fig\d+_\w+$/;      // a figure layer's numbers: not a result to show
 function showResult(r, result, value, params) {
   if (r.got) {
-    r.got.set(result.name, { data: value, shape: result.shape, status: result.status, objective: result.objective,
+    r.got.set(result.name, { data: value, shape: result.shape, status: result.status, objective: result.objective, spectrum: result.spectrum,
                              params: (result.params || []).map((q, k) => ({ name: q.name, shape: q.shape, data: params[k] || new Float64Array(0) })) });
     if (SAMPLED.test(result.name)) return;
   }

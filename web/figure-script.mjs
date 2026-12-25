@@ -12,7 +12,7 @@
 
 export const KINDS = ["surface", "floor", "zero", "curve", "fill", "path", "points", "bars", "image", "lines", "stream", "arrows"];
 // sellab draws these too; the page does not yet
-export const LATER = ["levels", "fixed"];
+export const LATER = ["fixed"];
 import { literal, MOST } from "./data.mjs";
 
 const FLAGS = new Set(["dashed", "bar", "plain", "each", "logx", "logy", "equal", "bare", "down", "log", "path"]);
@@ -601,6 +601,21 @@ export async function play(session, script, hooks, tag = "fig") {
                         { kind: "points", x: xs, y: col(c), c: null, label: "", opts: { ...opts, size: 18, again: true } });
           }
           fig.ready(layers);
+        }
+        else if (cmd === ":add" && /^levels\s/.test(arg)) {
+          // every level of a selection solved via eigen, as points
+          const [head, ...parts] = outside(arg.replace(/^levels\s+/, ""), ";");
+          const { opts, label } = options(parts.filter(Boolean));
+          const sel = head.trim();
+          wanted.delete(sel);
+          await flush();
+          const r = await hooks.exec(session.source(), [sel]);
+          const g = r.ok && r.get(sel);
+          if (!g) throw new Error(r.message || `${sel} was not solved`);
+          if (!g.spectrum || !g.spectrum.length) throw new Error(`'${sel}' was not solved via eigen, so it has no levels`);
+          recent.push(sel);
+          fig.ready([{ kind: "points", x: Float64Array.from(g.spectrum, (_, k) => k), y: Float64Array.from(g.spectrum),
+                       c: null, label, opts: { size: 28, ...opts } }]);
         }
         else if (cmd === ":add") fig.add(arg, scopeFor(session.source(), recent));
         else if (cmd === ":figure") await done();
