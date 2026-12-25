@@ -289,6 +289,27 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         d.notes.some((n) => n.includes("nosuch")) && d.notes.some((n) => n.includes(":follow")), d.notes.join(" | "));
 }
 
+// An example's driver data, bound as sel from sellab's export (web/data.mjs).
+{
+  const { bindings } = await import("./data.mjs");
+  const index = JSON.stringify({ entries: [
+    { key: "fit.w", shape: [2], file: "0.bin" },
+    { key: "data.n", shape: [], value: 3.0 }, { key: "data.eps", shape: [], value: 0.25 },
+    { key: "data.M", shape: [2, 3], dtype: "float32", file: "m.bin" },
+    { key: "data.q", shape: [3], dtype: "uint8", lo: 1, hi: 3, file: "q.bin" },
+    { key: "data.have", shape: [2], dtype: "float32", file: "m.bin" },
+    { key: "data.gone", shape: [4], dtype: "float32" },
+  ] }).replace('"value":3', '"value": 3.0');
+  const files = { "m.bin": new Float32Array([1, 2.5, 3, 4, 5, 0.1]).buffer, "q.bin": new Uint8Array([0, 255, 51]).buffer };
+  const b = await bindings(index, ["have"], async (f) => files[f]);
+  check("an example's exported data becomes sel the program can read, a whole scalar as an integer",
+        b.names.join() === "n,eps,M,q" && b.left.length === 1 && b.left[0].name === "gone" &&
+        b.text.includes("n = 3\n") && b.text.includes("eps = 0.25\n") && b.text.includes("[4.0, 5.0, 0.1]") &&
+        b.text.includes("q = [1.0, 3.0, 1.4]"), b.text);
+  const got = JSON.parse(await run(b.text + "t = (+[i: 0..n-1] q[i]) + M[1, 2] + eps\n", "t"));
+  check("and the solver reads it", got.ok && Math.abs((await values(0))[0] - 5.75) < 1e-6, got.message);
+}
+
 // The REPL's examples: each is sel's own program, each has a time beside
 // it, and the quick ones run here.
 {

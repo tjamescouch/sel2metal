@@ -77,13 +77,25 @@ function splitList(s) {
 export class Session {
   constructor() {
     this.entries = [];        // {id, text, values, functions}
+    this.preamble = "";       // an example's data, as sel
+    this.bound = [];          // the names it defines
     this.nextId = 1;
     this.nextAns = 1;
     this.nextPlot = 1;
   }
 
+  // What the solver is given: the data bound for an example, then the entries.
   source() {
+    return this.preamble + this.listing();
+  }
+  // The entries alone, as they were typed.
+  listing() {
     return this.entries.map((e) => e.text.replace(/\s+$/, "")).join("\n") + "\n";
+  }
+  // sel that stands before every entry and is not shown: an example's data
+  bind(text, names) {
+    this.preamble = text;
+    this.bound = names;
   }
 
   names() {
@@ -93,6 +105,8 @@ export class Session {
   }
 
   reset() {
+    this.preamble = "";
+    this.bound = [];
     this.entries = [];
   }
 
