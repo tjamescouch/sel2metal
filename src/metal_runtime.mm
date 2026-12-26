@@ -3,6 +3,7 @@
 #include <Accelerate/Accelerate.h>
 
 #include "metal_runtime.hpp"
+#include <malloc/malloc.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -889,7 +890,11 @@ void MetalCompiledGraph::run_first_order_steps(
     size_t total_dim,
     const std::unordered_map<std::string, std::vector<double>>& static_inputs,
     const std::vector<std::string>& dynamic_input_names,
-    const MetalStepInputCallback& step_cb) {
+    const MetalStepInputCallback& step_cb,
+    std::vector<double>* host_vec_x,
+    std::vector<double>* host_vec_m,
+    std::vector<double>* host_vec_v,
+    double* out_last_raw_obj) {
   @autoreleasepool {
     const auto& g = impl_->graph;
     const auto& plan = impl_->compiled.root_plan;
@@ -921,26 +926,57 @@ void MetalCompiledGraph::run_first_order_steps(
       throw std::runtime_error("MetalCompiledGraph::run_first_order_steps: total_dim mismatch");
     }
 
-    // 1. Upload initial parameters and first/second moments once
+    // 1. Upload initial parameters and first/second moments once.
+    // On Unified Memory Macs with >=16M params (`>=384 MB` host double vectors, `41.5 GB` at 1.73B),
+    // immediately release host `std::vector<double>` copies after uploading each group to Metal so
+    // CPU double vectors and Metal GPU float32 buffers NEVER coexist during the training loop!
+    const bool offload_host_doubles =
+        (total_dim >= 16'777'216 && host_vec_x != nullptr && host_vec_m != nullptr &&
+         (!is_adam || host_vec_v != nullptr));
+
+    const double* src_x = offload_host_doubles ? host_vec_x->data() : flat_x;
+    for (size_t p = 0; p < P; ++p) {
+      int p_bid = plan.param_bufs[p];
+      write_host_ptr_to_mtl_buffer(rt.buffers[static_cast<size_t>(p_bid)], 0, prec,
+                                   src_x + offsets[p], sizes[p]);
+    }
+    if (offload_host_doubles) {
+      host_vec_x->clear();
+      host_vec_x->shrink_to_fit();
+      malloc_zone_pressure_relief(nullptr, 0);
+    }
+
     if (impl_->opt_m_bufs.size() != P) {
       impl_->opt_m_bufs.resize(P, nil);
       for (size_t p = 0; p < P; ++p) {
         impl_->opt_m_bufs[p] = impl_->alloc_shared_buffer(static_cast<int64_t>(sizes[p]));
       }
     }
-    if (is_adam && impl_->opt_v_bufs.size() != P) {
-      impl_->opt_v_bufs.resize(P, nil);
-      for (size_t p = 0; p < P; ++p) {
-        impl_->opt_v_bufs[p] = impl_->alloc_shared_buffer(static_cast<int64_t>(sizes[p]));
-      }
-    }
+    const double* src_m = offload_host_doubles ? host_vec_m->data() : flat_m;
     for (size_t p = 0; p < P; ++p) {
-      int p_bid = plan.param_bufs[p];
-      write_host_ptr_to_mtl_buffer(rt.buffers[static_cast<size_t>(p_bid)], 0, prec,
-                                   flat_x + offsets[p], sizes[p]);
-      write_host_ptr_to_mtl_buffer(impl_->opt_m_bufs[p], 0, prec, flat_m + offsets[p], sizes[p]);
-      if (is_adam) {
-        write_host_ptr_to_mtl_buffer(impl_->opt_v_bufs[p], 0, prec, flat_v + offsets[p], sizes[p]);
+      write_host_ptr_to_mtl_buffer(impl_->opt_m_bufs[p], 0, prec, src_m + offsets[p], sizes[p]);
+    }
+    if (offload_host_doubles) {
+      host_vec_m->clear();
+      host_vec_m->shrink_to_fit();
+      malloc_zone_pressure_relief(nullptr, 0);
+    }
+
+    if (is_adam) {
+      if (impl_->opt_v_bufs.size() != P) {
+        impl_->opt_v_bufs.resize(P, nil);
+        for (size_t p = 0; p < P; ++p) {
+          impl_->opt_v_bufs[p] = impl_->alloc_shared_buffer(static_cast<int64_t>(sizes[p]));
+        }
+      }
+      const double* src_v = offload_host_doubles ? host_vec_v->data() : flat_v;
+      for (size_t p = 0; p < P; ++p) {
+        write_host_ptr_to_mtl_buffer(impl_->opt_v_bufs[p], 0, prec, src_v + offsets[p], sizes[p]);
+      }
+      if (offload_host_doubles) {
+        host_vec_v->clear();
+        host_vec_v->shrink_to_fit();
+        malloc_zone_pressure_relief(nullptr, 0);
       }
     }
 
@@ -1114,14 +1150,65 @@ void MetalCompiledGraph::run_first_order_steps(
       }
     }
 
-    // 4. Read updated parameters and moments back to host once
-    for (size_t p = 0; p < P; ++p) {
-      int p_bid = plan.param_bufs[p];
-      read_mtl_buffer_to_host_ptr(rt.buffers[static_cast<size_t>(p_bid)], prec,
-                                  flat_x + offsets[p], sizes[p]);
-      read_mtl_buffer_to_host_ptr(impl_->opt_m_bufs[p], prec, flat_m + offsets[p], sizes[p]);
+    if (out_last_raw_obj != nullptr && !plan.output_bufs.empty()) {
+      int raw_bid = plan.output_bufs[0];
+      if (raw_bid >= 0 && static_cast<size_t>(raw_bid) < rt.buffers.size() &&
+          rt.buffers[static_cast<size_t>(raw_bid)] != nil) {
+        double last_val = std::numeric_limits<double>::quiet_NaN();
+        read_mtl_buffer_to_host_ptr(rt.buffers[static_cast<size_t>(raw_bid)], prec, &last_val, 1);
+        *out_last_raw_obj = last_val;
+      }
+    }
+
+    // 4. Read updated parameters and moments back to host once (releasing Metal buffers tensor-by-tensor
+    // when `offload_host_doubles` is active so Metal buffers & host double vectors never double-stack!)
+    if (offload_host_doubles) {
+      // Free all activation, gradient, and scan Metal buffers (~13+ GB at 1.73B) BEFORE allocating host doubles!
+      rt.steps.clear();
+      rt.steps.shrink_to_fit();
+      for (auto& sb : staging_bufs) sb = nil;
+      for (auto& gs : grad_scratch) gs = nil;
+      partial_sq_buf = nil;
+      clip_scale_buf = nil;
+      for (size_t bi = 0; bi < rt.buffers.size(); ++bi) {
+        if (param_bid_set.count(static_cast<int>(bi)) == 0) {
+          rt.buffers[bi] = nil;
+        }
+      }
+
+      host_vec_x->assign(total_dim, 0.0);
+      for (size_t p = 0; p < P; ++p) {
+        int p_bid = plan.param_bufs[p];
+        read_mtl_buffer_to_host_ptr(rt.buffers[static_cast<size_t>(p_bid)], prec,
+                                    host_vec_x->data() + offsets[p], sizes[p]);
+        rt.buffers[static_cast<size_t>(p_bid)] = nil;
+      }
+      host_vec_m->assign(total_dim, 0.0);
+      for (size_t p = 0; p < P; ++p) {
+        read_mtl_buffer_to_host_ptr(impl_->opt_m_bufs[p], prec, host_vec_m->data() + offsets[p],
+                                    sizes[p]);
+        impl_->opt_m_bufs[p] = nil;
+      }
+      impl_->opt_m_bufs.clear();
       if (is_adam) {
-        read_mtl_buffer_to_host_ptr(impl_->opt_v_bufs[p], prec, flat_v + offsets[p], sizes[p]);
+        host_vec_v->assign(total_dim, 0.0);
+        for (size_t p = 0; p < P; ++p) {
+          read_mtl_buffer_to_host_ptr(impl_->opt_v_bufs[p], prec, host_vec_v->data() + offsets[p],
+                                      sizes[p]);
+          impl_->opt_v_bufs[p] = nil;
+        }
+        impl_->opt_v_bufs.clear();
+      }
+      malloc_zone_pressure_relief(nullptr, 0);
+    } else {
+      for (size_t p = 0; p < P; ++p) {
+        int p_bid = plan.param_bufs[p];
+        read_mtl_buffer_to_host_ptr(rt.buffers[static_cast<size_t>(p_bid)], prec,
+                                    flat_x + offsets[p], sizes[p]);
+        read_mtl_buffer_to_host_ptr(impl_->opt_m_bufs[p], prec, flat_m + offsets[p], sizes[p]);
+        if (is_adam) {
+          read_mtl_buffer_to_host_ptr(impl_->opt_v_bufs[p], prec, flat_v + offsets[p], sizes[p]);
+        }
       }
     }
   }

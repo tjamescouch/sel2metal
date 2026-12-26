@@ -2,13 +2,37 @@
 
 #include <zlib.h>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#ifdef __APPLE__
+#include <fcntl.h>
+#include <malloc/malloc.h>
+#include <unistd.h>
+#endif
 
 namespace sel2metal {
 namespace {
+
+inline void apple_nocache_path(const std::string& path) {
+#ifdef __APPLE__
+  int fd = ::open(path.c_str(), O_RDONLY);
+  if (fd >= 0) {
+    (void)::fcntl(fd, F_NOCACHE, 1);
+    ::close(fd);
+  }
+#else
+  (void)path;
+#endif
+}
+
+inline void apple_release_malloc_pressure() {
+#ifdef __APPLE__
+  malloc_zone_pressure_relief(nullptr, 0);
+#endif
+}
 
 uint16_t read_u16_le(const uint8_t* p) {
   return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
@@ -37,7 +61,7 @@ void push_u64_le(std::vector<uint8_t>& b, uint64_t v) {
   for (int i = 0; i < 8; ++i) b.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
 }
 
-std::vector<uint8_t> build_npy_header_f64(const std::vector<int64_t>& shape) {
+std::vector<uint8_t> build_npy_header_descr(const std::vector<int64_t>& shape, const char* descr) {
   std::string shape_str = "(";
   for (size_t i = 0; i < shape.size(); ++i) {
     if (i > 0) shape_str += ", ";
@@ -45,7 +69,7 @@ std::vector<uint8_t> build_npy_header_f64(const std::vector<int64_t>& shape) {
     if (shape.size() == 1) shape_str += ",";
   }
   shape_str += ")";
-  std::string hdr = "{'descr': '<f8', 'fortran_order': False, 'shape': " + shape_str + ", }";
+  std::string hdr = std::string("{'descr': '") + descr + "', 'fortran_order': False, 'shape': " + shape_str + ", }";
   size_t total_hdr = 10 + hdr.size() + 1;
   size_t pad = (64 - (total_hdr % 64)) % 64;
   hdr.append(pad, ' ');
@@ -55,6 +79,10 @@ std::vector<uint8_t> build_npy_header_f64(const std::vector<int64_t>& shape) {
   push_u16_le(out, static_cast<uint16_t>(hdr.size()));
   out.insert(out.end(), hdr.begin(), hdr.end());
   return out;
+}
+
+std::vector<uint8_t> build_npy_header_f64(const std::vector<int64_t>& shape) {
+  return build_npy_header_descr(shape, "<f8");
 }
 
 uint32_t crc32_chunked(uLong crc, const uint8_t* ptr, size_t nbytes) {
@@ -150,6 +178,7 @@ DataMap load_data_file(const std::string& path) {
 
   // Stream multi-GiB .npz archives entry-by-entry so we don't hold a duplicate 10.5 GiB raw file buffer!
   if (file_sz > (32LL << 20)) {
+    apple_nocache_path(path);
     uint8_t magic[6] = {0};
     ifs.seekg(0, std::ios::beg);
     ifs.read(reinterpret_cast<char*>(magic), 6);
@@ -553,6 +582,175 @@ void write_npz_uncompressed(const std::string& path, const DataMap& tensors) {
 
   ofs.write(reinterpret_cast<const char*>(tail.data()), static_cast<std::streamsize>(tail.size()));
   if (!ofs) throw std::runtime_error("failed writing .npz file: " + path);
+}
+
+void write_npz_uncompressed_destructive(const std::string& path, DataMap& tensors, bool as_f32_large) {
+  FILE* fp = std::fopen(path.c_str(), "wb");
+  if (!fp) throw std::runtime_error("cannot write .npz file: " + path);
+#ifdef __APPLE__
+  (void)::fcntl(::fileno(fp), F_NOCACHE, 1);
+#endif
+
+  struct CdRec {
+    std::string name;
+    uint32_t crc;
+    uint64_t size;
+    uint64_t offset;
+  };
+  std::vector<CdRec> cds;
+  cds.reserve(tensors.size());
+  std::vector<uint8_t> lfh;
+  lfh.reserve(256);
+  std::vector<float> f32_chunk;
+  uint64_t written = 0;
+  bool any_zip64 = false;
+  size_t freed_large = 0;
+
+  for (auto& [k, t] : tensors) {
+    std::string fname = k + ".npy";
+    const bool write_f32 = as_f32_large && t.values.size() >= 1024;
+    std::vector<uint8_t> npy_hdr = build_npy_header_descr(t.shape, write_f32 ? "<f4" : "<f8");
+    const size_t elem_sz = write_f32 ? sizeof(float) : sizeof(double);
+    const size_t raw_bytes = t.values.size() * elem_sz;
+    const uint64_t npy_size64 = static_cast<uint64_t>(npy_hdr.size()) + raw_bytes;
+
+    uLong c0 = crc32_chunked(crc32(0L, Z_NULL, 0), npy_hdr.data(), npy_hdr.size());
+    uint32_t crc = 0;
+    if (write_f32) {
+      f32_chunk.resize(t.values.size());
+      for (size_t i = 0; i < t.values.size(); ++i) {
+        f32_chunk[i] = static_cast<float>(t.values[i]);
+      }
+      crc = crc32_chunked(c0, reinterpret_cast<const uint8_t*>(f32_chunk.data()), raw_bytes);
+    } else {
+      crc = crc32_chunked(c0, reinterpret_cast<const uint8_t*>(t.values.data()), raw_bytes);
+    }
+
+    uint64_t offset64 = written;
+    bool lfh_z64 = (npy_size64 >= 0xFFFFFFFFULL);
+    if (lfh_z64 || offset64 >= 0xFFFFFFFFULL) any_zip64 = true;
+
+    lfh.clear();
+    push_u32_le(lfh, 0x04034b50U);
+    push_u16_le(lfh, lfh_z64 ? 45 : 20);
+    push_u16_le(lfh, 0);
+    push_u16_le(lfh, 0);
+    push_u16_le(lfh, 0);
+    push_u16_le(lfh, 0);
+    push_u32_le(lfh, crc);
+    push_u32_le(lfh, lfh_z64 ? 0xFFFFFFFFU : static_cast<uint32_t>(npy_size64));
+    push_u32_le(lfh, lfh_z64 ? 0xFFFFFFFFU : static_cast<uint32_t>(npy_size64));
+    push_u16_le(lfh, static_cast<uint16_t>(fname.size()));
+    push_u16_le(lfh, lfh_z64 ? 20 : 0);
+    lfh.insert(lfh.end(), fname.begin(), fname.end());
+    if (lfh_z64) {
+      push_u16_le(lfh, 0x0001U);
+      push_u16_le(lfh, 16);
+      push_u64_le(lfh, npy_size64);
+      push_u64_le(lfh, npy_size64);
+    }
+
+    if (std::fwrite(lfh.data(), 1, lfh.size(), fp) != lfh.size() ||
+        std::fwrite(npy_hdr.data(), 1, npy_hdr.size(), fp) != npy_hdr.size()) {
+      std::fclose(fp);
+      throw std::runtime_error("failed writing .npz header: " + path);
+    }
+    if (raw_bytes > 0) {
+      const void* raw_ptr = write_f32 ? static_cast<const void*>(f32_chunk.data())
+                                      : static_cast<const void*>(t.values.data());
+      if (std::fwrite(raw_ptr, 1, raw_bytes, fp) != raw_bytes) {
+        std::fclose(fp);
+        throw std::runtime_error("failed writing .npz payload: " + path);
+      }
+    }
+    const bool was_large = t.values.size() >= 65536;
+    t.values.clear();
+    t.values.shrink_to_fit();
+    f32_chunk.clear();
+    f32_chunk.shrink_to_fit();
+    if (was_large && (++freed_large % 12 == 0)) {
+      apple_release_malloc_pressure();
+    }
+    written += lfh.size() + npy_size64;
+    cds.push_back(CdRec{fname, crc, npy_size64, offset64});
+  }
+  tensors.clear();
+  apple_release_malloc_pressure();
+
+  uint64_t cd_start64 = written;
+  if (cd_start64 >= 0xFFFFFFFFULL || cds.size() >= 0xFFFFU) any_zip64 = true;
+  std::vector<uint8_t> tail;
+  tail.reserve(cds.size() * 80 + 128);
+  std::vector<uint8_t> cd_extra;
+  for (const auto& c : cds) {
+    bool sz_z64 = (c.size >= 0xFFFFFFFFULL);
+    bool off_z64 = (c.offset >= 0xFFFFFFFFULL);
+    cd_extra.clear();
+    if (sz_z64 || off_z64) {
+      uint16_t payload_len = (sz_z64 ? 16 : 0) + (off_z64 ? 8 : 0);
+      push_u16_le(cd_extra, 0x0001U);
+      push_u16_le(cd_extra, payload_len);
+      if (sz_z64) {
+        push_u64_le(cd_extra, c.size);
+        push_u64_le(cd_extra, c.size);
+      }
+      if (off_z64) push_u64_le(cd_extra, c.offset);
+    }
+    uint16_t ver = (sz_z64 || off_z64) ? 45 : 20;
+    push_u32_le(tail, 0x02014b50U);
+    push_u16_le(tail, ver);
+    push_u16_le(tail, ver);
+    push_u16_le(tail, 0);
+    push_u16_le(tail, 0);
+    push_u16_le(tail, 0);
+    push_u16_le(tail, 0);
+    push_u32_le(tail, c.crc);
+    push_u32_le(tail, sz_z64 ? 0xFFFFFFFFU : static_cast<uint32_t>(c.size));
+    push_u32_le(tail, sz_z64 ? 0xFFFFFFFFU : static_cast<uint32_t>(c.size));
+    push_u16_le(tail, static_cast<uint16_t>(c.name.size()));
+    push_u16_le(tail, static_cast<uint16_t>(cd_extra.size()));
+    push_u16_le(tail, 0);
+    push_u16_le(tail, 0);
+    push_u16_le(tail, 0);
+    push_u32_le(tail, 0);
+    push_u32_le(tail, off_z64 ? 0xFFFFFFFFU : static_cast<uint32_t>(c.offset));
+    tail.insert(tail.end(), c.name.begin(), c.name.end());
+    tail.insert(tail.end(), cd_extra.begin(), cd_extra.end());
+  }
+  uint64_t cd_size64 = tail.size();
+  if (cd_size64 >= 0xFFFFFFFFULL) any_zip64 = true;
+  if (any_zip64) {
+    uint64_t z64_eocd_off = cd_start64 + cd_size64;
+    push_u32_le(tail, 0x06064b50U);
+    push_u64_le(tail, 44);
+    push_u16_le(tail, 45);
+    push_u16_le(tail, 45);
+    push_u32_le(tail, 0);
+    push_u32_le(tail, 0);
+    push_u64_le(tail, cds.size());
+    push_u64_le(tail, cds.size());
+    push_u64_le(tail, cd_size64);
+    push_u64_le(tail, cd_start64);
+    push_u32_le(tail, 0x07064b50U);
+    push_u32_le(tail, 0);
+    push_u64_le(tail, z64_eocd_off);
+    push_u32_le(tail, 1);
+  }
+  uint16_t eocd_cnt = (cds.size() >= 0xFFFFU) ? 0xFFFFU : static_cast<uint16_t>(cds.size());
+  uint32_t eocd_sz = (cd_size64 >= 0xFFFFFFFFULL) ? 0xFFFFFFFFU : static_cast<uint32_t>(cd_size64);
+  uint32_t eocd_off = (cd_start64 >= 0xFFFFFFFFULL) ? 0xFFFFFFFFU : static_cast<uint32_t>(cd_start64);
+  push_u32_le(tail, 0x06054b50U);
+  push_u16_le(tail, 0);
+  push_u16_le(tail, 0);
+  push_u16_le(tail, eocd_cnt);
+  push_u16_le(tail, eocd_cnt);
+  push_u32_le(tail, eocd_sz);
+  push_u32_le(tail, eocd_off);
+  push_u16_le(tail, 0);
+
+  bool ok = (std::fwrite(tail.data(), 1, tail.size(), fp) == tail.size());
+  std::fclose(fp);
+  if (!ok) throw std::runtime_error("failed writing .npz footer: " + path);
 }
 
 }  // namespace sel2metal
