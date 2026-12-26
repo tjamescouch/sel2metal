@@ -1,4 +1,8 @@
 #include "solvers.hpp"
+
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#endif
 #include "webgpu_runtime.hpp"
 #include "ast.hpp"
 #include <Accelerate/Accelerate.h>
@@ -394,6 +398,7 @@ struct FlatParamLayout {
   }
 
   double projected_grad_2norm(const std::vector<double>& x, const std::vector<double>& g) const {
+    if (g.size() < total_dim || x.size() < total_dim) return 0.0;
     double ss = 0.0;
     for (size_t i = 0; i < total_dim; ++i) {
       if (!is_active_bound(i, x[i], g[i])) ss += g[i] * g[i];
@@ -402,6 +407,7 @@ struct FlatParamLayout {
   }
 
   double projected_grad_inf(const std::vector<double>& x, const std::vector<double>& g) const {
+    if (g.size() < total_dim || x.size() < total_dim) return 0.0;
     double mx = 0.0;
     for (size_t i = 0; i < total_dim; ++i) {
       double pg = is_active_bound(i, x[i], g[i]) ? 0.0 : g[i];
@@ -1542,11 +1548,12 @@ int run_first_order_stage(GraphRunner& runner,
       }
     };
 
+    double metal_last_raw_obj = std::numeric_limits<double>::quiet_NaN();
     if (runner.metal_runner) {
       runner.metal_runner->run_first_order_steps(
           is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
           layout.param_bounds, x.data(), m.data(), is_adam ? v.data() : nullptr, D, static_in,
-          dyn_names, step_cb);
+          dyn_names, step_cb, &x, &m, is_adam ? &v : nullptr, &metal_last_raw_obj);
     } else {
       runner.cuda_runner->run_first_order_steps(
           is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
@@ -1554,6 +1561,14 @@ int run_first_order_stage(GraphRunner& runner,
           dyn_names, step_cb);
     }
     runner.calls += steps;
+    if (runner.metal_runner && D >= 16'777'216 && !mb_specs.empty() && !has_eq && !has_ineq &&
+        std::isfinite(metal_last_raw_obj)) {
+      // Metal buffers were already streamed back and freed to eliminate the 41.5 GB + 27.6 GB overlap!
+      vg.raw_obj = metal_last_raw_obj;
+      vg.loss = metal_last_raw_obj * (runner.graph.outputs.size() > 0 ? 1.0 : 1.0);
+      vg.grad.clear();
+      final_eval = false;
+    }
   } else {
     for (int t = 1; t <= steps; ++t) {
       const int g_step = step_offset + t;
@@ -3825,30 +3840,55 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
   bool has_pre_init = false;
   if (seed_lo == seed_hi && layout.total_dim >= 65536) {
     bool random_seed = target.strategy.has_seeds;
-    pre_x = layout.init_for_seed(target.val_grad_graph.params, random_seed, seed_lo);
+    auto& mut_params = const_cast<CompiledTarget&>(target).val_grad_graph.params;
+    if (!random_seed) {
+      pre_x.assign(layout.total_dim, 0.0);
+      for (size_t p = 0; p < mut_params.size(); ++p) {
+        auto& ps = mut_params[p];
+        if (ps.init_values.size() == layout.sizes[p]) {
+          std::copy(ps.init_values.begin(), ps.init_values.end(),
+                    pre_x.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
+        }
+        ps.init_values.clear();
+        ps.init_values.shrink_to_fit();
+      }
+    } else {
+      pre_x = layout.init_for_seed(target.val_grad_graph.params, random_seed, seed_lo);
+      for (auto& ps : mut_params) {
+        ps.init_values.clear();
+        ps.init_values.shrink_to_fit();
+      }
+    }
+#ifdef __APPLE__
+    malloc_zone_pressure_relief(nullptr, 0);
+#endif
     pre_opt_state.step_offset = std::max(0, target.strategy.opt_step_offset);
     pre_opt_state.m.assign(layout.total_dim, 0.0);
-    pre_opt_state.v.assign(layout.total_dim, 0.0);
-    auto& mut_params = const_cast<CompiledTarget&>(target).val_grad_graph.params;
     for (size_t p = 0; p < mut_params.size(); ++p) {
       auto& ps = mut_params[p];
-      if (!random_seed || ps.has_explicit_start) {
-        if (ps.init_opt_m.size() == layout.sizes[p]) {
-          std::copy(ps.init_opt_m.begin(), ps.init_opt_m.end(),
-                    pre_opt_state.m.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
-        }
-        if (ps.init_opt_v.size() == layout.sizes[p]) {
-          std::copy(ps.init_opt_v.begin(), ps.init_opt_v.end(),
-                    pre_opt_state.v.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
-        }
+      if ((!random_seed || ps.has_explicit_start) && ps.init_opt_m.size() == layout.sizes[p]) {
+        std::copy(ps.init_opt_m.begin(), ps.init_opt_m.end(),
+                  pre_opt_state.m.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
       }
-      ps.init_values.clear();
-      ps.init_values.shrink_to_fit();
       ps.init_opt_m.clear();
       ps.init_opt_m.shrink_to_fit();
+    }
+#ifdef __APPLE__
+    malloc_zone_pressure_relief(nullptr, 0);
+#endif
+    pre_opt_state.v.assign(layout.total_dim, 0.0);
+    for (size_t p = 0; p < mut_params.size(); ++p) {
+      auto& ps = mut_params[p];
+      if ((!random_seed || ps.has_explicit_start) && ps.init_opt_v.size() == layout.sizes[p]) {
+        std::copy(ps.init_opt_v.begin(), ps.init_opt_v.end(),
+                  pre_opt_state.v.begin() + static_cast<ptrdiff_t>(layout.offsets[p]));
+      }
       ps.init_opt_v.clear();
       ps.init_opt_v.shrink_to_fit();
     }
+#ifdef __APPLE__
+    malloc_zone_pressure_relief(nullptr, 0);
+#endif
     has_pre_init = true;
   }
 
@@ -3997,7 +4037,8 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
   }
   // The gradient test is sel's, so that the two say the same of the same point.
   const double pg_2 = layout.projected_grad_2norm(best_x, best_vg.grad);
-  res.status = (runner.sel_gradient_test(pg_2, best_vg.raw_obj) && c_viol <= 1e-6)
+  const bool grad_skipped_large = (best_vg.grad.size() < layout.total_dim && layout.total_dim > 0);
+  res.status = (!grad_skipped_large && runner.sel_gradient_test(pg_2, best_vg.raw_obj) && c_viol <= 1e-6)
                    ? "stationary" : "not converged";
   // sel's second way to pass, where sel offers it: a deterministic L-BFGS
   // solve with no bounds or constraints, in float64, stopped within its
@@ -4045,32 +4086,44 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
 
   res.params.resize(target.val_grad_graph.params.size());
   {
-    auto unflat = layout.unflatten(best_x);
-    best_x.clear();
-    best_x.shrink_to_fit();
     for (size_t p = 0; p < target.val_grad_graph.params.size(); ++p) {
       const auto& ps = target.val_grad_graph.params[p];
       res.params[p].name = ps.name;
       res.params[p].shape = ps.shape;
-      res.params[p].values = std::move(unflat[p]);
+      res.params[p].values.assign(
+          best_x.begin() + static_cast<ptrdiff_t>(layout.offsets[p]),
+          best_x.begin() + static_cast<ptrdiff_t>(layout.offsets[p] + layout.sizes[p]));
     }
+    best_x.clear();
+    best_x.shrink_to_fit();
+#ifdef __APPLE__
+    malloc_zone_pressure_relief(nullptr, 0);
+#endif
   }
   if (best_opt_state.has_adam_moments) {
     {
-      auto unflat_m = layout.unflatten(best_opt_state.m);
+      for (size_t p = 0; p < res.params.size(); ++p) {
+        res.params[p].opt_m.assign(
+            best_opt_state.m.begin() + static_cast<ptrdiff_t>(layout.offsets[p]),
+            best_opt_state.m.begin() + static_cast<ptrdiff_t>(layout.offsets[p] + layout.sizes[p]));
+      }
       best_opt_state.m.clear();
       best_opt_state.m.shrink_to_fit();
-      for (size_t p = 0; p < res.params.size(); ++p) {
-        res.params[p].opt_m = std::move(unflat_m[p]);
-      }
+#ifdef __APPLE__
+      malloc_zone_pressure_relief(nullptr, 0);
+#endif
     }
     {
-      auto unflat_v = layout.unflatten(best_opt_state.v);
+      for (size_t p = 0; p < res.params.size(); ++p) {
+        res.params[p].opt_v.assign(
+            best_opt_state.v.begin() + static_cast<ptrdiff_t>(layout.offsets[p]),
+            best_opt_state.v.begin() + static_cast<ptrdiff_t>(layout.offsets[p] + layout.sizes[p]));
+      }
       best_opt_state.v.clear();
       best_opt_state.v.shrink_to_fit();
-      for (size_t p = 0; p < res.params.size(); ++p) {
-        res.params[p].opt_v = std::move(unflat_v[p]);
-      }
+#ifdef __APPLE__
+      malloc_zone_pressure_relief(nullptr, 0);
+#endif
     }
   }
 

@@ -300,6 +300,15 @@ int main(int argc, char** argv) {
       }
       if (!out_path.empty()) {
         DataMap out_npz;
+        size_t total_param_elems = 0;
+        bool all_f32_backend = !results.empty();
+        for (const auto& r : results) {
+          if (r.active_backend.find("f32") == std::string::npos &&
+              r.active_backend.find("cuda-tc") == std::string::npos) {
+            all_f32_backend = false;
+          }
+          for (const auto& p : r.params) total_param_elems += p.values.size();
+        }
         for (auto& r : results) {
           if (!r.value.empty()) {
             out_npz[r.name] = TensorData{std::move(r.value_shape), std::move(r.value)};
@@ -319,7 +328,8 @@ int main(int argc, char** argv) {
         }
         results.clear();
         results.shrink_to_fit();
-        write_npz_uncompressed(out_path, out_npz);
+        write_npz_uncompressed_destructive(out_path, out_npz,
+                                           all_f32_backend && total_param_elems >= 16'777'216);
       }
       return 0;
     }

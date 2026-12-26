@@ -37,7 +37,8 @@ void MetalCompiledGraph::run_first_order_steps(
     bool, int, double, double, double, double, double, const std::vector<char>&,
     const std::vector<MetalParamBounds>&, double*, double*, double*, size_t,
     const std::unordered_map<std::string, std::vector<double>>&, const std::vector<std::string>&,
-    const MetalStepInputCallback&) {
+    const MetalStepInputCallback&, std::vector<double>*, std::vector<double>*,
+    std::vector<double>*, double*) {
   no_metal();
 }
 

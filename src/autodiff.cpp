@@ -1161,21 +1161,22 @@ void populate_selection_val_grad(CompiledTarget& target, double vjp_sign_scale) 
   if (target.ineq_output >= 0) fwd_refs.push_back(&target.ineq_output);
   prune_dead_nodes(target.forward_graph, std::move(fwd_refs));
 
+  auto moved_params = std::move(target.forward_graph.params);
+  target.forward_graph.params.clear();
   target.val_grad_graph = target.forward_graph;
-  target.val_grad_graph.params.clear();
-  target.val_grad_graph.params.reserve(target.forward_graph.params.size());
-  for (auto& fps : target.forward_graph.params) {
-    ParamSpec vps = fps;
-    vps.init_values = std::move(fps.init_values);
-    vps.init_opt_m = std::move(fps.init_opt_m);
-    vps.init_opt_v = std::move(fps.init_opt_v);
-    fps.init_values.clear();
-    fps.init_values.shrink_to_fit();
-    fps.init_opt_m.clear();
-    fps.init_opt_m.shrink_to_fit();
-    fps.init_opt_v.clear();
-    fps.init_opt_v.shrink_to_fit();
-    target.val_grad_graph.params.push_back(std::move(vps));
+  target.val_grad_graph.params = std::move(moved_params);
+  target.forward_graph.params.resize(target.val_grad_graph.params.size());
+  for (size_t i = 0; i < target.val_grad_graph.params.size(); ++i) {
+    const auto& src_p = target.val_grad_graph.params[i];
+    auto& dst_p = target.forward_graph.params[i];
+    dst_p.name = src_p.name;
+    dst_p.value_id = src_p.value_id;
+    dst_p.shape = src_p.shape;
+    dst_p.lower_bound = src_p.lower_bound;
+    dst_p.upper_bound = src_p.upper_bound;
+    dst_p.init_kind = src_p.init_kind;
+    dst_p.has_explicit_start = src_p.has_explicit_start;
+    dst_p.cheb_meta = src_p.cheb_meta;
   }
   IRGraph& g = target.val_grad_graph;
   target.raw_obj_output = target.primary_output;
