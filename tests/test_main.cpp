@@ -3041,6 +3041,68 @@ f_sgd via sgd(0.05, 35) start u: [0.3, -0.2, 0.4], v: [-0.1, 0.5, -0.3]
   }
 }
 
+// A Scan whose carry splits into independent lanes runs as one kernel, a thread
+// per lane looping over the steps (nested scans included); the per-node path
+// dispatched every node of the body at every step. Same s_* operations in the
+// same order, so the values must be bit-identical to the per-node path. A body
+// that mixes lanes (a sum over lanes, a read of another lane) must fall back.
+void test_metal_lane_scans() {
+  const char* src = R"(
+mv(A, P)[n, j: 0..2] = select(j = 0, A[n, 0] + 0.1 * sin(A[n, 1]) + P[n], select(j = 1, A[n, 1] * 0.97 + cos(A[n, 2]), max(A[n, 2] - 0.05, 0 - 1)))
+inner(A, P) = B[20]
+  where B[t: 0..20] = mv(B[t-1], P), B[0] = A
+outer(A0, P) = Q[12]
+  where Q[q: 0..12] = inner(Q[q-1], P) / 1.5 + 0.01 * q, Q[0] = A0
+R = outer(A0, P)
+mix(V)[n, j: 0..1] = V[n, j] * 0.5 + (+[m] V[m, j]) / 64
+M = Z[30]
+  where Z[t: 0..30] = mix(Z[t-1]), Z[0] = W
+rev(V)[n, j: 0..1] = V[63 - n, j] * 0.9 + 0.1 * V[n, j]
+S = Y[30]
+  where Y[t: 0..30] = rev(Y[t-1]), Y[0] = W
+)";
+  DataMap dm;
+  std::vector<double> a0(64 * 3), p(64), w(64 * 2);
+  for (size_t i = 0; i < a0.size(); ++i) a0[i] = std::sin(0.37 * static_cast<double>(i) + 0.2);
+  for (size_t i = 0; i < p.size(); ++i) p[i] = 0.3 * std::cos(0.11 * static_cast<double>(i));
+  for (size_t i = 0; i < w.size(); ++i) w[i] = std::sin(0.23 * static_cast<double>(i) + 1.0);
+  dm["A0"] = TensorData{{64, 3}, a0};
+  dm["P"] = TensorData{{64}, p};
+  dm["W"] = TensorData{{64, 2}, w};
+  auto has_scan_step = [](const MetalGraphPlan& plan) {
+    for (const auto& st : plan.steps) if (st.kind == MetalStep::Kind::Scan) return true;
+    return false;
+  };
+  for (const char* tgt : {"R", "M", "S"}) {
+    auto low = lower_program(parse_program(src), dm, target_opts(tgt));
+    const IRGraph& g = low.targets[0].forward_graph;
+    const bool lanes_expected = std::string(tgt) == "R";
+    for (Precision prec : {Precision::F32, Precision::DF64}) {
+      CodegenOptions on;
+      on.precision = prec;
+      CodegenOptions off = on;
+      off.lane_scans = false;
+      CHECK(has_scan_step(compile_msl(g, on).root_plan) == !lanes_expected);
+      CHECK(has_scan_step(compile_msl(g, off).root_plan));
+    }
+    if (!metal_gpu_available()) continue;
+    auto ref = execute_ir_cpu(g, {})[0];
+    for (Precision prec : {Precision::F32, Precision::DF64}) {
+      CodegenOptions on;
+      on.precision = prec;
+      CodegenOptions off = on;
+      off.lane_scans = false;
+      auto got = execute_ir_metal(g, {}, on)[0];
+      auto old = execute_ir_metal(g, {}, off)[0];
+      CHECK(got.size() == ref.size() && old.size() == ref.size());
+      for (size_t i = 0; i < ref.size(); ++i) {
+        CHECK(got[i] == old[i]);
+        CHECK_NEAR(got[i], ref[i], (prec == Precision::DF64 ? 1e-11 : 2e-5) * std::max(1.0, std::abs(ref[i])));
+      }
+    }
+  }
+}
+
 void test_metal_buffer_arena_and_simdgroup_matmul() {
   if (!metal_gpu_available()) return;
 
@@ -4045,6 +4107,8 @@ int main() {
              test_cpu_threads_give_the_same_bits);
     run_test("Metal device-resident Adam & SGD: F32/DF64 parity, bounds, aliasing, chunked resume",
              test_metal_first_order_device_resident_parity);
+    run_test("Metal lane scans: one kernel per independent-lane Scan, same bits as per-node",
+             test_metal_lane_scans);
     run_test("Metal live-range buffer arena & simdgroup_matrix<float, 8, 8> jagged GEMM parity",
              test_metal_buffer_arena_and_simdgroup_matmul);
     run_test("CUDA live NVRTC + GPU execution: buffer arena, AdamW/clip, solvers & full .sel corpus",

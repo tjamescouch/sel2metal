@@ -92,6 +92,9 @@ struct CodegenOptions {
   // Compute a chain of elementwise operations in one kernel (see fused_into_reader).
   // Off gives one kernel and one buffer per node, as before; the two must agree.
   bool fuse_elementwise = true;
+  // Run a Scan whose carry splits into independent lanes as one kernel, one thread per
+  // lane looping over the steps (see LaneScanEmitter). Off: one kernel per node per step.
+  bool lane_scans = true;
   // Pack non-overlapping transient intermediate buffers into shared physical MTLBuffer slots.
   bool reuse_buffers = true;
   // Emit hardware simdgroup_matrix<float, 8, 8> (Metal) or 64x64/32x32 register-tiled (CUDA) GEMM / BatchedMatMul.
