@@ -2783,6 +2783,33 @@ void test_lbfgs_finishes_sels_kan_in_its_budget() {
   CHECK(r.objective < 2e-6);            // sel: 1.72e-6
 }
 
+// execute_sel_program takes its data as `const DataMap&`. Since 68110ea it
+// cleared the map before the final target and moved large start values (>=
+// 65,536 numbers) out of it, to save memory; a caller that ran a second program
+// on the same map (the AdamW cpu-vs-Metal comparison) got "unknown name 'X'".
+// That is now opt-in (LowerOptions::release_input_data, set by the CLI only).
+void test_execute_keeps_the_callers_data() {
+  const char* src = "f = @[x: [70000]] mean((x - T0)^2)\nf via adam(0.1, 2)\n";
+  DataMap dm;
+  dm["T0"] = TensorData{{70000}, std::vector<double>(70000, 1.0)};
+  dm["p::x"] = TensorData{{70000}, std::vector<double>(70000, 0.5)};
+  LowerOptions lo;
+  lo.target_name = "f";
+  const auto a = execute_sel_program(src, dm, lo, cpu_run_opts()).at(0);
+  CHECK(dm.size() == 2);
+  CHECK(dm["T0"].values.size() == 70000 && dm["p::x"].values.size() == 70000);
+  // the same map again gives the same answer, from the same start
+  const auto b = execute_sel_program(src, dm, lo, cpu_run_opts()).at(0);
+  CHECK(a.objective == b.objective);
+  CHECK(std::abs(a.objective - 0.09) < 1e-3);  // two Adam steps of 0.1 from 0.5 toward 1
+  // with the opt-in the map is released, and the answer is unchanged
+  DataMap dm2 = dm;
+  lo.release_input_data = true;
+  const auto c = execute_sel_program(src, dm2, lo, cpu_run_opts()).at(0);
+  CHECK(dm2.empty());
+  CHECK(c.objective == a.objective);
+}
+
 // A subscript is a whole number, as in sel (sel #46). A real one was rounded
 // to the nearest whole number here without a word, and cut to its whole part
 // in sel's interpreter: three answers for one program. Now it is refused, and
@@ -4006,6 +4033,8 @@ int main() {
              test_a_point_at_float64_resolution_is_stationary_as_in_sel);
     run_test("Newton leaves a saddle", test_newton_leaves_a_saddle);
     run_test("L-BFGS finishes sel's kan in its budget", test_lbfgs_finishes_sels_kan_in_its_budget);
+    run_test("Running a program leaves the caller's data as it was",
+             test_execute_keeps_the_callers_data);
     run_test("A real subscript is refused, as in sel", test_a_real_subscript_is_refused_as_in_sel);
     run_test("Review findings agree with sel", test_review_findings_agree_with_sel);
     run_test("A status does not claim what was not found",

@@ -281,6 +281,7 @@ int main(int argc, char** argv) {
     lopts.seed = seed_val;
     lopts.base_dir = fs::path(sel_file).parent_path().string();
     lopts.fallback_dir = fallback_dir;
+    lopts.release_input_data = true;  // `data` is not used after the run
 
     if (cmd == "run") {
       RunOptions ropts;

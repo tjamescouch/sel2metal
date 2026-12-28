@@ -6881,7 +6881,7 @@ class Lowerer {
                             format_shape(*s->shape));
         }
         if (!s->explicit_start.has_value()) {
-          if (found_td->values.size() >= 65536) {
+          if (opts.release_input_data && found_td->values.size() >= 65536) {
             s->explicit_start = std::move(found_td->values);
             found_td->values.clear();
             found_td->values.shrink_to_fit();
@@ -6899,7 +6899,7 @@ class Lowerer {
                             format_shape(found_m->shape) + ", expected " +
                             format_shape(*s->shape));
         }
-        if (found_m->values.size() >= 65536) {
+        if (opts.release_input_data && found_m->values.size() >= 65536) {
           s->init_opt_m = std::move(found_m->values);
           found_m->values.clear();
           found_m->values.shrink_to_fit();
@@ -6920,7 +6920,7 @@ class Lowerer {
                               "' must be finite and non-negative");
           }
         }
-        if (found_v->values.size() >= 65536) {
+        if (opts.release_input_data && found_v->values.size() >= 65536) {
           s->init_opt_v = std::move(found_v->values);
           found_v->values.clear();
           found_v->values.shrink_to_fit();
@@ -7533,13 +7533,14 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
       return pre;
     }
     if (is_final_target) {
-      // Free multi-GiB duplicate init buffers in SlotDefs & input DataMap before GPU buffers allocate!
+      // Free multi-GiB duplicate init buffers in SlotDefs (and, if the caller allows it,
+      // its input DataMap) before GPU buffers allocate.
       for (auto& s : meta.decision_slots) {
         s->explicit_start.reset();
         s->init_opt_m.reset();
         s->init_opt_v.reset();
       }
-      const_cast<DataMap&>(data).clear();
+      if (lopts.release_input_data) const_cast<DataMap&>(data).clear();
     }
     TargetResult res = run_target(ct, ropts);
     // Free CompiledTarget initial parameter copies (~21 GiB at 943M) immediately after run_target!
