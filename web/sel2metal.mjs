@@ -20,10 +20,25 @@
 //              WebAssembly JSPI in the browser and the second module, from
 //              `make WASM=1 WEBGPU=1 web`; without them the answer is a
 //              refusal that says which is missing, never a silent CPU run.
+// setData({name: {shape, values}}) -> the program's data, what `--data in.npz`
+//   gives the command line: each name a Float64Array (or array) of values,
+//   row-major, with its shape ([] for a scalar; a bare number is a scalar).
+//   It replaces the data before, is kept for every later run() and emit(),
+//   and setData({}) clears it.
+// emit(source, target, options) -> {ok, wgsl, plan} or {ok: false, message}:
+//   what `emit --target wgsl --plan` writes, made in the page. The page runs
+//   the kernels on its own WebGPU device in the plan's order; sel2metal is not
+//   needed while they run.
+// definitions(source) -> {ok, definitions: [{name, function, params, uses}]}:
+//   the top-level definitions and the names each uses, without running
+//   anything (a page can tell what depends on what).
 // A program that reads files (text, csv, npz, images) is refused: a page has
 // no disk. Nothing here touches the document.
 const loading = {};
 let last = null;      // the module the last run used: values() reads from it
+let data = {};        // setData: name -> {shape, values: Float64Array}
+let dataVersion = 0;
+const dataSeen = new WeakMap();   // module -> the data version it holds
 
 function module(name) {
   if (!loading[name]) {
@@ -53,6 +68,56 @@ function give(m, files) {
   for (const [name, bytes] of Object.entries(files || {})) m.FS.writeFile(name, bytes);
 }
 
+export function setData(named) {
+  data = {};
+  for (const [name, v] of Object.entries(named || {})) {
+    const entry = typeof v === "number" ? { shape: [], values: [v] } : v;
+    const values = Float64Array.from(entry.values);
+    const shape = (entry.shape || []).map(Number);
+    const want = shape.reduce((a, b) => a * b, 1);
+    if (values.length !== want) {
+      throw new Error(`setData: ${name} has ${values.length} values for shape [${shape}]`);
+    }
+    data[name] = { shape, values };
+  }
+  dataVersion++;
+}
+
+// Puts the current data into module m, if it does not hold it already.
+function sync(m) {
+  if (dataSeen.get(m) === dataVersion) return;
+  m._sel2metal_data_clear();
+  for (const [name, { shape, values }] of Object.entries(data)) {
+    const vp = m._malloc(Math.max(8, 8 * values.length));
+    const sp = m._malloc(Math.max(4, 4 * shape.length));
+    try {
+      m.HEAPF64.set(values, vp / 8);
+      m.HEAP32.set(Int32Array.from(shape), sp / 4);
+      const ok = m.ccall("sel2metal_data_put", "number",
+        ["string", "number", "number", "number", "number"],
+        [name, vp, values.length, sp, shape.length]);
+      if (!ok) throw new Error(`setData: the module refused ${name}`);
+    } finally {
+      m._free(vp);
+      m._free(sp);
+    }
+  }
+  dataSeen.set(m, dataVersion);
+}
+
+export async function emit(source, target = "", options = {}) {
+  const m = await module("wasm");
+  sync(m);
+  const json = m.UTF8ToString(m.ccall("sel2metal_emit", "number",
+    ["string", "string", "number"], [String(source), String(target || ""), Number(options.seed || 0)]));
+  return JSON.parse(json);
+}
+
+export async function definitions(source) {
+  const m = await module("wasm");
+  return JSON.parse(m.UTF8ToString(m.ccall("sel2metal_definitions", "number", ["string"], [String(source)])));
+}
+
 export async function run(source, target = "", options = {}) {
   const backend = options.backend || "cpu";
   const args = [String(source), String(target || ""), Number(options.seed || 0), backend];
@@ -60,6 +125,7 @@ export async function run(source, target = "", options = {}) {
   if (backend !== "webgpu-f32") {
     const m = await module("wasm");
     last = m;
+    sync(m);
     give(m, options.files);
     watch(m, options.onProgress);
     try {
@@ -78,6 +144,7 @@ export async function run(source, target = "", options = {}) {
     return refusal("webgpu-f32: the WebGPU module is not here (make WASM=1 WEBGPU=1 web): " + err);
   }
   last = m;
+  sync(m);
   give(m, options.files);
   watch(m, options.onProgress);
   try {

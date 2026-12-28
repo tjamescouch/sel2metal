@@ -8,7 +8,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { digest } from "./digest.mjs";
-import { run, values, param } from "./sel2metal.mjs";
+import { run, values, param, emit, setData, definitions } from "./sel2metal.mjs";
+import os from "node:os";
 
 const cli = process.argv[2];
 if (!cli) {
@@ -56,6 +57,70 @@ check("a program that does not parse is an error, not a crash", !broken.ok,
       JSON.stringify(broken));
 const after = JSON.parse(await run(quad, "f"));
 check("the module still runs after an error", after.ok === true, JSON.stringify(after));
+
+// emit: the WGSL and the plan a page gets from the module are what
+// `emit --target wgsl --plan` writes, for every example the command line can
+// emit (a program it refuses is left out, and counted).
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sel2metal-emit-"));
+  let same = 0, emitted = 0;
+  const differ = [];
+  // two array programs as well (examples/ has few the command line emits):
+  // a stencil step on a grid and a sum over an index
+  const inline = {
+    "heat.sel": "u[i: 0..63, j: 0..47] = sin(0.1 i) cos(0.13 j)\n" +
+      "lap[i: 0..63, j: 0..47] = u[mod(i + 1, 64), j] + u[mod(i + 63, 64), j] + u[i, mod(j + 1, 48)] + u[i, mod(j + 47, 48)] - 4 u[i, j]\n" +
+      "next[i: 0..63, j: 0..47] = u[i, j] + 0.2 lap[i, j]\n",
+    "matmul.sel": "a[i: 0..31, k: 0..15] = sin(i + 2 k)\nb[k: 0..15, j: 0..23] = cos(k - j)\n" +
+      "c[i: 0..31, j: 0..23] = +[k] (a[i, k] b[k, j])\nmass = +[i, j] c[i, j]^2\n",
+  };
+  for (const [name, text] of Object.entries(inline)) fs.writeFileSync(path.join(tmp, name), text);
+  const files = [...programs.map((n) => path.join(dir, n)), ...Object.keys(inline).map((n) => path.join(tmp, n))];
+  for (const file of files) {
+    const name = path.basename(file);
+    const wgsl = path.join(tmp, "out.wgsl"), plan = path.join(tmp, "out.json");
+    try {
+      execFileSync(process.execPath, [cli, "emit", file, "--target", "wgsl", "-o", wgsl, "--plan", plan],
+                   { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    } catch {
+      continue;
+    }
+    emitted += 1;
+    const got = await emit(fs.readFileSync(file, "utf8"));
+    const ok = got.ok && got.wgsl === fs.readFileSync(wgsl, "utf8") &&
+               JSON.stringify(got.plan) === JSON.stringify(JSON.parse(fs.readFileSync(plan, "utf8")));
+    if (ok) same += 1; else differ.push(name);
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+  check(`emit gives the command line's WGSL and plan (${same} of ${emitted} programs the command line emits)`,
+        emitted >= 3 && same === emitted, differ.join(", "));
+
+  // data: setData is what --data gives, for run and for emit
+  setData({ a: { shape: [3], values: [1, 2, 3] }, k: 10 });
+  const scaled = JSON.parse(await run("y[i: 0..2] = k a[i]\n", "y"));
+  const yv = await values(0);
+  check("setData's names are the program's data in run()",
+        scaled.ok && [...yv].join(",") === "10,20,30", JSON.stringify([scaled, [...yv]]));
+  const e = await emit("y[i: 0..2] = k a[i]\n", "y");
+  const inputs = e.ok ? e.plan.targets[0].buffers.filter((b) => b.input).map((b) => b.input).sort() : [];
+  check("setData's names are the kernels' inputs in emit()", e.ok && inputs.join(",") === "a,k",
+        JSON.stringify(e).slice(0, 400));
+  setData({});
+  const gone = JSON.parse(await run("y[i: 0..2] = k a[i]\n", "y"));
+  check("setData({}) clears the data", !gone.ok, JSON.stringify(gone));
+  const bad = await emit("y = = 1\n");
+  check("emit of a program that does not parse is an error, not a crash", bad.ok === false, JSON.stringify(bad));
+
+  // definitions: names, parameters and what each uses, without running
+  const d = await definitions("n = 4\nx[i: 0..n-1] = i / n\nf(t) = sin(t) x[0]\ny = f(n)\n");
+  check("definitions lists each definition, its parameters and the names it uses",
+        d.ok && JSON.stringify(d.definitions) === JSON.stringify([
+          { name: "n", function: false, params: [], uses: [] },
+          { name: "x", function: false, params: [], uses: ["n"] },
+          { name: "f", function: true, params: ["t"], uses: ["sin", "x"] },
+          { name: "y", function: false, params: [], uses: ["f", "n"] },
+        ]), JSON.stringify(d));
+}
 
 // The page's own programs: each must run, and its numbers' fingerprint goes
 // to web/expected.json, which the page compares its own run against.

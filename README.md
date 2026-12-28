@@ -226,6 +226,28 @@ const red = await values(0);   // Float64Array
 target its status, backend, solver, objective and the text the command line
 prints. `values(i)` copies out the i-th result's numbers.
 
+**Compiling in the page.** The same module compiles, as well as runs:
+
+```js
+import { setData, emit, definitions } from "./sel2metal.mjs";
+setData({ q: { shape: [2, nx, ny, 1], values: q0 }, nx: 192 });   // what --data gives
+const { wgsl, plan } = await emit(source, "next");   // emit --target wgsl --plan, in the tab
+const { definitions: defs } = await definitions(source);  // [{name, function, params, uses}]
+```
+
+- `emit` gives what `emit --target wgsl --plan` writes, without a file: the
+  page creates the shader module and runs the kernels in the plan's order on
+  its own WebGPU device, so nothing of sel2metal runs per step.
+  `make WASM=1 web-check` compares the module's WGSL and plan with the
+  command line's, character for character (three programs; most of
+  `examples/` are selections, which the command line does not emit).
+- `setData` is the program's data, for `run` as for `emit`: named float64
+  arrays with their shapes, kept until replaced, cleared with `setData({})`.
+- `definitions` reads the program without running it: each top-level
+  definition, whether it is a function, and the free names it uses, so a page
+  can tell what depends on what (for instance, which tables do not depend on
+  a state and can be computed once).
+
 [`web/index.html`](web/index.html) is a demo page: a program on the left,
 its picture and witness on the right, solved in the tab. To see it,
 

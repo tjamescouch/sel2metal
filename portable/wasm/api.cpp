@@ -14,6 +14,14 @@
 //   sel2metal_value(i), sel2metal_value_len(i): the i-th result's numbers,
 //     float64, read straight out of the module's memory. Valid until the
 //     next sel2metal_run.
+//   sel2metal_data_clear(), sel2metal_data_put(name, values, n, shape, rank):
+//     the program's data (what `--data in.npz` gives the command line), held
+//     by the module until cleared and read by sel2metal_run and sel2metal_emit.
+//   sel2metal_emit(source, targets, seed) -> JSON: what `emit --target wgsl
+//     --plan` writes, without a file: {"ok": true, "wgsl": "...", "plan": {...}}
+//     or a failure as above. The page runs the kernels on its own device.
+//   sel2metal_definitions(source) -> JSON: the top-level definitions, in order,
+//     each {"name", "function", "params", "uses"}; nothing is run.
 #include <emscripten.h>
 
 #include <cmath>
@@ -24,6 +32,7 @@
 
 #include "lower.hpp"
 #include "solvers.hpp"
+#include "wgsl_codegen.hpp"
 
 using namespace sel2metal;
 
@@ -31,6 +40,7 @@ namespace {
 
 std::string g_json;
 std::vector<TargetResult> g_results;
+DataMap g_data;   // sel2metal_data_put: the program's named inputs
 
 std::string quoted(const std::string& s) {
   std::string out = "\"";
@@ -177,7 +187,7 @@ const char* sel2metal_run(const char* source, const char* targets, int seed,
     } else {
       throw RefuseError("backend '" + on + "' is not one this module has: cpu, webgpu-f32");
     }
-    g_results = execute_sel_program(source ? source : "", {}, lopts, ropts);
+    g_results = execute_sel_program(source ? source : "", g_data, lopts, ropts);
     if (g_results.empty()) {
       g_json = failure(false, "no runnable targets found in the program");
       return g_json.c_str();
@@ -219,6 +229,81 @@ int sel2metal_param_len(int i, int k) {
   const TargetResult* r = result_at(i);
   if (!r || k < 0 || static_cast<size_t>(k) >= r->params.size()) return 0;
   return static_cast<int>(r->params[static_cast<size_t>(k)].values.size());
+}
+
+void sel2metal_data_clear() { g_data.clear(); }
+
+// One named input: n float64 values, row-major, of the given shape (rank 0 is a
+// scalar). A name put again replaces the old one.
+int sel2metal_data_put(const char* name, const double* values, int n, const int* shape, int rank) {
+  TensorData t;
+  size_t want = 1;
+  for (int d = 0; d < rank; ++d) {
+    t.shape.push_back(shape[d]);
+    want *= static_cast<size_t>(shape[d]);
+  }
+  if (n < 0 || static_cast<size_t>(n) != want) return 0;
+  t.values.assign(values, values + n);
+  g_data[name ? name : ""] = std::move(t);
+  return 1;
+}
+
+const char* sel2metal_emit(const char* source, const char* targets, int seed) {
+  try {
+    LowerOptions lopts;
+    std::vector<std::string> names = split_names(targets);
+    if (names.size() == 1) {
+      lopts.target_name = names[0];
+    } else {
+      lopts.target_names = names;
+    }
+    lopts.seed = seed;
+    CompiledProgram prog = compile_sel_source(source ? source : "", g_data, lopts);
+    if (prog.targets.empty()) {
+      g_json = failure(false, "no runnable targets found in the program");
+      return g_json.c_str();
+    }
+    CodegenOptions cg;
+    cg.precision = Precision::F32;
+    std::vector<const IRGraph*> graphs;
+    std::vector<std::string> tnames;
+    for (const auto& t : prog.targets) {
+      graphs.push_back(t.kind == TaskKind::Evaluate ? &t.forward_graph : &t.val_grad_graph);
+      tnames.push_back(t.name);
+    }
+    const std::string wgsl = emit_wgsl_targets_source(graphs, tnames, cg);
+    const std::string plan = emit_wgsl_plan_json(graphs, tnames, cg);
+    g_json = "{\"ok\": true, \"wgsl\": " + quoted(wgsl) + ", \"plan\": " + plan + "}";
+  } catch (const RefuseError& e) {
+    g_json = failure(true, e.what());
+  } catch (const std::exception& e) {
+    g_json = failure(false, e.what());
+  }
+  return g_json.c_str();
+}
+
+const char* sel2metal_definitions(const char* source) {
+  try {
+    std::ostringstream os;
+    os << "{\"ok\": true, \"definitions\": [";
+    bool first = true;
+    for (const auto& d : program_definitions(source ? source : "")) {
+      os << (first ? "" : ", ") << "{\"name\": " << quoted(d.name)
+         << ", \"function\": " << (d.is_function ? "true" : "false") << ", \"params\": [";
+      for (size_t i = 0; i < d.params.size(); ++i) os << (i ? ", " : "") << quoted(d.params[i]);
+      os << "], \"uses\": [";
+      for (size_t i = 0; i < d.uses.size(); ++i) os << (i ? ", " : "") << quoted(d.uses[i]);
+      os << "]}";
+      first = false;
+    }
+    os << "]}";
+    g_json = os.str();
+  } catch (const RefuseError& e) {
+    g_json = failure(true, e.what());
+  } catch (const std::exception& e) {
+    g_json = failure(false, e.what());
+  }
+  return g_json.c_str();
 }
 
 }  // extern "C"
