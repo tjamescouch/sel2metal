@@ -15,6 +15,9 @@
 //     dimension is used and the kernel folds the two into one index.
 #include "wgsl_codegen.hpp"
 
+#include <unordered_map>
+#include <cstdio>
+#include <cmath>
 #include <algorithm>
 #include <functional>
 #include <sstream>
@@ -832,6 +835,77 @@ std::string emit_wgsl_targets_source(const std::vector<const IRGraph*>& graphs,
     all += w.wgsl_source.substr(w.preamble_size);
   }
   return all;
+}
+
+std::string emit_wgsl_plan_json(const std::vector<const IRGraph*>& graphs,
+                                const std::vector<std::string>& names,
+                                const CodegenOptions& opts) {
+  auto quoted = [](const std::string& s) {
+    std::string q = "\"";
+    for (char c : s) {
+      if (c == '"' || c == '\\') q += '\\';
+      q += c;
+    }
+    return q + "\"";
+  };
+  auto dims = [](const Shape& s) {
+    std::string t = "[";
+    for (size_t i = 0; i < s.size(); ++i) t += (i ? "," : "") + std::to_string(s[i]);
+    return t + "]";
+  };
+  std::string out = "{\"targets\":[";
+  for (size_t i = 0; i < graphs.size(); ++i) {
+    const IRGraph& g = *graphs[i];
+    if (!g.params.empty()) {
+      throw RefuseError("--plan: '" + names[i] + "' has unknowns to solve for; only evaluated targets have a plan");
+    }
+    CodegenOptions cg = opts;
+    if (graphs.size() > 1) cg.kernel_scope = "t" + std::to_string(i);
+    const CompiledWGSL w = compile_wgsl(g, cg);
+    const MetalGraphPlan& p = w.root_plan;
+    std::unordered_map<int, std::string> input_of;
+    for (const auto& [name, buf] : p.input_bufs) input_of[buf] = name;
+
+    out += std::string(i ? "," : "") + "\n{\"name\":" + quoted(names[i]) + ",\"buffers\":[";
+    for (size_t b = 0; b < p.buffers.size(); ++b) {
+      const MetalBufferSpec& spec = p.buffers[b];
+      out += std::string(b ? "," : "") + "\n{\"numel\":" + std::to_string(spec.numel);
+      auto it = input_of.find(static_cast<int>(b));
+      if (it != input_of.end()) out += ",\"input\":" + quoted(it->second);
+      if (spec.is_const) {
+        out += ",\"values\":[";
+        for (size_t k = 0; k < spec.const_values.size(); ++k) {
+          const float v = static_cast<float>(spec.const_values[k]);
+          if (!std::isfinite(v)) throw RefuseError("--plan: a constant of '" + names[i] + "' is not finite in float32");
+          char num[32];
+          std::snprintf(num, sizeof num, "%s%.9g", k ? "," : "", static_cast<double>(v));
+          out += num;
+        }
+        out += "]";
+      }
+      out += "}";
+    }
+    out += "],\n\"steps\":[";
+    for (size_t k = 0; k < p.steps.size(); ++k) {
+      const MetalStep& st = p.steps[k];
+      if (st.kind != MetalStep::Kind::Kernel) {
+        throw RefuseError("--plan: '" + names[i] + "' holds a recurrence; emit its step and loop in the host");
+      }
+      out += std::string(k ? "," : "") + "\n{\"kernel\":" + quoted(st.kernel_name) + ",\"buffers\":[";
+      for (size_t b = 0; b < st.buffer_args.size(); ++b) {
+        out += (b ? "," : "") + std::to_string(st.buffer_args[b]);
+      }
+      out += "],\"groups\":[" + std::to_string(st.groups_x) + "," + std::to_string(st.groups_y) + "," +
+             std::to_string(st.groups_z) + "]}";
+    }
+    out += "],\n\"outputs\":[";
+    for (size_t k = 0; k < p.output_bufs.size(); ++k) {
+      out += std::string(k ? "," : "") + "{\"buffer\":" + std::to_string(p.output_bufs[k]) + ",\"shape\":" +
+             dims(g.node(g.outputs[k]).shape) + "}";
+    }
+    out += "]}";
+  }
+  return out + "\n]}\n";
 }
 
 }  // namespace sel2metal

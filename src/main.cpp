@@ -98,7 +98,7 @@ void print_usage(std::ostream& os) {
              ? "  (built with FORCE_GPU_COMPUTATION: every graph runs on Metal; --backend cpu is an error)\n"
              : "")
      << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cuda-f64|cuda-df64|cuda-f32|cuda-tc|webgpu-f32|cpu] [--diloco-dir dir --worker i/K] [--out out.npz]\n"
-     << "  sel2metal emit  <file.sel> [target] [-o out.metal|out.cu|out.wgsl] [--target metal|cuda|wgsl] [--precision df64|f64|f32] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
+     << "  sel2metal emit  <file.sel> [target] [-o out.metal|out.cu|out.wgsl] [--target metal|cuda|wgsl] [--plan plan.json] [--precision df64|f64|f32] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal ir    <file.sel> [target] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal parse <file.sel> [--unicode]\n"
      << "  sel2metal info\n";
@@ -169,6 +169,7 @@ int main(int argc, char** argv) {
     std::string out_path;
     std::string backend_str = "auto";
     std::string emit_target = "metal";
+    std::string plan_path;
     std::string prec_str;
     std::vector<std::string> via_overrides;
     std::string diloco_dir;
@@ -195,6 +196,8 @@ int main(int argc, char** argv) {
         backend_str = argv[++i];
       } else if ((a == "--target" || a == "-t") && i + 1 < argc) {
         emit_target = argv[++i];
+      } else if (a == "--plan" && i + 1 < argc) {
+        plan_path = argv[++i];
       } else if (a == "--precision" && i + 1 < argc) {
         prec_str = argv[++i];
       } else if (a == "--via" && i + 1 < argc) {
@@ -356,6 +359,9 @@ int main(int argc, char** argv) {
         throw std::runtime_error("unknown --target '" + emit_target +
                                  "' (expected metal, cuda or wgsl)");
       }
+      if (!plan_path.empty() && emit_target != "wgsl") {
+        throw std::runtime_error("--plan is written with --target wgsl only");
+      }
       CodegenOptions cg;
       std::string eff_prec = !prec_str.empty() ? prec_str
                              : emit_target == "cuda" ? "f64"
@@ -370,6 +376,7 @@ int main(int argc, char** argv) {
       const std::string all_src = emit_target == "wgsl"
                                       ? emit_wgsl_targets_source(graphs, names, cg)
                                       : emit_targets_source(graphs, names, emit_target == "cuda", cg);
+      if (!plan_path.empty()) write_text_file(plan_path, emit_wgsl_plan_json(graphs, names, cg));
       if (!out_path.empty()) {
         write_text_file(out_path, all_src);
       } else {
