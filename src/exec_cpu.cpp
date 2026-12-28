@@ -443,10 +443,14 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
       const auto& a = *ptrs[static_cast<size_t>(n.inputs[0])];
       const auto& b = *ptrs[static_cast<size_t>(n.inputs[1])];
       out.resize(nelem);
+      // Plain IEEE division, not vDSP_vdivD: vDSP's double divide is not correctly rounded on long vectors
+      // (measured: k / 100 for 1,000 two-decimal values was 1 ulp off in 266 of them), which breaks exact
+      // float64 agreement with other runtimes (e.g. JavaScript's `/`). The compiler still vectorizes this loop.
       for_chunks(nelem, nelem, [&](size_t lo, size_t hi) {
-        if (hi > lo) {
-          vDSP_vdivD(b.data() + lo, 1, a.data() + lo, 1, out.data() + lo, 1, static_cast<vDSP_Length>(hi - lo));
-        }
+        const double* ap = a.data();
+        const double* bp = b.data();
+        double* op = out.data();
+        for (size_t i = lo; i < hi; ++i) op[i] = ap[i] / bp[i];
       });
       break;
     }
