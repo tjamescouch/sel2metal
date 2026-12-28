@@ -34,6 +34,20 @@ struct LowerOptions {
   int scan_lag_corrupt = 0;
 };
 
+// The program's top-level definitions, in order: each name, whether it is a
+// function (and its parameters), and the free names its body uses (other
+// definitions, data names and prelude functions alike; binder- and
+// parameter-bound names excluded). For a caller that must decide what a
+// definition depends on without running it, such as a page that computes the
+// state-independent tables once and steps the rest.
+struct DefinitionInfo {
+  std::string name;
+  bool is_function = false;
+  std::vector<std::string> params;
+  std::vector<std::string> uses;
+};
+std::vector<DefinitionInfo> program_definitions(const std::string& src);
+
 CompiledProgram lower_program(const std::vector<StmtPtr>& stmts, const DataMap& data = {},
                               const LowerOptions& opts = {});
 

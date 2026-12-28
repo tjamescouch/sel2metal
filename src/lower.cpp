@@ -7373,6 +7373,23 @@ bool is_non_runnable_meta_val(const LVal& val) {
 
 }  // namespace
 
+std::vector<DefinitionInfo> program_definitions(const std::string& src) {
+  std::vector<DefinitionInfo> out;
+  for (const auto& st : parse_program(src)) {
+    if (const auto* d = std::get_if<SDef>(&st->v)) {
+      DefinitionInfo info;
+      info.name = d->name;
+      info.is_function = d->params.has_value();
+      if (d->params.has_value()) info.params = *d->params;
+      // the same free-name rule the lowerer uses for a block of definitions; a
+      // definition that names itself (a recurrence) is not its own dependency
+      for (const auto& n : Lowerer::defs_free_names({*d})) info.uses.push_back(n);
+      out.push_back(std::move(info));
+    }
+  }
+  return out;
+}
+
 CompiledProgram lower_program(const std::vector<StmtPtr>& stmts, const DataMap& data,
                               const LowerOptions& opts) {
   Lowerer lw(data, opts);
