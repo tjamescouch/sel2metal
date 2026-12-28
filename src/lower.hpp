@@ -23,6 +23,11 @@ struct LowerOptions {
   // Optional tensor definitions evaluated in the live solved session after solving `target_name`
   std::vector<std::string> extra_eval_targets;
   int seed = 0;
+  // Let execute_sel_program take the caller's input data: move large start values
+  // (>= 65,536 numbers) out of it and clear it before the final target runs, to free
+  // memory on multi-GiB runs. Only for a caller that will not use the DataMap again
+  // (the CLI). Off by default: a library caller keeps its data intact.
+  bool release_input_data = false;
   // Planted-bug hooks for THESIS.md T4 falsifiability tests (defaults are 1.0 / 0 = exact):
   double vjp_sign_scale = 1.0;
   double softmax_temp_scale = 1.0;
