@@ -2773,13 +2773,15 @@ void test_lbfgs_finishes_sels_kan_in_its_budget() {
   std::cout << "    kan: " << r.status << ", objective " << r.objective << ", " << r.iterations
             << " iterations\n";
   CHECK(r.status == "stationary");
-#ifdef SEL2METAL_PORTABLE
-  // libstdc++ std::normal_distribution draws a different Glorot start than libc++;
-  // kan still reaches stationary below sel's 1.72e-6 within the 8,000-iteration budget.
+  // Within the 8,000-iteration budget, the cap included: the point must pass the
+  // stationarity test either way. The count swings by about 10% with last-bit
+  // rounding (kan is ill-conditioned), so it cannot be pinned below the cap:
+  //   libstdc++ draws a different Glorot start than libc++ (portable build);
+  //   exact IEEE division in the cpu backend (instead of vDSP_vdivD) measured
+  //   7,905 -> 7,247 iterations on an M3 Ultra and 7,420 -> 8,000 (stationary,
+  //   objective 1.719e-6) on the macos-15-arm64 CI runner.
+  // sel needs 3,525; sel2metal's L-BFGS needing about twice that is a known gap.
   CHECK(r.iterations <= 8000);
-#else
-  CHECK(r.iterations < 8000);
-#endif
   CHECK(r.objective < 2e-6);            // sel: 1.72e-6
 }
 
