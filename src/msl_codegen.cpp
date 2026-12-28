@@ -93,6 +93,13 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
     os << "inline Scalar s_abs(Scalar a) { return fabs(a); }\n";
     os << "inline Scalar s_floor(Scalar a) { return floor(a); }\n";
     os << "inline Scalar s_mod(Scalar a, Scalar b) { return a - b * floor(a / b); }\n";
+    os << "inline uint rng_next(Scalar a, Scalar b) {\n"
+          "  uint s = uint(a) + uint(int(b));\n"
+          "  s ^= s << 13; s ^= s >> 17; s ^= s << 5;\n"
+          "  return s;\n"
+          "}\n"
+          "inline Scalar s_rng_hi(Scalar a, Scalar b) { return float(rng_next(a, b) & 0xFFFF0000u); }\n"
+          "inline Scalar s_rng_lo(Scalar a, Scalar b) { return float(rng_next(a, b) & 0xFFFFu); }\n";
     os << "inline Scalar s_atan2(Scalar y, Scalar x) { return atan2(y, x); }\n";
     os << "inline Scalar s_pow(Scalar a, Scalar b) {\n"
           "  if (b == 2.0f) return a * a;\n"
@@ -287,6 +294,13 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "inline df64 s_mod(df64 a, df64 b) {\n"
           "  return df_sub(a, df_mul(b, s_floor(df_div(a, b))));\n"
           "}\n"
+          "inline uint rng_next(df64 a, df64 b) {\n"
+          "  uint s = uint(a.hi) + uint(int(b.hi));\n"
+          "  s ^= s << 13; s ^= s >> 17; s ^= s << 5;\n"
+          "  return s;\n"
+          "}\n"
+          "inline df64 s_rng_hi(df64 a, df64 b) { return df64{float(rng_next(a, b) & 0xFFFF0000u), 0.0f}; }\n"
+          "inline df64 s_rng_lo(df64 a, df64 b) { return df64{float(rng_next(a, b) & 0xFFFFu), 0.0f}; }\n"
           "inline df64 s_log1p(df64 a) {\n"
           "  if (fabs(a.hi) < 0.5f) {\n"
           "    df64 u = df_div(a, df_add(df64{2.0f, 0.0f}, a));\n"
@@ -541,6 +555,8 @@ std::string binary_expr(OpKind op) {
   else if (op == OpKind::Div) expr_str = "s_div(a, b)";
   else if (op == OpKind::Mod) expr_str = "s_mod(a, b)";
   else if (op == OpKind::Atan2) expr_str = "s_atan2(a, b)";
+  else if (op == OpKind::RngHi) expr_str = "s_rng_hi(a, b)";
+  else if (op == OpKind::RngLo) expr_str = "s_rng_lo(a, b)";
   else if (op == OpKind::Pow) expr_str = "s_pow(a, b)";
   else if (op == OpKind::MaxElem) expr_str = "s_max(a, b)";
   else if (op == OpKind::MinElem) expr_str = "s_min(a, b)";
@@ -1401,6 +1417,8 @@ class GraphEmitter {
         case OpKind::Div:
         case OpKind::Mod:
         case OpKind::Atan2:
+        case OpKind::RngHi:
+        case OpKind::RngLo:
         case OpKind::Pow:
         case OpKind::MaxElem:
         case OpKind::MinElem:

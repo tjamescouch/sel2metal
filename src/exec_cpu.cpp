@@ -1,4 +1,5 @@
 #include "exec_cpu.hpp"
+#include "rng_split.hpp"
 #include <Accelerate/Accelerate.h>
 #include <dispatch/dispatch.h>
 #include <algorithm>
@@ -403,6 +404,24 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
       const auto& x = *ptrs[static_cast<size_t>(n.inputs[0])];
       out.resize(nelem);
       for (size_t i = 0; i < nelem; ++i) out[i] = (x[i] > 0.0) ? 1.0 : 0.0;
+      break;
+    }
+
+    case OpKind::RngStep: {
+      const auto& x = *ptrs[static_cast<size_t>(n.inputs[0])];
+      out.resize(nelem);
+      for (size_t i = 0; i < nelem; ++i) out[i] = rng_step(static_cast<uint32_t>(x[i]));
+      break;
+    }
+    case OpKind::RngHi:
+    case OpKind::RngLo: {
+      const auto& a = *ptrs[static_cast<size_t>(n.inputs[0])];
+      const auto& b = *ptrs[static_cast<size_t>(n.inputs[1])];
+      const uint32_t keep = n.op == OpKind::RngHi ? 0xFFFF0000u : 0xFFFFu;
+      out.resize(nelem);
+      for (size_t i = 0; i < nelem; ++i) {
+        out[i] = rng_step(static_cast<uint32_t>(a[i]) + static_cast<uint32_t>(static_cast<int32_t>(b[i]))) & keep;
+      }
       break;
     }
 

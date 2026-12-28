@@ -55,6 +55,13 @@ void emit_preamble(std::ostringstream& os) {
         "fn s_max(a : f32, b : f32) -> f32 { return select(b, a, a >= b); }\n"
         "fn s_min(a : f32, b : f32) -> f32 { return select(b, a, a <= b); }\n"
         "fn s_mod(a : f32, b : f32) -> f32 { return a - b * floor(a / b); }\n"
+        "fn rng_next(a : f32, b : f32) -> u32 {\n"
+        "  var s = u32(a) + bitcast<u32>(i32(b));\n"
+        "  s ^= s << 13u; s ^= s >> 17u; s ^= s << 5u;\n"
+        "  return s;\n"
+        "}\n"
+        "fn s_rng_hi(a : f32, b : f32) -> f32 { return f32(rng_next(a, b) & 0xFFFF0000u); }\n"
+        "fn s_rng_lo(a : f32, b : f32) -> f32 { return f32(rng_next(a, b) & 0xFFFFu); }\n"
         "fn s_erf(a : f32) -> f32 {\n"
         "  let sg = select(-1.0, 1.0, a >= 0.0);\n"
         "  let x = abs(a);\n"
@@ -133,6 +140,8 @@ std::string binary_expr(OpKind op) {
     case OpKind::Div: return "a / b";
     case OpKind::Mod: return "s_mod(a, b)";
     case OpKind::Atan2: return "atan2(a, b)";
+    case OpKind::RngHi: return "s_rng_hi(a, b)";
+    case OpKind::RngLo: return "s_rng_lo(a, b)";
     case OpKind::Pow: return "s_pow(a, b)";
     case OpKind::MaxElem: return "s_max(a, b)";
     case OpKind::MinElem: return "s_min(a, b)";

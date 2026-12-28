@@ -2787,6 +2787,119 @@ void test_newton_leaves_a_saddle() {
 // (an ill-conditioned fit, 27 unknowns) is given 8,000 iterations; sel takes
 // 3,525 and reports converged. With pairs dropped below a cosine of 1e-4 it
 // took 23,455 here, so the 8,000 ran out and the status was `converged`.
+// sel's random stream (its GUIDE.md, section 12). A state has 32 bits, which a
+// float32 cannot hold, so every backend carries it as two halves
+// (src/rng_split.cpp). The numbers are sel's own, from its interpreter.
+void test_random_streams_match_sel_on_every_backend() {
+  const std::string src =
+      "T = 60\n"
+      "w[t: 0..T] = rngstep(w[t-1])\n"
+      "w[0] = rng(77, 5)\n"
+      "s[t: 0..T] = 0.9 * s[t-1] + rngunit(x[t-1])\n"      // a state and a real, carried together
+      "s[0] = [0, 0, 0, 0, 0]\n"
+      "x[t: 0..T] = rngstep(x[t-1])\n"
+      "x[0] = rng(77, 5)\n"
+      "g[t: 0..T] = select(mod(t, 3) = 0, rngstep(g[t-1]), g[t-1])\n"
+      "g[0] = rng(9, 4)\n"
+      "lag[t: 0..T] = rngstep(lag[t-2])\n"
+      "lag[1] = rng(6, 3)\n"
+      "lag[0] = rng(5, 3)\n"
+      "c[t: 0..T] = 0.5 * c[t-1] + (+[i: 0..4] rngunit(w[t, i]))\n"   // states read by another scan
+      "c[0] = 0\n"
+      "tens[i: 0..4] = mod(w[T, i], 10)\n"
+      "big[i: 0..4] = mod(w[T, i], 2047)\n"
+      "low[i: 0..4] = mod(w[T, i], 1048576)\n"
+      "low16[i: 0..4] = mod(w[T, i] - mod(w[T, i], 16), 65536)\n"
+      "unit[i: 0..4] = (w[T, i] - mod(w[T, i], 65536)) / 65536 / 65536\n"
+      "held[i: 0..3] = rngunit(g[T, i])\n"
+      "lagged[i: 0..2] = rngunit(lag[T, i])\n"
+      "last = s[T]\n"
+      "capped = c[T]\n";
+  struct Want {
+    const char* name;
+    std::vector<double> values;
+    double tol;                  // 0: every bit
+  };
+  const std::vector<Want> wants = {
+      {"tens", {4, 4, 3, 9, 8}, 0.0},
+      {"big", {406, 585, 37, 421, 1279}, 0.0},
+      {"low", {184584, 379854, 444241, 284305, 378832}, 0.0},
+      {"low16", {53504, 52160, 51024, 22160, 51152}, 0.0},
+      {"unit", {0.5505676, 0.938797, 0.4949646, 0.13409424, 0.6155548}, 1e-7},
+      {"held", {0.20169067, 0.34387207, 0.18682861, 0.23098755}, 1e-7},
+      {"lagged", {0.4825287, 0.72032166, 0.1510315}, 1e-7},
+      {"last", {5.04075293, 4.39742823, 5.1545983, 4.20494068, 6.34840158}, 5e-6},
+      {"capped", {6.030685926837814}, 5e-6},
+  };
+  // the gradient goes through the recurrence that carries the states
+  const std::string fit =
+      "T = 100\n"
+      "loss(a) = mean(y^2)\n"
+      "  where x[t: 0..T] = rngstep(x[t-1])\n"
+      "        x[0] = rng(77, 5)\n"
+      "        y[t: 0..T] = a[0] * y[t-1] + a[1] + rngunit(x[t-1]) - 0.2\n"
+      "        y[0] = [1, 1, 1, 1, 1]\n"
+      "fit = @[a: [2]] loss(a) + 0.1 * (a[0] - 0.5)^2\n";
+
+  std::vector<RunOptions> backends = {cpu_run_opts()};
+  if (metal_gpu_available()) {
+    for (EvalBackend b : {EvalBackend::MetalF32, EvalBackend::MetalDF64}) {
+      RunOptions o;
+      o.backend = b;
+      backends.push_back(o);
+    }
+  }
+  if (webgpu_available()) {
+    RunOptions o;
+    o.backend = EvalBackend::WebGpuF32;
+    backends.push_back(o);
+  }
+  if (cuda_gpu_available()) {
+    for (EvalBackend b : {EvalBackend::CudaF32, EvalBackend::CudaDF64, EvalBackend::CudaF64}) {
+      RunOptions o;
+      o.backend = b;
+      backends.push_back(o);
+    }
+  }
+  for (const RunOptions& o : backends) {
+    for (const Want& w : wants) {
+      LowerOptions lo;
+      lo.target_name = w.name;
+      const auto r = execute_sel_program(src, {}, lo, o).at(0);
+      CHECK(r.value.size() == w.values.size());
+      for (size_t i = 0; i < w.values.size(); ++i) {
+        if (!(std::abs(r.value[i] - w.values[i]) <= w.tol)) {
+          throw std::runtime_error(std::string(w.name) + "[" + std::to_string(i) + "] on " +
+                                   r.active_backend + ": " + std::to_string(r.value[i]) +
+                                   ", sel says " + std::to_string(w.values[i]));
+        }
+        ++g_assertions;
+      }
+    }
+    LowerOptions lo;
+    lo.target_name = "fit";
+    CHECK(std::abs(execute_sel_program(fit, {}, lo, o).at(0).objective - 0.09934777184) < 1e-6);
+  }
+
+  auto refused = [](const std::string& program) {
+    LowerOptions lo;
+    lo.target_name = "bad";
+    try {
+      execute_sel_program(program, {}, lo, cpu_run_opts());
+    } catch (const RefuseError&) {
+      return true;
+    }
+    return false;
+  };
+  CHECK(refused("bad = rngstep(0.5)\n"));
+  CHECK(refused("bad = rngstep(rngunit(rng(3, 2)))\n"));
+  CHECK(refused("bad = rng(0, 3)\n"));
+  CHECK(refused("bad = rng(1.5, 3)\n"));
+  CHECK(refused("bad = rng(3, 0)\n"));
+  CHECK(refused("w[t: 0..5] = rngstep(w[t-1])\nw[0] = 5\nbad = w[3]\n"));
+  CHECK(refused("w[t: 0..5] = rngunit(w[t-1])\nw[0] = rng(5, 2)\nbad = w[3]\n"));
+}
+
 void test_lbfgs_finishes_sels_kan_in_its_budget() {
   const std::string sel_repo = discover_sel_repo();
   if (sel_repo.empty()) {
@@ -4124,6 +4237,8 @@ int main() {
     run_test("A point at float64 resolution is stationary, as in sel",
              test_a_point_at_float64_resolution_is_stationary_as_in_sel);
     run_test("Newton leaves a saddle", test_newton_leaves_a_saddle);
+    run_test("Random streams match sel on every backend",
+             test_random_streams_match_sel_on_every_backend);
     run_test("L-BFGS finishes sel's kan in its budget", test_lbfgs_finishes_sels_kan_in_its_budget);
     run_test("Running a program leaves the caller's data as it was",
              test_execute_keeps_the_callers_data);

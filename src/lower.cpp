@@ -2,6 +2,7 @@
 #include "autodiff.hpp"
 #include "data_loader.hpp"
 #include "ir_ops.hpp"
+#include "rng_split.hpp"
 #include "parser.hpp"
 #include "prelude.hpp"
 #include "printer.hpp"
@@ -1222,7 +1223,7 @@ class Lowerer {
         "map",     "flat",     "fst",      "snd",       "onehot",   "standard","train",
         "test",    "inputs",   "targets",  "rows",      "classes",  "column",  "csv",
         "npz",     "text",     "corpus",   "vocab",     "windows",  "images",  "KL",
-        "draw",    "par",
+        "draw",    "par",      "rng",      "rngstep",
     };
     for (const char* b : builtins) {
       builtins_env->vars[b] = std::make_shared<FnVal>(BuiltinFn{b});
@@ -3953,6 +3954,38 @@ class Lowerer {
       BatchedTensor out;
       out.val = ir_reshape(*g, sl, ns);
       out.batch_axes = a.batch_axes;
+      return out;
+    }
+
+    // A random stream the program carries (sel's GUIDE.md, section 12)
+    if (name == "rng" || name == "rngstep") {
+      const size_t want = name == "rng" ? 2 : 1;
+      if (raw_args.size() != want) {
+        throw RefuseError(name == "rng" ? "rng(seed, n) takes 2 arguments"
+                                        : "rngstep(x) takes 1 argument");
+      }
+      for (const auto& a : raw_args) {
+        if (is_probe(a)) return make_scalar(0.0);
+      }
+      std::vector<BatchedTensor> xs;
+      for (const auto& a : raw_args) {
+        LVal cv = coerce_value(a);
+        if (is_poison(cv) || is_uninit(cv)) return PoisonVal{};
+        xs.push_back(require_tensor(cv, name));
+      }
+      BatchedTensor out;
+      if (name == "rng") {
+        if (!xs[0].scalar_const || !xs[1].scalar_const) {
+          throw RefuseError("rng(seed, n): the seed and n must be constants");
+        }
+        auto states = rng_states(*xs[0].scalar_const, *xs[1].scalar_const);
+        const Shape shape = {static_cast<int64_t>(states.size())};
+        out.val = g->add_const(shape, std::move(states));
+        g->node(out.val).name = kRngStateName;
+        return out;
+      }
+      out.val = ir_unary(*g, OpKind::RngStep, xs[0].val);
+      out.batch_axes = xs[0].batch_axes;
       return out;
     }
 
@@ -7034,6 +7067,7 @@ class Lowerer {
 
     target.non_smooth = non_smooth_seen;
     populate_selection_val_grad(target, opts.vjp_sign_scale);
+    split_rng_states(target);
 
     if (extras.rule_fn) {
       compile_rule_step_graphs(target, extras.rule_fn);
@@ -7067,6 +7101,7 @@ class Lowerer {
     target.primary_output = bt.val;
     target.forward_graph.outputs = {bt.val};
     prune_dead_nodes(target.forward_graph, {&target.primary_output});
+    split_rng_states(target);
     return target;
   }
 
@@ -7443,6 +7478,7 @@ CompiledProgram lower_program(const std::vector<StmtPtr>& stmts, const DataMap& 
       t.primary_output = bt.val;
       t.forward_graph.outputs = {bt.val};
       prune_dead_nodes(t.forward_graph, {&t.primary_output});
+      split_rng_states(t);
       prog.targets.push_back(std::move(t));
     }
   };
@@ -7579,6 +7615,7 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
     t.primary_output = bt.val;
     t.forward_graph.outputs = {bt.val};
     prune_dead_nodes(t.forward_graph, {&t.primary_output});
+    split_rng_states(t);
     return run_target(t, ropts);
   };
 
