@@ -43,4 +43,14 @@ std::string emit_wgsl_targets_source(const std::vector<const IRGraph*>& graphs,
                                      const std::vector<std::string>& names,
                                      const CodegenOptions& opts);
 
+// The run order of `emit_wgsl_targets_source`'s module, as JSON, for a host that
+// is not this program (a web page): per target its buffers (`numel`, and `input`
+// for named data the host supplies or `values` for a constant), its kernels in
+// order with the buffers bound at 0.. and the dispatch size, and its outputs.
+// The names match the module emitted for the same graphs, names and options.
+// Recurrences and unknowns are refused by name: a host steps its own loop.
+std::string emit_wgsl_plan_json(const std::vector<const IRGraph*>& graphs,
+                                const std::vector<std::string>& names,
+                                const CodegenOptions& opts);
+
 }  // namespace sel2metal

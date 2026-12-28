@@ -1690,6 +1690,33 @@ void test_certification_fuzz() {
 // 36,864-value arrays are 2x slower there.
 // WGSL for WebGPU, emit only: what is emitted is well formed and within
 // WebGPU's default limits.
+// The plan a page runs the module by: every kernel of the module in it, inputs by name,
+// and what it cannot describe refused.
+void test_wgsl_plan_names_every_kernel_and_input() {
+  DataMap data;
+  data["q"] = TensorData{{2, 3}, {1, 2, 3, 4, 5, 6}};
+  data["A"] = TensorData{{3, 3}, {1, 0, 0, 0, 2, 0, 0, 0, 3}};
+  LowerOptions lo;
+  lo.target_name = "next";
+  CompiledProgram prog = compile_sel_source("next[i, j] = 0.5 q[i, k] A[k, j] + 1\n", data, lo);
+  const CodegenOptions f32{Precision::F32, 0.0};
+  const std::vector<const IRGraph*> graphs = {&prog.targets[0].forward_graph};
+  const std::string plan = emit_wgsl_plan_json(graphs, {"next"}, f32);
+  CompiledWGSL w = compile_wgsl(*graphs[0], f32);
+  CHECK(!w.root_plan.steps.empty());
+  for (const MetalStep& st : w.root_plan.steps) {
+    CHECK(plan.find("{\"kernel\":\"" + st.kernel_name + "\"") != std::string::npos);
+  }
+  CHECK(plan.find("{\"numel\":6,\"input\":\"q\"}") != std::string::npos);
+  CHECK(plan.find("{\"numel\":9,\"input\":\"A\"}") != std::string::npos);
+  CHECK(plan.find("\"values\":[0.5]") != std::string::npos);
+  CHECK(plan.find("\"shape\":[2,3]}]") != std::string::npos);
+
+  lo.target_name = "fit";
+  CompiledProgram sel = compile_sel_source("fit = @[x: [2]] ||x||^2\n", {}, lo);
+  CHECK_THROWS(RefuseError, emit_wgsl_plan_json({&sel.targets[0].val_grad_graph}, {"fit"}, f32));
+}
+
 void test_wgsl_emission_stays_within_webgpu_limits() {
   auto max_bindings = [](const CompiledWGSL& w) {
     size_t most = 0;
@@ -4068,6 +4095,7 @@ int main() {
     run_test("auto routes a recurrence by the size of one step", test_auto_routes_a_recurrence_by_the_size_of_one_step);
     run_test("WebGPU: the WGSL kernels agree with the CPU reference (or the backend refuses by name)",
              test_webgpu_kernels_agree_with_the_cpu_reference);
+    run_test("WGSL plan: every kernel and every input by name", test_wgsl_plan_names_every_kernel_and_input);
     run_test("WGSL emission: every operation, within WebGPU's limits",
              test_wgsl_emission_stays_within_webgpu_limits);
     run_test("A weight applied across a batch is one product, not a copy per position",

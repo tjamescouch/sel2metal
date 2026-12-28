@@ -351,6 +351,11 @@ const onGpu = JSON.parse(await run(source, "", { backend: "webgpu-f32" }));
 `sel2metal emit <file.sel> --target wgsl` writes WGSL compute shaders in
 float32, one module with one entry point a kernel, in every build.
 
+With `--plan plan.json` it also writes the order to run them in, for a page that
+drives them itself: each target's buffers (`input` for data the page supplies by
+name, `values` for a constant), its kernels with their bindings and dispatch
+sizes, and its outputs. A target with unknowns or a recurrence is refused.
+
 `make WEBGPU=1 DAWN=<dir>` adds a backend that runs them: `--backend
 webgpu-f32`, through [Dawn](https://github.com/google/dawn), the WebGPU
 implementation in Chrome. `DAWN` is an unpacked Dawn release (CI pins
