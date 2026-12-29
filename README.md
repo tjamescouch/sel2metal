@@ -76,7 +76,7 @@ quadratic and solves it by conjugate gradients. A case that fails and is not on
 its list fails the build, and so does a listed case that starts passing.
 
 **On the float32 backends.** `make conformance BACKEND=metal-f32` and
-`make WEBGPU=1 DAWN=<dir> conformance BACKEND=webgpu-f32` run the same 107
+`make WEBGPU=1 DAWN=<dir> conformance BACKEND=webgpu-f32` run the same 108
 cases on that backend. A number is held to 1e-5 of its size where the suite
 asks for more than float32 carries (most ask for 1e-9 or tighter); a verdict
 is held as written. Every number agrees on both. What differs is the verdict
@@ -187,7 +187,7 @@ SEL_REPO=<sel> make WASM=1 portable-check           # conformance, adversarial, 
 ```
 
 - **Held to the same suites as the Linux build**: sel's conformance suite
-  (107 cases, 104 pass, 3 known gaps, 0 wrong) and its adversarial suite (34
+  (108 cases, 105 pass, 3 known gaps, 0 wrong) and its adversarial suite (34
   cases, 33 pass, 1 known gap, 0 wrong), the counts the native build gives.
 - **No LAPACK.** There is no Fortran compiler for WebAssembly. OpenBLAS built
   without Fortran was tried first and its module does not load: converted

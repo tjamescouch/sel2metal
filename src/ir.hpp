@@ -55,6 +55,7 @@ enum class OpKind {
   Floor,
   Sign,
   Step,
+  RngStep,      // the next state of a random stream; split_rng_states removes it
   StopGrad,
 
   // Binary elementwise (identical input shapes)
@@ -71,6 +72,9 @@ enum class OpKind {
   CmpNe,
   CmpLt,
   CmpLe,
+  RngHi,        // the next state of (hi + lo), its high half: a multiple of 65,536
+  RngLo,        // and its low half (rng_split.cpp)
+  RngMod,       // mod(half, m), m whole, in integers: no compiler can reorder it
 
   // Ternary elementwise (identical input shapes)
   Where,

@@ -51,6 +51,7 @@ CORE_CPP := \
 	src/npz.cpp \
 	src/lower.cpp \
 	src/autodiff.cpp \
+	src/rng_split.cpp \
 	src/msl_codegen.cpp \
 	src/cuda_codegen.cpp \
 	src/wgsl_codegen.cpp \

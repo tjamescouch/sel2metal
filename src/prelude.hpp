@@ -33,6 +33,8 @@ acos(x) = atan2(sqrt((1 - x) (1 + x)), x)
 asin(x) = atan2(x, sqrt((1 - x) (1 + x)))
 
 clamp(x, lo, hi) = min(max(x, lo), hi)
+
+rngunit(x) = (x - mod(x, 65536)) / 65536 / 65536
 )SEL";
 
 }  // namespace sel2metal
