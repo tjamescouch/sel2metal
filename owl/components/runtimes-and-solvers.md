@@ -1,26 +1,24 @@
 # runtimes-and-solvers
 
-executes compiled tensor ssa graphs across metal, cuda, webgpu, cpu, and webassembly backends and solves optimization, root-finding, eigenproblem, and saddle-point targets to certified witnesses.
+executes compiled tensor ssa graphs across metal, cuda, webgpu, portable c++ cpu, and webassembly backends and solves optimization, root-finding, eigenproblem, and saddle-point targets to certified witnesses.
 
 ## state
 
-- active `EvalBackend` (`Auto`, `MetalDF64`, `MetalF32`, `CudaF64`, `CudaDF64`, `CudaF32`, `CudaTC`, `WebGpuF32`, `CpuRef`) and `FORCE_GPU_COMPUTATION` build mode
-- cached `MTLLibrary` Unified Memory buffers (`metal_runtime.mm`), NVRTC + CUDA Driver API contexts and arenas (`cuda_runtime.cpp`), Dawn / browser WebGPU pipelines (`webgpu_runtime.cpp`), or float64 CPU workspaces (`exec_cpu.cpp` on Accelerate, OpenBLAS, or Eigen-backed WASM)
-- `TargetResult` witness fields: `active_backend`, `solver_chain`, `status` (`evaluated`, `stationary`, `refuted`, `not converged`, `infeasible`, `not finite`, `eigen`, `saddle`, `root`, `not a root`), `objective`, `grad_inf_norm`, `constraint_violation`, `iterations`, `eval_calls`, `winning_seed`, `spectrum`, `note`, and solved `params` (including optional `opt_m`, `opt_v`, `opt_step` checkpoint state)
-- optional `Progress` observer receiving live `(target, evals, objective)` callbacks and per-target completion results
+- selected execution backend (`Auto`, `metal-df64`, `metal-f32`, `cuda-f64`, `cuda-df64`, `cuda-f32`, `cuda-tc`, `webgpu-f32`, `cpu-accelerate-f64`, `cpu-openblas-f64`, `cpu-wasm-f64`)
+- cached hardware pipelines and buffer arenas on Metal Unified Memory, CUDA Driver API + NVRTC, Dawn / browser WebGPU, or float64 host workspaces
+- `TargetResult` witness: `active_backend`, `solver_chain`, `status` (`evaluated`, `stationary`, `refuted`, `not converged`, `infeasible`, `not finite`, `eigen`, `saddle`, `root`, `not a root`), `objective`, `grad_inf_norm`, `constraint_violation`, `iterations`, `eval_calls`, `winning_seed`, `spectrum`, `note`, and solved `params` (plus optional `opt_m`, `opt_v`, `opt_step` state)
 
 ## capabilities
 
-- execute graphs on Apple Silicon Metal Unified Memory (`MTLMathModeSafe` + `MTLMathFloatingPointFunctionsPrecise` so `df64` Knuth `two_sum` is exact), dispatching forward + backward VJP (including multi-step `Scan` and `ScanBwd`) in a single `MTLCommandBuffer` and running device-resident `adam`/`sgd` loops without per-step host weight marshaling
-- execute graphs on NVIDIA GPUs (`CUDA=1`) via NVRTC and `libcuda` across `cuda-f64`, `cuda-df64`, `cuda-f32`, and Tensor Core `cuda-tc` with zero-stall pre-staged `adam`/`sgd` updates
-- execute graphs on WebGPU (`WEBGPU=1` via Dawn natively, or `WASM=1 WEBGPU=1` in browsers with WebGPU + WebAssembly JSPI), requesting the adapter's maximum storage buffer size and refusing tensors exceeding it with both sizes named [partial: `webgpu-f32` runs `adam` and `sgd` parameter updates through the host each step rather than device-resident optimizer kernels, and has been verified on Apple M3 Ultra Dawn/Chrome only — not yet on Linux, Firefox, or Safari]
-- execute the float64 CPU reference across macOS (`Accelerate`), Linux (`PORTABLE=1` with `OpenBLAS`/`LAPACK`, single-threaded elementwise loops), and WebAssembly (`WASM=1` with Eigen 3.4.0 MPL-2.0 implementing the nine required BLAS/LAPACK routines, capped at 4 GB memory)
-- optimize selections sequentially, publishing solved values, Chebyshev functions, trained module weights, and iterated selection recurrences into scope for downstream targets
-- run `lbfgs` (and L-BFGS-B box bounds), damped Cholesky & conjugate-gradient `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, `adam`/`sgd` (warmup, cosine decay, decoupled weight decay, L2 grad clipping, optimizer state save/resume), multi-process or in-process `diloco` (`--diloco-dir --worker i/K`), `grid` (1D scalar decision variable), `nelder`, custom `rule(step)`, `eigen` (homogeneous quadratic objective up to 4,096 coefficients with linear + single quadratic unit-norm constraints), `root` (damped SVD Gauss-Newton on host float64 up to 4,096 unknowns), and unconstrained two-player `Saddle` (`gda`, `eg`, or block-linear solve)
-- solve constrained two-player min-max games or `via grid(...)` over multi-dimensional variables [not-implemented: refused by name via `RefuseError`]
-- run `lbfgs` vector updates directly on GPU buffers [partial: `adam` and `sgd` run device-resident on Metal and CUDA, while `lbfgs`, `newton`, `root`, and `eigen` run their dense linear algebra and iterate updates on the host CPU]
-- probe a neighborhood around gradient-stationary points (`probe_lower_point`) to report `refuted` instead of `stationary` when a lower feasible point exists nearby (saddle/maximum trap detection)
-- match `sel`'s float32 conformance stationarity verdicts on `metal-f32` and `webgpu-f32` [partial: all numerical values match within `1e-5` relative, but float32 gradient/constraint noise leaves `function/vector-valued` and `select/simplex-projection` (plus `select/nested` on `metal-f32`) short of float64 stationarity thresholds, documented in `tests/conformance_gaps_metal-f32.txt` and `tests/conformance_gaps_webgpu-f32.txt`; 12 of 34 adversarial traps also differ in float32]
+- execute graphs on Apple Silicon Metal Unified Memory (`metal-f32`, `metal-df64`), dispatching forward + VJP (`Scan` and `ScanBwd` included) in one `MTLCommandBuffer` with device-resident `adam`/`sgd` parameter updates
+- execute graphs on NVIDIA GPUs (`CUDA=1`) via NVRTC and `libcuda` across `cuda-f64`, `cuda-df64`, `cuda-f32`, and Tensor Core `cuda-tc` with device-resident `adam`/`sgd` updates
+- execute graphs on WebGPU (`WEBGPU=1` via Dawn on macOS CI and desktop, or `WASM=1 WEBGPU=1` in browsers with WebGPU + WebAssembly JSPI), checking adapter storage-buffer limits up front [partial: `webgpu-f32` stages `adam` and `sgd` parameter updates through the host each step rather than device-resident optimizer kernels, and browser execution is verified on Chrome/Dawn rather than Linux Vulkan, Firefox, or Safari]
+- execute the float64 CPU reference across macOS (`Accelerate`), Linux (`PORTABLE=1` with `OpenBLAS` + `LAPACK`), and WebAssembly (`WASM=1` with MPL-2.0 `Eigen` 3.4.0 BLAS/LAPACK routines up to 4 GB memory)
+- solve targets sequentially in topological order using `lbfgs` (with L-BFGS-B box bounds), damped Cholesky & conjugate-gradient `newton`/`lsq`, Augmented Lagrangian + KKT SQP polish, `adam`/`sgd` (warmup, cosine decay, weight decay, L2 grad clipping, checkpoint save/resume), multi-worker `diloco`, 1D `grid`, `nelder`, custom `rule(step)`, `eigen` (up to 4,096 unknowns), `root` (damped SVD Gauss-Newton up to 4,096 unknowns), and unconstrained two-player `Saddle` (`gda`, `eg`, block-linear solve)
+- solve constrained two-player min-max games or multi-dimensional `via grid(...)` [not-implemented: refused by name via `RefuseError`]
+- run `lbfgs`, `newton`, `root`, and `eigen` linear-algebra updates directly on GPU buffers [partial: `adam` and `sgd` update device-resident buffers on Metal and CUDA, whereas dense quasi-Newton, Newton, SVD, and eigensolver linear algebra runs in host float64]
+- probe feasible neighbors around gradient-stationary iterates (`probe_lower_point`) to report `refuted` instead of `stationary` at saddle points and local maxima
+- match `sel`'s float64 conformance values within `1e-5` relative on `metal-f32` and `webgpu-f32` [partial: float32 gradient/constraint noise leaves `function/vector-valued` and `select/simplex-projection` (plus `select/nested` on `metal-f32`) short of float64 stationarity tolerances, pinned in `tests/conformance_gaps_metal-f32.txt` and `tests/conformance_gaps_webgpu-f32.txt`]
 
 ## interfaces
 
@@ -36,5 +34,5 @@ depends on:
 
 ## invariants
 
-- requesting a backend not compiled into the binary (`metal-*` in `PORTABLE=1`/`WASM=1`, `cuda-*` without `CUDA=1`, `webgpu-f32` without `WEBGPU=1`, or `cpu` under `FORCE_GPU=1`) always fails loudly with `RefuseError` or runtime error and never silently falls back to CPU
-- when `SEL2METAL_REQUIRE_GPU=1` (or `--require-gpu`), a missing or sandbox-hidden GPU fails immediately rather than skipping GPU execution
+- requesting an uncompiled or unavailable backend (`metal-*` on Linux/WASM, `cuda-*` without `CUDA=1`, `webgpu-f32` without `WEBGPU=1`, or `cpu` under `FORCE_GPU=1`) fails loudly and never falls back to CPU
+- `SEL2METAL_REQUIRE_GPU=1` and `SEL2METAL_REQUIRE_WEBGPU=1` fail immediately if no hardware GPU adapter is accessible

@@ -1,20 +1,22 @@
 # shader-codegen
 
-emits standalone, statically validated compute shaders and kernel dispatch plans from ranked tensor ssa graphs for apple metal, nvidia cuda, and webgpu wgsl.
+emits standalone, statically validated compute shaders and dispatch plans from ranked tensor ssa graphs for apple metal, nvidia cuda, and webgpu wgsl.
 
 ## state
 
-- `CodegenOptions`: target `Precision` (`F32`, `DF64`, `F64`), `fuse_elementwise`, `lane_scans`, `reuse_buffers`, `use_simdgroup_matmul`, `use_cuda_tensor_cores`, and multi-graph `kernel_scope`
-- `MetalGraphPlan` / `CudaGraphPlan` scheduling buffer allocations (with disjoint live-range physical buffer reuse), `Kernel` dispatches, and `Scan` / `ScanBwd` loops
+- codegen options: target precision (`f32`, `df64`, `f64`), elementwise fusion, independent-lane scan fusion, buffer live-range reuse, hardware matrix-core toggles, and per-target kernel scoping (`t0`, `t1`, ...)
+- graph execution plans scheduling buffer allocations, compute kernel dispatches, and `Scan` / `ScanBwd` recurrence loops
 
 ## capabilities
 
-- emit Metal Shading Language (`.metal`) in native `f32` and Knuth-`two_sum` + hardware-`fma()` double-float (`df64`, ~48-bit mantissa), including elementwise DAG fusion, independent-lane `Scan` fusion, `simdgroup_matrix` / 16x16 shared-memory tiled GEMM & BatchedMatMul, 256-thread reductions, race-free `ScatterAdd`, and live-range buffer arena reuse (refusing `f64` on Metal by name)
-- emit CUDA C++ (`.cu`) in `f64`, `df64`, `f32`, and block-exponent-scaled inline-PTX Tensor Core `wmma` (`cuda-tc`), including elementwise fusion, 64x64 and 32x32 zero-bank-conflict register-tiled GEMM & BatchedMatMul, warp-shuffled reductions/softmax, warp-compacted `ScatterAdd`, and fused multi-tensor `AdamW`/gradient-clipping kernels
-- emit WebGPU Shading Language (`.wgsl`) in `f32`, automatically splitting fused elementwise chains so no compute entry point binds more than `kWgslMaxBindings = 8` storage buffers (7 read-only inputs + 1 `read_write` output), and implementing C-compatible negative-base integer `pow`, floored `mod`, `erf`, and near-zero `log1p`/`expm1` series (refusing `f64` and `df64` by name)
-- emit standalone JSON kernel dispatch plans (`--target wgsl --plan plan.json`) for evaluated forward targets [partial: targets containing unknowns to solve for or `Scan` recurrences are refused by `--plan` because the host drives its own time loop]
-- deduplicate shared preamble helpers across multi-target shader files while scoping per-target kernel names (`t0`, `t1`, ...) and running static syntax/binding/dispatch validation on every emitted module
-- memoize shared top-level zero-argument subgraphs across multi-channel lowering [not-implemented: open Stage 3 roadmap item in `THESIS.md`]
+- emit Metal Shading Language (`.metal`) in `f32` and Knuth-`two_sum` + hardware-`fma()` double-float (`df64`, ~48-bit mantissa), with elementwise DAG fusion, independent-lane `Scan` fusion, `simdgroup_matrix` / 16x16 tiled GEMM & BatchedMatMul, fused FlashAttention, 256-thread reductions, race-free `ScatterAdd`, and live-range buffer reuse (refusing `f64` by name)
+- emit CUDA C++ (`.cu`) in `f64`, `df64`, `f32`, and block-exponent inline-PTX Tensor Core `wmma` (`cuda-tc`), with elementwise fusion, 64x64 / 32x32 register-tiled GEMM & BatchedMatMul, warp-shuffled reductions/softmax, warp-compacted `ScatterAdd`, and fused multi-tensor `AdamW` / gradient-clipping kernels
+- emit WebGPU Shading Language (`.wgsl`) in `f32`, splitting fused elementwise DAGs so no entry point exceeds 8 storage bindings (7 `read` + 1 `read_write`), folding 2D dispatch grids above 65,535 workgroups, and providing negative-base integer `pow`, floored `mod`, `erf`, and near-zero `log1p`/`expm1` series (refusing `f64` and `df64` by name)
+- emit `var<workgroup>` shared-memory tiled `MatMul`, `BatchedMatMul`, `Reduce*`, and `Softmax` kernels in WGSL [not-implemented: WGSL codegen currently emits one-thread-per-output-element serial `K`-loops for `MatMul`/`BatchedMatMul` and one-thread-per-row loops for reductions and `Softmax`, leaving shared-memory 16x16 tiled GEMM and tree reductions unimplemented]
+- emit standalone JSON kernel dispatch plans (`--target wgsl --plan plan.json`) for pure evaluated forward graphs
+- lower `Scan` / temporal recurrence (`t-1`) subgraphs, `ScanBwd` reverse-time BPTT steps, and selection `val_grad` / optimizer step schedules natively inside `--target wgsl --plan` JSON plans without requiring host-unrolled JS loops [not-implemented: `emit_wgsl_plan_json` currently throws `RefuseError` whenever a target contains decision unknowns (`g.params`) or a `Scan` recurrence step]
+- deduplicate shared scalar helper preambles across multi-target shader modules and validate balanced delimiters, non-aliasing read/write bindings, and dispatch limits before returning shader text
+- memoize shared zero-argument top-level subgraphs across multi-channel lowering [not-implemented: deferred Stage 3 optimization in `THESIS.md`]
 
 ## interfaces
 
@@ -28,5 +30,5 @@ depends on:
 
 ## invariants
 
-- only `src/msl_codegen.cpp` emits Metal compute entry points, only `src/cuda_codegen.cpp` emits CUDA global entry points, and only `src/wgsl_codegen.cpp` emits WGSL compute entry points
-- `compile_msl` (`f32` and `df64`) compiles and validates all 94 runnable `.sel` programs in `examples/`, and `naga` validates emitted WGSL across 97 of 98 `sel` gallery programs (`xray.sel` is refused before codegen on every target)
+- only `src/msl_codegen.cpp` emits Metal compute kernels, only `src/cuda_codegen.cpp` emits CUDA global kernels, and only `src/wgsl_codegen.cpp` emits WGSL compute entry points
+- `compile_msl` (`f32` and `df64`) compiles and validates all 94 runnable `.sel` programs in `examples/`, `nvcc` compiles emitted CUDA kernels (`f64`, `f32`, `df64`) to PTX in CI, and `naga` validates emitted WGSL across 97 of 98 `sel` gallery programs (`xray.sel` is refused before codegen on every target)

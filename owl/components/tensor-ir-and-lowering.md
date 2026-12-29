@@ -1,22 +1,22 @@
 # tensor-ir-and-lowering
 
-lowers parsed `.sel` definitions, recurrences, function-space discretizations, integrals, and selections into a ranked tensor ssa intermediate representation (`IRGraph`).
+lowers parsed `.sel` definitions, recurrences, Chebyshev function discretizations, integrals, and selections into a statically shaped ranked tensor ssa graph (`IRGraph`).
 
 ## state
 
-- 56-enum ranked tensor SSA operator set (`OpKind` in `src/ir.hpp`: `Input`, `Param`, `Const`, 51 mathematical/shape/reduction/linear-algebra/scan tensor ops, and 3 split integer RNG ops `RngHi`/`RngLo`/`RngMod`)
-- `CompiledProgram` containing topologically ordered `CompiledTarget` records (`TaskKind::Evaluate`, `Selection`, `Eigen`, `Saddle`), parameter metadata (`ParamSpec`, bounds, Chebyshev domains), input bindings (`InputSpec`), and solver `StrategySpec`
-- lazy broadcast representation (`kLazyFullNumel = 4096`) avoiding multi-gigabyte materialization of large constant fills
+- 56-op ranked tensor SSA operator vocabulary (`Input`, `Param`, `Const`, 50 algebraic/shape/reduction/matmul/scan tensor ops, and 3 split 16-bit integer RNG ops `RngHi`/`RngLo`/`RngMod`)
+- topologically ordered `CompiledTarget` records (`Evaluate`, `Selection`, `Eigen`, `Saddle`) carrying parameter bounds, Chebyshev domains, host inputs, and `via` solver plans
+- lazy constant-broadcast representation avoiding host materialization of constant fills above 4,096 elements
 
 ## capabilities
 
-- infer shapes of untyped `?param` decision variables, implicit index bounds, and Einstein contractions, fusing multi-axis contractions into `MatMul` and `BatchedMatMul` without scalar unrolling
-- lift pointwise indexed definitions, `map(f)`, dataset/Gaussian/discrete expectations (`E[...]`), and Gauss-Legendre integrals (`int[x: a..b]`) across batch axes (`vmap`)
-- discretize 1d/2d/3d function-space unknowns (`disc u: cheb(N)`) into Chebyshev polynomial bases with exact spectral derivatives and axis-sampled boundary constraints (`u(0, y) = 0`)
-- lower single, higher-lag ($K \ge 1$), and mutually coupled recurrences to structured `OpKind::Scan` subgraphs (unrolling short recurrences of $\le 64$ steps inside scalar derivatives so second derivatives differentiate through them)
-- inspect top-level definition dependency graphs without executing (`program_definitions(src)`)
-- lower `sort` and `logdet` builtins [not-implemented: refused by name via `RefuseError` in `tests/conformance_gaps.txt` (`values/sort` and `values/logdet`)]
-- lower constrained or `via root` inner bilevel selections, bounded inner bilevel variables, multi-tensor inner bilevel selections, parameterized recurrences, batched multi-dimensional tensor indexing, and discrete decision types `Z`/`B` [not-implemented: refused by name via `RefuseError`, including `root/outer-selection-through-a-root` in `tests/conformance_gaps.txt`]
+- infer shapes of untyped `?param` unknowns, implicit index extents, and Einstein contractions, fusing multi-axis contractions directly into `MatMul` and `BatchedMatMul`
+- lift pointwise indexed definitions, `map(f)`, dataset/Gaussian/discrete expectations (`E[...]`), and Gauss-Legendre integrals (`int[x: a..b]`) across batch axes
+- discretize 1D, 2D, and 3D function-space unknowns (`disc u: cheb(N)`) into Chebyshev spectral bases with analytical spectral derivatives and boundary constraints (`u(0, y) = 0`)
+- lower single, lag-$K$ ($K \ge 1$), and mutually coupled temporal recurrences (`s[t-1]`) to structured `Scan` subgraphs, unrolling short recurrences ($\le 64$ steps) inside scalar derivatives so second derivatives propagate through them
+- extract top-level definition dependency graphs without executing (`program_definitions(src)`)
+- lower `sort` and `logdet` builtins [not-implemented: refused by name via `RefuseError` in `tests/conformance_gaps.txt` (`values/sort`, `values/logdet`)]
+- lower constrained or `via root` inner bilevel selections, bounded or multi-tensor inner bilevel unknowns, parameterized recurrences, batched multi-dimensional tensor indexing, and discrete decision domains `Z`/`B` [not-implemented: refused by name via `RefuseError`, including `root/outer-selection-through-a-root`]
 
 ## interfaces
 
@@ -30,5 +30,5 @@ depends on:
 
 ## invariants
 
-- every `IRNode` carries a statically known `Shape`; shape or rank mismatches fail immediately during IR construction
-- every unsupported construct, builtin, solver, or `via` option throws `RefuseError` naming the construct and never drops constraints or options silently
+- every SSA value carries a statically known rank and shape; rank or extent mismatches fail at IR construction time
+- every unsupported construct, builtin, solver, or `via` option throws `RefuseError` naming the construct and never drops constraints silently
