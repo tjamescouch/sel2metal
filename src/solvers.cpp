@@ -690,7 +690,7 @@ int run_lbfgs_stage(GraphRunner& runner,
                     bool has_eq = false,
                     bool has_ineq = false) {
   const size_t D = layout.total_dim;
-  const size_t m_hist = 24;
+  const size_t m_hist = 30;    // sel hands scipy the same: maxcor=30
   // A curvature pair (s, y) is kept while s.y is positive at all, as scipy's
   // L-BFGS-B keeps it. The cosine of the angle between s and y is about
   // 2 / sqrt(condition number) at worst, so asking for 1e-4 threw away the

@@ -2929,15 +2929,12 @@ void test_lbfgs_finishes_sels_kan_in_its_budget() {
   std::cout << "    kan: " << r.status << ", objective " << r.objective << ", " << r.iterations
             << " iterations\n";
   CHECK(r.status == "stationary");
-  // Within the 8,000-iteration budget, the cap included: the point must pass the
-  // stationarity test either way. The count swings by about 10% with last-bit
-  // rounding (kan is ill-conditioned), so it cannot be pinned below the cap:
-  //   libstdc++ draws a different Glorot start than libc++ (portable build);
-  //   exact IEEE division in the cpu backend (instead of vDSP_vdivD) measured
-  //   7,905 -> 7,247 iterations on an M3 Ultra and 7,420 -> 8,000 (stationary,
-  //   objective 1.719e-6) on the macos-15-arm64 CI runner.
-  // sel needs 3,525; sel2metal's L-BFGS needing about twice that is a known gap.
-  CHECK(r.iterations <= 8000);
+  // The count swings with last-bit rounding and with the start (libstdc++ draws
+  // another Glorot start than libc++), so the check is the budget and not a
+  // count. With sel's 30 pairs of history this takes 3,966 iterations on an M3
+  // Ultra; with the 24 it once kept it took 7,247, and with 22 or fewer 8,000
+  // was not enough.
+  CHECK(r.iterations < 8000);
   CHECK(r.objective < 2e-6);            // sel: 1.72e-6
 }
 
