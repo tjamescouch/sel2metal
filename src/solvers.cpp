@@ -1549,11 +1549,13 @@ int run_first_order_stage(GraphRunner& runner,
     };
 
     double metal_last_raw_obj = std::numeric_limits<double>::quiet_NaN();
+    double metal_last_loss = std::numeric_limits<double>::quiet_NaN();
     if (runner.metal_runner) {
       runner.metal_runner->run_first_order_steps(
           is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
           layout.param_bounds, x.data(), m.data(), is_adam ? v.data() : nullptr, D, static_in,
-          dyn_names, step_cb, &x, &m, is_adam ? &v : nullptr, &metal_last_raw_obj);
+          dyn_names, step_cb, &x, &m, is_adam ? &v : nullptr, &metal_last_raw_obj,
+          &metal_last_loss);
     } else {
       runner.cuda_runner->run_first_order_steps(
           is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
@@ -1561,11 +1563,11 @@ int run_first_order_stage(GraphRunner& runner,
           dyn_names, step_cb);
     }
     runner.calls += steps;
-    if (runner.metal_runner && D >= 16'777'216 && !mb_specs.empty() && !has_eq && !has_ineq &&
+    if (runner.metal_runner && D >= 16'777'216 && !has_eq && !has_ineq &&
         std::isfinite(metal_last_raw_obj)) {
       // Metal buffers were already streamed back and freed to eliminate the 41.5 GB + 27.6 GB overlap!
       vg.raw_obj = metal_last_raw_obj;
-      vg.loss = metal_last_raw_obj * (runner.graph.outputs.size() > 0 ? 1.0 : 1.0);
+      vg.loss = std::isfinite(metal_last_loss) ? metal_last_loss : metal_last_raw_obj;
       vg.grad.clear();
       final_eval = false;
     }

@@ -7,10 +7,15 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
-#ifdef __APPLE__
+#ifndef _WIN32
 #include <fcntl.h>
-#include <malloc/malloc.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#endif
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#include <malloc/malloc.h>
 #endif
 
 namespace sel2metal {
@@ -96,6 +101,326 @@ uint32_t crc32_chunked(uLong crc, const uint8_t* ptr, size_t nbytes) {
   return static_cast<uint32_t>(crc);
 }
 
+inline double bf16_bits_to_f64(uint16_t u16) {
+  uint32_t u32 = static_cast<uint32_t>(u16) << 16;
+  float f = 0.0f;
+  std::memcpy(&f, &u32, sizeof(float));
+  return static_cast<double>(f);
+}
+
+inline double f16_bits_to_f64(uint16_t h) {
+  uint32_t sign = static_cast<uint32_t>(h & 0x8000U) << 16;
+  uint32_t exp = (h >> 10) & 0x1FU;
+  uint32_t mant = h & 0x03FFU;
+  uint32_t fbits = 0;
+  if (exp == 0) {
+    if (mant == 0) {
+      fbits = sign;
+    } else {
+      exp = 1;
+      while ((mant & 0x0400U) == 0) {
+        mant <<= 1;
+        --exp;
+      }
+      mant &= 0x03FFU;
+      fbits = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
+    }
+  } else if (exp == 31) {
+    fbits = sign | 0x7F800000U | (mant << 13);
+  } else {
+    fbits = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
+  }
+  float f = 0.0f;
+  std::memcpy(&f, &fbits, sizeof(float));
+  return static_cast<double>(f);
+}
+
+void decode_f32_le_to_f64(const uint8_t* src, double* dst, size_t count) {
+  if (count == 0) return;
+#if defined(__APPLE__) && !defined(SEL2METAL_PORTABLE)
+  if ((reinterpret_cast<uintptr_t>(src) & 3U) == 0 && count >= 262144) {
+    const float* fp = reinterpret_cast<const float*>(src);
+    constexpr size_t kChunk = 131072;
+    const size_t n_chunks = (count + kChunk - 1) / kChunk;
+    dispatch_apply(n_chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) {
+      size_t off = c * kChunk;
+      size_t end = std::min(count, off + kChunk);
+      for (size_t i = off; i < end; ++i) {
+        dst[i] = static_cast<double>(fp[i]);
+      }
+    });
+    return;
+  }
+#endif
+  if ((reinterpret_cast<uintptr_t>(src) & 3U) == 0) {
+    const float* fp = reinterpret_cast<const float*>(src);
+    for (size_t i = 0; i < count; ++i) dst[i] = static_cast<double>(fp[i]);
+    return;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    uint32_t bits = read_u32_le(src + i * 4);
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof(float));
+    dst[i] = static_cast<double>(f);
+  }
+}
+
+void decode_bf16_le_to_f64(const uint8_t* src, double* dst, size_t count) {
+  if (count == 0) return;
+#if defined(__APPLE__) && !defined(SEL2METAL_PORTABLE)
+  if (count >= 262144) {
+    constexpr size_t kChunk = 131072;
+    const size_t n_chunks = (count + kChunk - 1) / kChunk;
+    dispatch_apply(n_chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) {
+      size_t off = c * kChunk;
+      size_t end = std::min(count, off + kChunk);
+      for (size_t i = off; i < end; ++i) {
+        dst[i] = bf16_bits_to_f64(read_u16_le(src + i * 2));
+      }
+    });
+    return;
+  }
+#endif
+  for (size_t i = 0; i < count; ++i) {
+    dst[i] = bf16_bits_to_f64(read_u16_le(src + i * 2));
+  }
+}
+
+void decode_f16_le_to_f64(const uint8_t* src, double* dst, size_t count) {
+  if (count == 0) return;
+#if defined(__APPLE__) && !defined(SEL2METAL_PORTABLE)
+  if (count >= 262144) {
+    constexpr size_t kChunk = 131072;
+    const size_t n_chunks = (count + kChunk - 1) / kChunk;
+    dispatch_apply(n_chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) {
+      size_t off = c * kChunk;
+      size_t end = std::min(count, off + kChunk);
+      for (size_t i = off; i < end; ++i) {
+        dst[i] = f16_bits_to_f64(read_u16_le(src + i * 2));
+      }
+    });
+    return;
+  }
+#endif
+  for (size_t i = 0; i < count; ++i) {
+    dst[i] = f16_bits_to_f64(read_u16_le(src + i * 2));
+  }
+}
+
+bool looks_like_safetensors(const uint8_t* data, size_t size, const std::string& path) {
+  if (path.size() >= 12 && path.substr(path.size() - 12) == ".safetensors") return true;
+  if (size < 10) return false;
+  if (data[0] == 0x93 && std::memcmp(data + 1, "NUMPY", 5) == 0) return false;
+  if (read_u32_le(data) == 0x04034b50U) return false;
+  uint64_t hdr_len = read_u64_le(data);
+  if (hdr_len < 2 || hdr_len > (128ULL << 20) || 8 + hdr_len > size) return false;
+  size_t p = 8;
+  while (p < 8 + hdr_len && (data[p] == ' ' || data[p] == '\t' || data[p] == '\r' || data[p] == '\n')) ++p;
+  return p < 8 + hdr_len && data[p] == '{';
+}
+
+struct MiniJson {
+  const char* s;
+  size_t n;
+  size_t i = 0;
+  const std::string& label;
+
+  void ws() {
+    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
+  }
+  char peek() {
+    ws();
+    if (i >= n) throw std::runtime_error(label + ": unexpected EOF in safetensors JSON header");
+    return s[i];
+  }
+  void expect(char c) {
+    char got = peek();
+    if (got != c) {
+      throw std::runtime_error(label + ": expected '" + std::string(1, c) + "' in safetensors JSON header");
+    }
+    ++i;
+  }
+  std::string str() {
+    expect('"');
+    std::string out;
+    while (i < n) {
+      char c = s[i++];
+      if (c == '"') return out;
+      if (c == '\\') {
+        if (i >= n) break;
+        char e = s[i++];
+        if (e == '"' || e == '\\' || e == '/') out.push_back(e);
+        else if (e == 'n') out.push_back('\n');
+        else if (e == 't') out.push_back('\t');
+        else if (e == 'r') out.push_back('\r');
+        else if (e == 'u' && i + 4 <= n) i += 4;
+        else out.push_back(e);
+      } else {
+        out.push_back(c);
+      }
+    }
+    throw std::runtime_error(label + ": unterminated string in safetensors JSON header");
+  }
+  int64_t int_val() {
+    ws();
+    size_t start = i;
+    if (i < n && s[i] == '-') ++i;
+    while (i < n && s[i] >= '0' && s[i] <= '9') ++i;
+    if (i == start) throw std::runtime_error(label + ": expected integer in safetensors JSON header");
+    return std::stoll(std::string(s + start, i - start));
+  }
+  uint64_t uint_val() {
+    ws();
+    size_t start = i;
+    while (i < n && s[i] >= '0' && s[i] <= '9') ++i;
+    if (i == start) throw std::runtime_error(label + ": expected uint64 in safetensors JSON header");
+    return std::stoull(std::string(s + start, i - start));
+  }
+  void skip_value() {
+    char c = peek();
+    if (c == '"') {
+      (void)str();
+    } else if (c == '{') {
+      ++i;
+      if (peek() == '}') { ++i; return; }
+      while (true) {
+        (void)str();
+        expect(':');
+        skip_value();
+        char sep = peek();
+        if (sep == '}') { ++i; break; }
+        expect(',');
+      }
+    } else if (c == '[') {
+      ++i;
+      if (peek() == ']') { ++i; return; }
+      while (true) {
+        skip_value();
+        char sep = peek();
+        if (sep == ']') { ++i; break; }
+        expect(',');
+      }
+    } else {
+      while (i < n && s[i] != ',' && s[i] != '}' && s[i] != ']' &&
+             s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n') {
+        ++i;
+      }
+    }
+  }
+};
+
+DataMap parse_safetensors_bytes(const uint8_t* data, size_t size, const std::string& label) {
+  if (size < 8) throw std::runtime_error(label + ": truncated .safetensors header");
+  uint64_t hdr_len = read_u64_le(data);
+  if (hdr_len > size - 8) throw std::runtime_error(label + ": corrupt .safetensors header length");
+  const uint8_t* body = data + 8 + hdr_len;
+  const size_t body_sz = size - 8 - static_cast<size_t>(hdr_len);
+
+  MiniJson jp{reinterpret_cast<const char*>(data + 8), static_cast<size_t>(hdr_len), 0, label};
+  DataMap out;
+  jp.expect('{');
+  if (jp.peek() == '}') return out;
+  while (true) {
+    std::string key = jp.str();
+    jp.expect(':');
+    if (key == "__metadata__") {
+      jp.skip_value();
+    } else {
+      jp.expect('{');
+      std::string dtype;
+      std::vector<int64_t> shape;
+      uint64_t off_begin = 0, off_end = 0;
+      bool has_offsets = false;
+      if (jp.peek() != '}') {
+        while (true) {
+          std::string fk = jp.str();
+          jp.expect(':');
+          if (fk == "dtype") {
+            dtype = jp.str();
+          } else if (fk == "shape") {
+            jp.expect('[');
+            if (jp.peek() != ']') {
+              while (true) {
+                shape.push_back(jp.int_val());
+                if (jp.peek() == ']') break;
+                jp.expect(',');
+              }
+            }
+            jp.expect(']');
+          } else if (fk == "data_offsets") {
+            jp.expect('[');
+            off_begin = jp.uint_val();
+            jp.expect(',');
+            off_end = jp.uint_val();
+            jp.expect(']');
+            has_offsets = true;
+          } else {
+            jp.skip_value();
+          }
+          if (jp.peek() == '}') break;
+          jp.expect(',');
+        }
+      }
+      jp.expect('}');
+      if (!has_offsets || off_end < off_begin || off_end > body_sz) {
+        throw std::runtime_error(label + ": invalid data_offsets for tensor '" + key + "'");
+      }
+      TensorData td;
+      td.shape = std::move(shape);
+      size_t count = td.numel();
+      size_t nbytes = static_cast<size_t>(off_end - off_begin);
+      const uint8_t* ptr = body + off_begin;
+      td.values.resize(count);
+      if (dtype == "F64") {
+        if (nbytes < count * 8) throw std::runtime_error(label + ": truncated F64 tensor " + key);
+        std::memcpy(td.values.data(), ptr, count * 8);
+      } else if (dtype == "F32") {
+        if (nbytes < count * 4) throw std::runtime_error(label + ": truncated F32 tensor " + key);
+        decode_f32_le_to_f64(ptr, td.values.data(), count);
+      } else if (dtype == "BF16") {
+        if (nbytes < count * 2) throw std::runtime_error(label + ": truncated BF16 tensor " + key);
+        decode_bf16_le_to_f64(ptr, td.values.data(), count);
+      } else if (dtype == "F16") {
+        if (nbytes < count * 2) throw std::runtime_error(label + ": truncated F16 tensor " + key);
+        decode_f16_le_to_f64(ptr, td.values.data(), count);
+      } else if (dtype == "I64") {
+        if (nbytes < count * 8) throw std::runtime_error(label + ": truncated I64 tensor " + key);
+        for (size_t k = 0; k < count; ++k) {
+          int64_t v = static_cast<int64_t>(read_u64_le(ptr + k * 8));
+          td.values[k] = static_cast<double>(v);
+        }
+      } else if (dtype == "I32") {
+        if (nbytes < count * 4) throw std::runtime_error(label + ": truncated I32 tensor " + key);
+        for (size_t k = 0; k < count; ++k) {
+          int32_t v = static_cast<int32_t>(read_u32_le(ptr + k * 4));
+          td.values[k] = static_cast<double>(v);
+        }
+      } else if (dtype == "I16") {
+        if (nbytes < count * 2) throw std::runtime_error(label + ": truncated I16 tensor " + key);
+        for (size_t k = 0; k < count; ++k) {
+          int16_t v = static_cast<int16_t>(read_u16_le(ptr + k * 2));
+          td.values[k] = static_cast<double>(v);
+        }
+      } else if (dtype == "U16") {
+        if (nbytes < count * 2) throw std::runtime_error(label + ": truncated U16 tensor " + key);
+        for (size_t k = 0; k < count; ++k) td.values[k] = static_cast<double>(read_u16_le(ptr + k * 2));
+      } else if (dtype == "U8" || dtype == "BOOL") {
+        if (nbytes < count) throw std::runtime_error(label + ": truncated U8/BOOL tensor " + key);
+        for (size_t k = 0; k < count; ++k) td.values[k] = static_cast<double>(ptr[k]);
+      } else if (dtype == "I8") {
+        if (nbytes < count) throw std::runtime_error(label + ": truncated I8 tensor " + key);
+        for (size_t k = 0; k < count; ++k) td.values[k] = static_cast<double>(static_cast<int8_t>(ptr[k]));
+      } else {
+        throw std::runtime_error(label + ": unsupported safetensors dtype '" + dtype + "' on " + key);
+      }
+      out[std::move(key)] = std::move(td);
+    }
+    if (jp.peek() == '}') break;
+    jp.expect(',');
+  }
+  return out;
+}
+
 }  // namespace
 
 TensorData parse_npy_bytes(const uint8_t* data, size_t size, const std::string& label) {
@@ -148,8 +473,10 @@ TensorData parse_npy_bytes(const uint8_t* data, size_t size, const std::string& 
     std::memcpy(out.values.data(), payload, count * 8);
   } else if (descr == "<f4" || descr == "=f4") {
     if (avail < count * 4) throw std::runtime_error(label + ": truncated <f4 payload");
-    const float* fp = reinterpret_cast<const float*>(payload);
-    for (size_t i = 0; i < count; ++i) out.values[i] = static_cast<double>(fp[i]);
+    decode_f32_le_to_f64(payload, out.values.data(), count);
+  } else if (descr == "<f2" || descr == "=f2") {
+    if (avail < count * 2) throw std::runtime_error(label + ": truncated <f2 payload");
+    decode_f16_le_to_f64(payload, out.values.data(), count);
   } else if (descr == "<i8" || descr == "=i8") {
     if (avail < count * 8) throw std::runtime_error(label + ": truncated <i8 payload");
     const int64_t* ip = reinterpret_cast<const int64_t*>(payload);
@@ -171,7 +498,35 @@ TensorData parse_npy_bytes(const uint8_t* data, size_t size, const std::string& 
   return out;
 }
 
+DataMap load_bytes_archive(const uint8_t* buf, size_t buf_sz, const std::string& path);
+
 DataMap load_data_file(const std::string& path) {
+#ifndef _WIN32
+  int fd = ::open(path.c_str(), O_RDONLY);
+  if (fd >= 0) {
+    struct stat st{};
+    if (::fstat(fd, &st) == 0 && st.st_size > 0 && S_ISREG(st.st_mode)) {
+      const size_t file_sz = static_cast<size_t>(st.st_size);
+      void* mapped = ::mmap(nullptr, file_sz, PROT_READ, MAP_PRIVATE, fd, 0);
+      if (mapped != MAP_FAILED) {
+#ifdef MADV_SEQUENTIAL
+        (void)::madvise(mapped, file_sz, MADV_SEQUENTIAL);
+#endif
+        struct MmapGuard {
+          void* p;
+          size_t sz;
+          int f;
+          ~MmapGuard() {
+            ::munmap(p, sz);
+            ::close(f);
+          }
+        } guard{mapped, file_sz, fd};
+        return load_bytes_archive(static_cast<const uint8_t*>(mapped), file_sz, path);
+      }
+    }
+    ::close(fd);
+  }
+#endif
   std::ifstream ifs(path, std::ios::binary | std::ios::ate);
   if (!ifs) throw std::runtime_error("cannot open data file: " + path);
   std::streamoff file_sz = ifs.tellg();
@@ -332,6 +687,25 @@ DataMap load_data_file(const std::string& path) {
     m["data"] = parse_npy_bytes(buf.data(), buf.size(), path);
     return m;
   }
+  return load_bytes_archive(buf.data(), buf.size(), path);
+}
+
+DataMap load_bytes_archive(const uint8_t* raw_ptr, size_t raw_sz, const std::string& path) {
+  if (raw_sz >= 6 && raw_ptr[0] == 0x93 && std::memcmp(raw_ptr + 1, "NUMPY", 5) == 0) {
+    DataMap m;
+    m["data"] = parse_npy_bytes(raw_ptr, raw_sz, path);
+    return m;
+  }
+  if (looks_like_safetensors(raw_ptr, raw_sz, path)) {
+    return parse_safetensors_bytes(raw_ptr, raw_sz, path);
+  }
+  struct SpanView {
+    const uint8_t* ptr;
+    size_t sz;
+    const uint8_t* data() const { return ptr; }
+    size_t size() const { return sz; }
+    uint8_t operator[](size_t i) const { return ptr[i]; }
+  } buf{raw_ptr, raw_sz};
 
   // Parse ZIP central directory at end of .npz archive (handles both stored and deflated entries)
   if (buf.size() < 22) throw std::runtime_error(path + ": file too small to be .npz or .npy");

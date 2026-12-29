@@ -647,12 +647,326 @@ ValueId through_renames(const IRGraph& g, ValueId id) {
   return id;
 }
 
-std::vector<char> fused_into_reader(const IRGraph& g) {
+inline std::string msl_f32_bits_expr(float v) {
+  uint32_t bits = 0;
+  std::memcpy(&bits, &v, sizeof(float));
+  return "as_type<float>(" + std::to_string(bits) + "u)";
+}
+
+struct FlashAttnMatch {
+  ValueId q_id = -1;
+  ValueId k_id = -1;
+  ValueId v_id = -1;
+  ValueId mask_id = -1;
+  ValueId sm_id = -1;
+  int64_t B = 0;
+  int64_t M_q = 0;
+  int64_t L_q = 0;
+  int64_t S = 0;
+  int64_t DK = 0;
+  int64_t DV = 0;
+  float qk_scale = 1.0f;
+  float mask_scale = 0.0f;
+  bool write_att = false;
+};
+
+void discover_flash_attentions(const IRGraph& g,
+                               const CodegenOptions& opts,
+                               std::unordered_map<ValueId, FlashAttnMatch>& matches,
+                               std::vector<char>& skip_node,
+                               std::vector<char>& flash_prob_node,
+                               std::vector<char>& pin_node) {
+  const size_t N = g.nodes.size();
+  skip_node.assign(N, 0);
+  flash_prob_node.assign(N, 0);
+  pin_node.assign(N, 0);
+  if (opts.precision != Precision::F32 || opts.planted_const_bias != 0.0) return;
+
+  std::vector<int> semantic_readers(N, 0);
+  std::vector<char> is_graph_out(N, 0);
+  for (const IRNode& nd : g.nodes) {
+    if (is_renaming(nd.op)) continue;
+    for (ValueId in : nd.inputs) {
+      ++semantic_readers[static_cast<size_t>(through_renames(g, in))];
+    }
+  }
+  for (ValueId out : g.outputs) {
+    size_t b = static_cast<size_t>(through_renames(g, out));
+    is_graph_out[b] = 1;
+    ++semantic_readers[b];
+  }
+
+  auto unwrap_bcast_rename = [&](ValueId id) -> ValueId {
+    while (true) {
+      OpKind op = g.node(id).op;
+      if (op == OpKind::Reshape || op == OpKind::StopGrad || op == OpKind::Broadcast) {
+        id = g.node(id).inputs[0];
+      } else {
+        break;
+      }
+    }
+    return id;
+  };
+
+  auto extract_scalar_const = [&](ValueId id, double& out_v) -> bool {
+    ValueId r = unwrap_bcast_rename(id);
+    const IRNode& rn = g.node(r);
+    if (rn.op == OpKind::Const && shape_numel(rn.shape) == 1 && !rn.const_data.empty() &&
+        std::isfinite(rn.const_data[0])) {
+      out_v = rn.const_data[0];
+      return true;
+    }
+    return false;
+  };
+
+  std::vector<char> claimed(N, 0);
+  auto sole_internal = [&](ValueId c, ValueId forbid) -> bool {
+    size_t u = static_cast<size_t>(c);
+    return c != forbid && semantic_readers[u] == 1 && !is_graph_out[u] && !claimed[u] &&
+           !skip_node[u];
+  };
+
+  for (size_t idx = 0; idx < N; ++idx) {
+    const IRNode& out_n = g.nodes[idx];
+    if (out_n.op != OpKind::BatchedMatMul || out_n.shape.size() != 3) continue;
+    const int64_t B = out_n.shape[0];
+    const int64_t M_q = out_n.shape[1];
+    const int64_t DV = out_n.shape[2];
+    if (B < 1 || M_q < 1 || DV < 1 || DV > 128) continue;
+
+    ValueId sm_id = through_renames(g, out_n.inputs[0]);
+    ValueId v_id = through_renames(g, out_n.inputs[1]);
+    if (sm_id == v_id || claimed[static_cast<size_t>(sm_id)] ||
+        skip_node[static_cast<size_t>(sm_id)]) {
+      continue;
+    }
+    const Shape& sv = g.node(v_id).shape;
+    if (sv.size() != 3 || sv[0] != B || sv[2] != DV) continue;
+    const int64_t S = sv[1];
+    if (S < 4) continue;
+
+    const IRNode& sm_n = g.node(sm_id);
+    if (sm_n.op != OpKind::Softmax) continue;
+    const int sm_rank = static_cast<int>(sm_n.shape.size());
+    const int sm_ax = (sm_n.axis < 0) ? (sm_rank + sm_n.axis) : sm_n.axis;
+    if (sm_rank < 3 || sm_ax != sm_rank - 1 || sm_n.shape.back() != S) continue;
+
+    int64_t L_q = 0;
+    if (sm_rank == 3 && sm_n.shape[0] == B && sm_n.shape[1] == M_q) {
+      L_q = M_q;
+    } else if (sm_rank == 4 && sm_n.shape[0] == B && sm_n.shape[1] >= 1 && sm_n.shape[2] >= 1 &&
+               sm_n.shape[1] * sm_n.shape[2] == M_q) {
+      L_q = sm_n.shape[2];
+    } else {
+      continue;
+    }
+
+    const bool write_att =
+        (semantic_readers[static_cast<size_t>(sm_id)] > 1 || is_graph_out[static_cast<size_t>(sm_id)]);
+    if (write_att && S > 256) continue;
+
+    auto check_mask_cand = [&](ValueId raw_m, ValueId& m_root, bool& is_zero) -> bool {
+      ValueId r = unwrap_bcast_rename(raw_m);
+      const IRNode& rn = g.node(r);
+      if (rn.op == OpKind::Const && shape_numel(rn.shape) == 1 && !rn.const_data.empty() &&
+          rn.const_data[0] == 0.0) {
+        is_zero = true;
+        m_root = -1;
+        return true;
+      }
+      if (rn.shape.size() == 2 && rn.shape[0] == L_q && rn.shape[1] == S) {
+        ValueId walk = through_renames(g, raw_m);
+        bool ok_bcast = true;
+        while (walk != r) {
+          const IRNode& wn = g.node(walk);
+          if (wn.op != OpKind::Broadcast) {
+            ok_bcast = false;
+            break;
+          }
+          const Shape& wsx = g.node(wn.inputs[0]).shape;
+          if (wsx.size() < 2 || wsx[wsx.size() - 2] != L_q || wsx[wsx.size() - 1] != S) {
+            ok_bcast = false;
+            break;
+          }
+          for (size_t d = 0; d + 2 < wsx.size(); ++d) {
+            if (wsx[d] != 1) {
+              ok_bcast = false;
+              break;
+            }
+          }
+          walk = through_renames(g, wn.inputs[0]);
+        }
+        if (ok_bcast) {
+          is_zero = false;
+          m_root = r;
+          return true;
+        }
+      }
+      return false;
+    };
+
+    ValueId cur = through_renames(g, sm_n.inputs[0]);
+    std::vector<ValueId> chain;
+    double scale_acc = 1.0;
+
+    auto unwrap_linear_scale = [&](double& s_acc) {
+      while (sole_internal(cur, v_id)) {
+        const IRNode& cn = g.node(cur);
+        double sv = 0.0;
+        if (cn.op == OpKind::Neg) {
+          s_acc = -s_acc;
+          chain.push_back(cur);
+          cur = through_renames(g, cn.inputs[0]);
+        } else if (cn.op == OpKind::Div && extract_scalar_const(cn.inputs[1], sv) && sv != 0.0) {
+          s_acc /= sv;
+          chain.push_back(cur);
+          cur = through_renames(g, cn.inputs[0]);
+        } else if (cn.op == OpKind::Mul && extract_scalar_const(cn.inputs[1], sv)) {
+          s_acc *= sv;
+          chain.push_back(cur);
+          cur = through_renames(g, cn.inputs[0]);
+        } else if (cn.op == OpKind::Mul && extract_scalar_const(cn.inputs[0], sv)) {
+          s_acc *= sv;
+          chain.push_back(cur);
+          cur = through_renames(g, cn.inputs[1]);
+        } else {
+          break;
+        }
+      }
+    };
+
+    unwrap_linear_scale(scale_acc);
+
+    ValueId mask_id = -1;
+    double qk_scale = scale_acc;
+    double mask_scale = 0.0;
+
+    if (sole_internal(cur, v_id) &&
+        (g.node(cur).op == OpKind::Sub || g.node(cur).op == OpKind::Add)) {
+      const IRNode& cn = g.node(cur);
+      ValueId mr = -1;
+      bool mz = false;
+      if (check_mask_cand(cn.inputs[0], mr, mz)) {
+        // scale_acc * (Mask -/+ QK)
+        mask_scale = mz ? 0.0 : scale_acc;
+        qk_scale = (cn.op == OpKind::Sub) ? -scale_acc : scale_acc;
+        mask_id = mz ? -1 : mr;
+        chain.push_back(cur);
+        cur = through_renames(g, cn.inputs[1]);
+      } else if (check_mask_cand(cn.inputs[1], mr, mz)) {
+        // scale_acc * (QK -/+ Mask)
+        qk_scale = scale_acc;
+        mask_scale = mz ? 0.0 : ((cn.op == OpKind::Sub) ? -scale_acc : scale_acc);
+        mask_id = mz ? -1 : mr;
+        chain.push_back(cur);
+        cur = through_renames(g, cn.inputs[0]);
+      }
+    }
+
+    unwrap_linear_scale(qk_scale);
+
+    if (!sole_internal(cur, v_id)) continue;
+    const IRNode& qk_n = g.node(cur);
+    if (qk_n.op != OpKind::BatchedMatMul || qk_n.shape != Shape{B, M_q, S}) continue;
+
+    ValueId q_id = through_renames(g, qk_n.inputs[0]);
+    ValueId kt_id = through_renames(g, qk_n.inputs[1]);
+    const Shape& sq = g.node(q_id).shape;
+    if (sq.size() != 3 || sq[0] != B || sq[1] != M_q) continue;
+    const int64_t DK = sq[2];
+    if (DK < 1 || DK > 128) continue;
+
+    const IRNode& kt_n = g.node(kt_id);
+    if (kt_n.op != OpKind::Permute || kt_n.perm != std::vector<int>{0, 2, 1}) continue;
+    ValueId k_id = through_renames(g, kt_n.inputs[0]);
+    if (g.node(k_id).shape != Shape{B, S, DK}) continue;
+    if (q_id == cur || k_id == cur || v_id == cur || (mask_id >= 0 && mask_id == cur)) continue;
+
+    chain.push_back(cur);
+    if (sole_internal(kt_id, v_id) && kt_id != q_id && kt_id != mask_id) {
+      chain.push_back(kt_id);
+    }
+
+    for (ValueId cid : chain) {
+      skip_node[static_cast<size_t>(cid)] = 1;
+      claimed[static_cast<size_t>(cid)] = 1;
+    }
+    if (write_att) {
+      flash_prob_node[static_cast<size_t>(sm_id)] = 1;
+      pin_node[static_cast<size_t>(sm_id)] = 1;
+    } else {
+      skip_node[static_cast<size_t>(sm_id)] = 1;
+    }
+    claimed[static_cast<size_t>(sm_id)] = 1;
+    claimed[idx] = 1;
+    pin_node[static_cast<size_t>(q_id)] = 1;
+    pin_node[static_cast<size_t>(k_id)] = 1;
+    pin_node[static_cast<size_t>(v_id)] = 1;
+    pin_node[idx] = 1;
+    if (mask_id >= 0) pin_node[static_cast<size_t>(mask_id)] = 1;
+
+    FlashAttnMatch fm;
+    fm.q_id = q_id;
+    fm.k_id = k_id;
+    fm.v_id = v_id;
+    fm.mask_id = mask_id;
+    fm.sm_id = sm_id;
+    fm.B = B;
+    fm.M_q = M_q;
+    fm.L_q = L_q;
+    fm.S = S;
+    fm.DK = DK;
+    fm.DV = DV;
+    fm.qk_scale = static_cast<float>(qk_scale);
+    fm.mask_scale = static_cast<float>(mask_scale);
+    fm.write_att = write_att;
+    matches.emplace(static_cast<ValueId>(idx), fm);
+  }
+
+  if (matches.empty()) return;
+
+  // Sweep dead fusable nodes (such as Broadcasts of Mask or Scale) whose sole reader was elided.
+  std::vector<int> live_readers(N, 0);
+  for (size_t i = 0; i < N; ++i) {
+    const IRNode& nd = g.nodes[i];
+    if (is_renaming(nd.op) || skip_node[i]) continue;
+    if (matches.count(static_cast<ValueId>(i)) > 0) {
+      const auto& fm = matches.at(static_cast<ValueId>(i));
+      ++live_readers[static_cast<size_t>(fm.q_id)];
+      ++live_readers[static_cast<size_t>(fm.k_id)];
+      ++live_readers[static_cast<size_t>(fm.v_id)];
+      if (fm.mask_id >= 0) ++live_readers[static_cast<size_t>(fm.mask_id)];
+      continue;
+    }
+    for (ValueId in : nd.inputs) {
+      ++live_readers[static_cast<size_t>(through_renames(g, in))];
+    }
+  }
+  for (ValueId out : g.outputs) ++live_readers[static_cast<size_t>(through_renames(g, out))];
+
+  for (size_t i = N; i-- > 0;) {
+    const IRNode& nd = g.nodes[i];
+    if (is_renaming(nd.op) || skip_node[i] || pin_node[i] || is_graph_out[i]) continue;
+    if (live_readers[i] == 0 && is_fusable(nd.op)) {
+      skip_node[i] = 1;
+      for (ValueId in : nd.inputs) {
+        --live_readers[static_cast<size_t>(through_renames(g, in))];
+      }
+    }
+  }
+}
+
+std::vector<char> fused_into_reader(const IRGraph& g,
+                                    const std::vector<char>& skip_node,
+                                    const std::vector<char>& pin_node) {
   const size_t N = g.nodes.size();
   std::vector<int> readers(N, 0);
   std::vector<char> other_reader(N, 0);     // read by something that cannot fuse, or returned
+  for (size_t i = 0; i < N; ++i) {
+    if (pin_node[i]) other_reader[i] = 1;
+  }
   for (const IRNode& n : g.nodes) {
-    if (is_renaming(n.op)) continue;         // a rename's reader is counted on what it renames
+    if (is_renaming(n.op) || skip_node[static_cast<size_t>(n.id)]) continue;
     int64_t tS = 0, tR = 0, tC = 0;
     const bool tiled_perm =
         match_tiled_transpose_2d(g, n, tS, tR, tC) && (tS * tR * tC >= 4096);
@@ -667,6 +981,7 @@ std::vector<char> fused_into_reader(const IRGraph& g) {
   std::vector<char> fused(N, 0);
   std::vector<int> cost(N, 1), reads(N, 1);
   for (size_t i = 0; i < N; ++i) {            // operands come before their readers
+    if (skip_node[i]) continue;
     const IRNode& n = g.nodes[i];
     if (!is_fusable(n.op)) continue;
     int64_t tS = 0, tR = 0, tC = 0;
@@ -1274,8 +1589,13 @@ class GraphEmitter {
       return bid;
     };
 
-    const std::vector<char> fused = opts.fuse_elementwise ? fused_into_reader(g)
-                                                          : std::vector<char>(g.nodes.size(), 0);
+    std::unordered_map<ValueId, FlashAttnMatch> flash_matches;
+    std::vector<char> skip_node, flash_prob_node, pin_node;
+    discover_flash_attentions(g, opts, flash_matches, skip_node, flash_prob_node, pin_node);
+
+    const std::vector<char> fused = opts.fuse_elementwise
+                                        ? fused_into_reader(g, skip_node, pin_node)
+                                        : std::vector<char>(g.nodes.size(), 0);
 
     // The statements that leave the value of node `id` at linear index `at`
     // (a uint variable or `gid`) in a Scalar variable, whose name is returned.
@@ -1341,12 +1661,170 @@ class GraphEmitter {
       std::string kname = "k_" + plan.prefix + "_n" + std::to_string(n.id);
 
       if (n.op == OpKind::Reshape || n.op == OpKind::StopGrad) {
-        // a rename of a fused node is fused with it: its reader looks through both
-        if (fused[static_cast<size_t>(through_renames(g, n.id))]) continue;
+        // a rename of a fused or FlashAttention-elided node is skipped with it
+        const size_t root = static_cast<size_t>(through_renames(g, n.id));
+        if (fused[root] || (skip_node[root] && !flash_prob_node[root])) continue;
         plan.node_to_buf[n.id] = plan.node_to_buf.at(n.inputs[0]);
         continue;
       }
-      if (fused[idx]) continue;        // computed inside its reader's kernel
+      if (flash_prob_node[idx]) {
+        plan.node_to_buf[n.id] =
+            alloc_buf(nelem, "FlashAttnProb_%" + std::to_string(n.id));
+        continue;
+      }
+      if (skip_node[idx] || fused[idx]) continue;        // computed inside its reader's kernel
+
+      if (auto fit = flash_matches.find(n.id); fit != flash_matches.end()) {
+        const FlashAttnMatch& fm = fit->second;
+        int out_buf = alloc_buf(nelem, "FlashAttn_%" + std::to_string(n.id));
+        plan.node_to_buf[n.id] = out_buf;
+
+        const int q_buf = plan.node_to_buf.at(fm.q_id);
+        const int k_buf = plan.node_to_buf.at(fm.k_id);
+        const int v_buf = plan.node_to_buf.at(fm.v_id);
+        const bool has_mask = (fm.mask_id >= 0);
+        const int mask_buf = has_mask ? plan.node_to_buf.at(fm.mask_id) : -1;
+        const int att_buf = fm.write_att ? plan.node_to_buf.at(fm.sm_id) : -1;
+
+        const int64_t max_d = std::max(fm.DK, fm.DV);
+        const int64_t kv_stride = max_d + 1;
+        const int64_t q_stride = fm.DK + 1;
+        const int64_t nv_chunks = (fm.DV + 31) / 32;
+        const int64_t num_s_tiles = (fm.S + 31) / 32;
+
+        std::vector<int> bargs = {q_buf, k_buf, v_buf};
+        os << "kernel void " << kname << "(device const float* Q [[buffer(0)]],\n"
+           << "                          device const float* K [[buffer(1)]],\n"
+           << "                          device const float* V [[buffer(2)]],\n";
+        int bslot = 3;
+        if (has_mask) {
+          os << "                          device const float* Mask [[buffer(" << bslot++ << ")]],\n";
+          bargs.push_back(mask_buf);
+        }
+        os << "                          device float* Out [[buffer(" << bslot++ << ")]],\n";
+        bargs.push_back(out_buf);
+        if (fm.write_att) {
+          os << "                          device float* AttOut [[buffer(" << bslot++ << ")]],\n";
+          bargs.push_back(att_buf);
+        }
+        os << "                          uint2 tgid [[threadgroup_position_in_grid]],\n"
+           << "                          uint tid [[thread_index_in_threadgroup]],\n"
+           << "                          uint sg_id [[simdgroup_index_in_threadgroup]]) {\n"
+           << "  const uint b = tgid.y;\n"
+           << "  if (b >= " << fm.B << "u) return;\n"
+           << "  const uint m = tgid.x * 4u + sg_id;\n"
+           << "  const bool valid_m = (m < " << fm.M_q << "u);\n"
+           << "  const uint lane = tid & 31u;\n"
+           << "  threadgroup float Qs[4][" << q_stride << "];\n"
+           << "  threadgroup float KVs[32][" << kv_stride << "];\n"
+           << "  threadgroup float Ps[4][33];\n"
+           << "  if (valid_m) {\n"
+           << "    const ulong q_base = (ulong(b) * " << fm.M_q << "ul + ulong(m)) * " << fm.DK << "ul;\n"
+           << "    for (uint d = lane; d < " << fm.DK << "u; d += 32u) Qs[sg_id][d] = Q[q_base + d];\n"
+           << "  }\n"
+           << "  float o_reg[" << nv_chunks << "];\n"
+           << "  for (uint c = 0u; c < " << nv_chunks << "u; ++c) o_reg[c] = 0.0f;\n";
+        if (fm.write_att) {
+          os << "  float sc_reg[" << num_s_tiles << "];\n"
+             << "  for (uint t = 0u; t < " << num_s_tiles << "u; ++t) sc_reg[t] = -INFINITY;\n";
+        }
+        os << "  float m_prev = -INFINITY;\n"
+           << "  float l_prev = 0.0f;\n"
+           << "  const float qk_scale = " << msl_f32_bits_expr(fm.qk_scale) << ";\n";
+        if (has_mask) {
+          os << "  const float mask_scale = " << msl_f32_bits_expr(fm.mask_scale) << ";\n"
+             << "  const ulong mask_row = ulong(m % " << fm.L_q << "u) * " << fm.S << "ul;\n";
+        }
+        os << "  for (uint t = 0u; t < " << num_s_tiles << "u; ++t) {\n"
+           << "    const uint s_base = t * 32u;\n"
+           << "    for (uint idx = tid; idx < " << (32 * fm.DK) << "u; idx += 128u) {\n"
+           << "      const uint kr = idx / " << fm.DK << "u;\n"
+           << "      const uint kd = idx % " << fm.DK << "u;\n"
+           << "      const uint gs = s_base + kr;\n"
+           << "      KVs[kr][kd] = (gs < " << fm.S << "u) ? K[(ulong(b) * " << fm.S
+           << "ul + ulong(gs)) * " << fm.DK << "ul + ulong(kd)] : 0.0f;\n"
+           << "    }\n"
+           << "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+           << "    float sc = -INFINITY;\n"
+           << "    const uint gs = s_base + lane;\n"
+           << "    if (valid_m && gs < " << fm.S << "u) {\n"
+           << "      float dot = 0.0f;\n"
+           << "      for (uint d = 0u; d < " << fm.DK << "u; ++d) {\n"
+           << "        dot = fma(Qs[sg_id][d], KVs[lane][d], dot);\n"
+           << "      }\n"
+           << "      sc = dot * qk_scale";
+        if (has_mask) {
+          os << " + mask_scale * Mask[mask_row + ulong(gs)]";
+        }
+        os << ";\n"
+           << "    }\n";
+        if (fm.write_att) {
+          os << "    sc_reg[t] = sc;\n";
+        }
+        os << "    const float tile_max = simd_max(sc);\n"
+           << "    const float m_new = max(m_prev, tile_max);\n"
+           << "    const float alpha = (m_prev == -INFINITY) ? 0.0f : exp(m_prev - m_new);\n"
+           << "    const float p_lane = (valid_m && gs < " << fm.S
+           << "u && m_new > -INFINITY) ? exp(sc - m_new) : 0.0f;\n"
+           << "    l_prev = l_prev * alpha + simd_sum(p_lane);\n"
+           << "    m_prev = m_new;\n"
+           << "    Ps[sg_id][lane] = p_lane;\n"
+           << "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+           << "    for (uint idx = tid; idx < " << (32 * fm.DV) << "u; idx += 128u) {\n"
+           << "      const uint vr = idx / " << fm.DV << "u;\n"
+           << "      const uint vd = idx % " << fm.DV << "u;\n"
+           << "      const uint vgs = s_base + vr;\n"
+           << "      KVs[vr][vd] = (vgs < " << fm.S << "u) ? V[(ulong(b) * " << fm.S
+           << "ul + ulong(vgs)) * " << fm.DV << "ul + ulong(vd)] : 0.0f;\n"
+           << "    }\n"
+           << "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+           << "    const uint tile_cnt = min(32u, " << fm.S << "u - s_base);\n"
+           << "    if (valid_m) {\n"
+           << "      for (uint c = 0u; c < " << nv_chunks << "u; ++c) {\n"
+           << "        const uint vd = c * 32u + lane;\n"
+           << "        if (vd < " << fm.DV << "u) {\n"
+           << "          float acc = o_reg[c] * alpha;\n"
+           << "          for (uint r = 0u; r < tile_cnt; ++r) {\n"
+           << "            acc = fma(Ps[sg_id][r], KVs[r][vd], acc);\n"
+           << "          }\n"
+           << "          o_reg[c] = acc;\n"
+           << "        }\n"
+           << "      }\n"
+           << "    }\n"
+           << "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+           << "  }\n"
+           << "  if (valid_m) {\n"
+           << "    const float inv_l = (l_prev > 0.0f) ? (1.0f / l_prev) : 0.0f;\n"
+           << "    const ulong out_base = (ulong(b) * " << fm.M_q << "ul + ulong(m)) * " << fm.DV << "ul;\n"
+           << "    for (uint c = 0u; c < " << nv_chunks << "u; ++c) {\n"
+           << "      const uint vd = c * 32u + lane;\n"
+           << "      if (vd < " << fm.DV << "u) Out[out_base + vd] = o_reg[c] * inv_l;\n"
+           << "    }\n";
+        if (fm.write_att) {
+          os << "    const ulong att_base = (ulong(b) * " << fm.M_q << "ul + ulong(m)) * " << fm.S << "ul;\n"
+             << "    for (uint t = 0u; t < " << num_s_tiles << "u; ++t) {\n"
+             << "      const uint gs = t * 32u + lane;\n"
+             << "      if (gs < " << fm.S << "u) {\n"
+             << "        AttOut[att_base + gs] = (m_prev > -INFINITY) ? (exp(sc_reg[t] - m_prev) * inv_l) : 0.0f;\n"
+             << "      }\n"
+             << "    }\n";
+        }
+        os << "  }\n"
+           << "}\n\n";
+
+        MetalStep st;
+        st.kind = MetalStep::Kind::Kernel;
+        st.kernel_name = kname;
+        st.buffer_args = std::move(bargs);
+        st.tg_x = 128;
+        st.tg_y = 1;
+        st.tg_z = 1;
+        st.groups_x = static_cast<uint32_t>((fm.M_q + 3) / 4);
+        st.groups_y = static_cast<uint32_t>(fm.B);
+        st.groups_z = 1;
+        plan.steps.push_back(std::move(st));
+        continue;
+      }
 
       if (is_fusable(n.op)) {
         bool has_fused_operand = false;

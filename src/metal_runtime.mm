@@ -175,6 +175,23 @@ struct MetalCompiledGraph::Impl {
   std::vector<id<MTLBuffer>> opt_m_bufs;
   std::vector<id<MTLBuffer>> opt_v_bufs;
 
+  void ensure_root_runtime() {
+    bool needs_init = !root_rt || (root_rt->steps.empty() && !compiled.root_plan.steps.empty());
+    if (!needs_init) {
+      for (int p_bid : compiled.root_plan.param_bufs) {
+        if (p_bid >= 0 &&
+            (static_cast<size_t>(p_bid) >= root_rt->buffers.size() ||
+             root_rt->buffers[static_cast<size_t>(p_bid)] == nil)) {
+          needs_init = true;
+          break;
+        }
+      }
+    }
+    if (needs_init) {
+      root_rt = init_plan_runtime(compiled.root_plan);
+    }
+  }
+
   size_t elem_bytes() const { return compiled.precision == Precision::F32 ? 4 : 8; }
 
   id<MTLBuffer> alloc_shared_buffer(int64_t numel) {
@@ -831,6 +848,7 @@ size_t MetalCompiledGraph::physical_buffer_bytes() const { return impl_->root_rt
 
 std::vector<std::vector<double>> MetalCompiledGraph::run(const ExecutionInputs& in) {
   @autoreleasepool {
+    impl_->ensure_root_runtime();
     const auto& g = impl_->graph;
     const auto& plan = impl_->compiled.root_plan;
     auto& rt = *impl_->root_rt;
@@ -894,8 +912,10 @@ void MetalCompiledGraph::run_first_order_steps(
     std::vector<double>* host_vec_x,
     std::vector<double>* host_vec_m,
     std::vector<double>* host_vec_v,
-    double* out_last_raw_obj) {
+    double* out_last_raw_obj,
+    double* out_last_loss) {
   @autoreleasepool {
+    impl_->ensure_root_runtime();
     const auto& g = impl_->graph;
     const auto& plan = impl_->compiled.root_plan;
     auto& rt = *impl_->root_rt;
@@ -1150,8 +1170,17 @@ void MetalCompiledGraph::run_first_order_steps(
       }
     }
 
+    if (out_last_loss != nullptr && !plan.output_bufs.empty()) {
+      int loss_bid = plan.output_bufs[0];
+      if (loss_bid >= 0 && static_cast<size_t>(loss_bid) < rt.buffers.size() &&
+          rt.buffers[static_cast<size_t>(loss_bid)] != nil) {
+        double last_loss = std::numeric_limits<double>::quiet_NaN();
+        read_mtl_buffer_to_host_ptr(rt.buffers[static_cast<size_t>(loss_bid)], prec, &last_loss, 1);
+        *out_last_loss = last_loss;
+      }
+    }
     if (out_last_raw_obj != nullptr && !plan.output_bufs.empty()) {
-      int raw_bid = plan.output_bufs[0];
+      int raw_bid = (plan.output_bufs.size() >= 2) ? plan.output_bufs[1] : plan.output_bufs[0];
       if (raw_bid >= 0 && static_cast<size_t>(raw_bid) < rt.buffers.size() &&
           rt.buffers[static_cast<size_t>(raw_bid)] != nil) {
         double last_val = std::numeric_limits<double>::quiet_NaN();

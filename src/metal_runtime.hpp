@@ -72,7 +72,8 @@ class MetalCompiledGraph {
       std::vector<double>* host_vec_x = nullptr,
       std::vector<double>* host_vec_m = nullptr,
       std::vector<double>* host_vec_v = nullptr,
-      double* out_last_raw_obj = nullptr);
+      double* out_last_raw_obj = nullptr,
+      double* out_last_loss = nullptr);
 
  private:
   struct Impl;

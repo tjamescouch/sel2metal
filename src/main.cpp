@@ -68,13 +68,19 @@ std::string discover_companion_npz(const std::string& sel_file, const std::strin
 
   auto try_dir = [&](const fs::path& d) -> std::string {
     if (d.empty()) return "";
-    fs::path stem_npz = d / (stem + ".npz");
-    if (fs::exists(stem_npz, ec) && fs::is_regular_file(stem_npz, ec)) {
-      return stem_npz.string();
-    }
-    fs::path data_npz = d / "data.npz";
-    if (fs::exists(data_npz, ec) && fs::is_regular_file(data_npz, ec)) {
-      return data_npz.string();
+    const std::string candidates[] = {
+        stem + ".safetensors",
+        "tensors.safetensors",
+        "data.safetensors",
+        stem + ".npz",
+        "tensors.npz",
+        "data.npz",
+    };
+    for (const auto& name : candidates) {
+      fs::path cand = d / name;
+      if (fs::exists(cand, ec) && fs::is_regular_file(cand, ec)) {
+        return cand.string();
+      }
     }
     return "";
   };
