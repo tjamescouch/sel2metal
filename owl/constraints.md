@@ -1,6 +1,6 @@
 # constraints
 
-global architecture, single-emitter closure, numerical precision, and hygiene rules for `sel2metal`.
+stack, single-emitter closure, refusal discipline, precision, and hygiene rules for `sel2metal`.
 
 ## stack and zero-python rule
 
@@ -17,17 +17,17 @@ global architecture, single-emitter closure, numerical precision, and hygiene ru
 ## explicit refusals and no silent fallbacks
 
 - throw `RefuseError` naming the exact construct whenever a builtin, type, constraint, discretization basis, solver, `via` option, precision, or hardware backend is unsupported; never drop a constraint or option silently
-- never fall back silently from a requested GPU backend (`metal-*`, `cuda-*`, `webgpu-f32`, or `FORCE_GPU=1`) to CPU execution
-- never pass GPU verification silently when `SEL2METAL_REQUIRE_GPU=1` and no GPU device is accessible
+- never fall back silently from an explicitly requested GPU backend (`metal-*`, `cuda-*`, `webgpu-f32`, or `FORCE_GPU=1`) to CPU execution
+- fail immediately when `SEL2METAL_REQUIRE_GPU=1` or `SEL2METAL_REQUIRE_WEBGPU=1` is set and no hardware GPU adapter is available
 
 ## numerical verification and falsifiability
 
-- compile Metal `df64` shaders with safe, precise IEEE floating-point math (`MTLMathModeSafe` and `MTLMathFloatingPointFunctionsPrecise`) so Knuth `two_sum` error-free transformations are never optimized away
+- compile Metal `df64` shaders with IEEE-safe floating-point settings (`MTLMathModeSafe` and `MTLMathFloatingPointFunctionsPrecise`) so Knuth `two_sum` error-free transformations are never reassociated away
 - hold analytical Tensor SSA reverse-mode VJP gradients within `1e-8` of central finite differences across all smooth IR ops and `Scan` recurrences
-- keep every `tests/conformance_gaps*.txt` and `tests/adversarial_gaps.txt` entry exact: both unexpected failures and unexpected passes fail verification
-- ensure every mathematical referee remains falsifiable under the T4 planted-bug hooks (`vjp_sign_scale`, `softmax_temp_scale`, `scan_lag_corrupt`, `planted_const_bias`, and `PLANT=1`)
+- keep every `tests/conformance_gaps*.txt` and `tests/adversarial_gaps.txt` manifest exact: both unexpected failures and unexpected passes fail CI
+- keep every mathematical referee falsifiable under the T4 planted-bug hooks (`vjp_sign_scale`, `softmax_temp_scale`, `scan_lag_corrupt`, `planted_const_bias`, and `PLANT=1`)
 
 ## repository and license hygiene
 
-- never commit generated build directories (`build*/`, `out/`), emitted shaders (`*.metal`, `*.cu`, `*.wgsl`, `*.air`, `*.metallib`), compiled WASM bundles (`web/sel2metal-wasm.mjs`, `web/sel2metal-webgpu.mjs`), or synthetic example fixtures recreated by `make data`
-- enforce `-DEIGEN_MPL2_ONLY` on `WASM=1` builds so LGPL Eigen headers can never be included, and keep `web/THIRD-PARTY-NOTICES.md` accurate alongside distributed WASM modules
+- never commit build outputs (`build*/`, `out/`), emitted shaders (`*.metal`, `*.cu`, `*.wgsl`, `*.air`, `*.metallib`), compiled WASM bundles (`web/sel2metal-wasm.mjs`, `web/sel2metal-webgpu.mjs`), or generated fixtures from `make data`
+- enforce `-DEIGEN_MPL2_ONLY` on `WASM=1` builds and maintain `web/THIRD-PARTY-NOTICES.md` alongside distributed WASM bundles
