@@ -424,6 +424,16 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
       }
       break;
     }
+    case OpKind::RngMod: {
+      const auto& a = *ptrs[static_cast<size_t>(n.inputs[0])];
+      const auto& b = *ptrs[static_cast<size_t>(n.inputs[1])];
+      out.resize(nelem);
+      for (size_t i = 0; i < nelem; ++i) {
+        const int64_t m = static_cast<int64_t>(b[i]), r = static_cast<int64_t>(a[i]) % m;
+        out[i] = static_cast<double>(r < 0 ? r + m : r);
+      }
+      break;
+    }
 
     case OpKind::Add: {
       const auto& a = *ptrs[static_cast<size_t>(n.inputs[0])];

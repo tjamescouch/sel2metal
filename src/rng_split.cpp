@@ -5,7 +5,7 @@
 // a value that is a state travels as two numbers that add up to it, `hi` (a
 // multiple of 65,536) and `lo` (0 to 65,535). Each is exact in float32, in
 // double-float and in float64, so every backend computes the same bits.
-// Nothing outside this file and the emitters' RngHi and RngLo knows of it.
+// Nothing outside this file and the emitters' RngHi, RngLo and RngMod knows of it.
 #include "autodiff.hpp"
 #include "ir_ops.hpp"
 #include "ast.hpp"
@@ -260,16 +260,17 @@ class Splitter {
         return r;
       }
 
-      // mod(x, m), exactly
+      // mod(x, m), exactly. In integers: a shader compiler with fast math turns
+      // mod(hi, m) + lo into hi + lo less a multiple of m, which rounds hi + lo.
       case OpKind::Mod: {
         const Val& x = at(n.inputs[0]);
         const double m = uniform(n.inputs[1]);
-        if (!x.state() || !(m >= 1.0) || m != std::floor(m)) return same();
+        if (!x.state() || !(m >= 1.0) || m != std::floor(m) || m > kMaxState) return same();
         const ValueId mv = whole(n.inputs[1]);
         int e = 0;
         if (std::frexp(m, &e) == 0.5) {                    // a power of two
-          if (m <= kHalf) return Val{ir_binary(out, OpKind::Mod, x.lo, mv)};
-          return Val{ir_binary(out, OpKind::Add, ir_binary(out, OpKind::Mod, x.hi, mv), x.lo)};
+          if (m <= kHalf) return Val{ir_binary(out, OpKind::RngMod, x.lo, mv)};
+          return Val{ir_binary(out, OpKind::Add, ir_binary(out, OpKind::RngMod, x.hi, mv), x.lo)};
         }
         // hi = 65536 h: every product below stays under 2^22
         if (m > 2047.0) {
@@ -278,10 +279,10 @@ class Splitter {
         }
         const Shape& s = n.shape;
         const ValueId h = ir_binary(out, OpKind::Div, x.hi, ir_full(out, s, kHalf));
-        const ValueId hm = ir_binary(out, OpKind::Mul, ir_binary(out, OpKind::Mod, h, mv),
+        const ValueId hm = ir_binary(out, OpKind::Mul, ir_binary(out, OpKind::RngMod, h, mv),
                                      ir_full(out, s, std::fmod(kHalf, m)));
-        const ValueId lm = ir_binary(out, OpKind::Mod, x.lo, mv);
-        return Val{ir_binary(out, OpKind::Mod, ir_binary(out, OpKind::Add, hm, lm), mv)};
+        const ValueId lm = ir_binary(out, OpKind::RngMod, x.lo, mv);
+        return Val{ir_binary(out, OpKind::RngMod, ir_binary(out, OpKind::Add, hm, lm), mv)};
       }
       // state - mod(state, 2^k): still whole, taken off the low half. x less its
       // own mod(x, 65536) is the high half as it is, so that no sum is rounded.

@@ -34,6 +34,7 @@ const char* op_kind_name(OpKind k) {
     case OpKind::RngStep: return "RngStep";
     case OpKind::RngHi: return "RngHi";
     case OpKind::RngLo: return "RngLo";
+    case OpKind::RngMod: return "RngMod";
     case OpKind::StopGrad: return "StopGrad";
     case OpKind::Add: return "Add";
     case OpKind::Sub: return "Sub";
@@ -182,6 +183,7 @@ std::vector<ValueId> build_vjp(IRGraph& g, ValueId output_id, ValueId seed_cotan
       case OpKind::RngStep:
       case OpKind::RngHi:
       case OpKind::RngLo:
+      case OpKind::RngMod:
       case OpKind::ArgMax:
         break;
 
@@ -699,6 +701,7 @@ std::optional<ValueId> build_jvp(IRGraph& g, ValueId wrt_id, ValueId tangent_id,
       case OpKind::RngStep:
       case OpKind::RngHi:
       case OpKind::RngLo:
+      case OpKind::RngMod:
       case OpKind::ArgMax:
         break;
 

@@ -2809,6 +2809,8 @@ void test_random_streams_match_sel_on_every_backend() {
       "tens[i: 0..4] = mod(w[T, i], 10)\n"
       "big[i: 0..4] = mod(w[T, i], 2047)\n"
       "low[i: 0..4] = mod(w[T, i], 1048576)\n"
+      "threes[i: 0..4] = +[t: 0..60] mod(w[t, i], 3)\n"
+      "lows[i: 0..4] = +[t: 0..60] mod(w[t, i], 131072)\n"
       "low16[i: 0..4] = mod(w[T, i] - mod(w[T, i], 16), 65536)\n"
       "unit[i: 0..4] = (w[T, i] - mod(w[T, i], 65536)) / 65536 / 65536\n"
       "held[i: 0..3] = rngunit(g[T, i])\n"
@@ -2824,6 +2826,8 @@ void test_random_streams_match_sel_on_every_backend() {
       {"tens", {4, 4, 3, 9, 8}, 0.0},
       {"big", {406, 585, 37, 421, 1279}, 0.0},
       {"low", {184584, 379854, 444241, 284305, 378832}, 0.0},
+      {"threes", {62, 55, 58, 57, 61}, 0.0},
+      {"lows", {4051534, 4065403, 3959699, 4014121, 3991180}, 0.0},
       {"low16", {53504, 52160, 51024, 22160, 51152}, 0.0},
       {"unit", {0.5505676, 0.938797, 0.4949646, 0.13409424, 0.6155548}, 1e-7},
       {"held", {0.20169067, 0.34387207, 0.18682861, 0.23098755}, 1e-7},
@@ -2879,6 +2883,18 @@ void test_random_streams_match_sel_on_every_backend() {
     LowerOptions lo;
     lo.target_name = "fit";
     CHECK(std::abs(execute_sel_program(fit, {}, lo, o).at(0).objective - 0.09934777184) < 1e-6);
+  }
+
+  // WebGPU compiles with fast math, which reorders a float mod and rounds the
+  // state: a state's mod is taken in integers, whatever GPU this runs on
+  for (const char* name : {"tens", "low", "low16"}) {
+    LowerOptions lo;
+    lo.target_name = name;
+    const auto low = lower_program(parse_program(src), {}, lo);
+    const std::string all = emit_wgsl_targets_source({&low.targets[0].forward_graph}, {name},
+                                                     CodegenOptions{Precision::F32, 0.0});
+    CHECK(all.find("s_rng_mod(a, b)") != std::string::npos);
+    CHECK(all.find("s_mod(a, b)") == std::string::npos);
   }
 
   auto refused = [](const std::string& program) {

@@ -99,6 +99,12 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "}\n"
           "__device__ __forceinline__ Scalar s_rng_hi(Scalar a, Scalar b) { return static_cast<double>(rng_next(a, b) & 0xFFFF0000u); }\n"
           "__device__ __forceinline__ Scalar s_rng_lo(Scalar a, Scalar b) { return static_cast<double>(rng_next(a, b) & 0xFFFFu); }\n"
+          "__device__ __forceinline__ Scalar s_rng_mod(Scalar a, Scalar b) {\n"
+          "  uint32_t m = static_cast<uint32_t>(b);\n"
+          "  if (a >= 0.0f) return static_cast<double>(static_cast<uint32_t>(a) % m);\n"
+          "  uint32_t r = static_cast<uint32_t>(-a) % m;\n"
+          "  return static_cast<double>(r == 0 ? r : m - r);\n"
+          "}\n"
           "__device__ __forceinline__ Scalar s_atan2(Scalar y, Scalar x) { return atan2(y, x); }\n"
           "__device__ __forceinline__ Scalar s_pow(Scalar a, Scalar b) {\n"
           "  if (b == 2.0) return a * a;\n"
@@ -177,6 +183,12 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "}\n"
           "__device__ __forceinline__ Scalar s_rng_hi(Scalar a, Scalar b) { return static_cast<float>(rng_next(a, b) & 0xFFFF0000u); }\n"
           "__device__ __forceinline__ Scalar s_rng_lo(Scalar a, Scalar b) { return static_cast<float>(rng_next(a, b) & 0xFFFFu); }\n"
+          "__device__ __forceinline__ Scalar s_rng_mod(Scalar a, Scalar b) {\n"
+          "  uint32_t m = static_cast<uint32_t>(b);\n"
+          "  if (a >= 0.0f) return static_cast<float>(static_cast<uint32_t>(a) % m);\n"
+          "  uint32_t r = static_cast<uint32_t>(-a) % m;\n"
+          "  return static_cast<float>(r == 0 ? r : m - r);\n"
+          "}\n"
           "__device__ __forceinline__ Scalar s_atan2(Scalar y, Scalar x) { return atan2f(y, x); }\n"
           "__device__ __forceinline__ Scalar s_pow(Scalar a, Scalar b) {\n"
           "  if (b == 2.0f) return a * a;\n"
@@ -394,6 +406,12 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "}\n"
           "__device__ __forceinline__ df64 s_rng_hi(df64 a, df64 b) { return df64{static_cast<float>(rng_next(a, b) & 0xFFFF0000u), 0.0f}; }\n"
           "__device__ __forceinline__ df64 s_rng_lo(df64 a, df64 b) { return df64{static_cast<float>(rng_next(a, b) & 0xFFFFu), 0.0f}; }\n"
+          "__device__ __forceinline__ df64 s_rng_mod(df64 a, df64 b) {\n"
+          "  uint32_t m = static_cast<uint32_t>(b.hi);\n"
+          "  if (a.hi >= 0.0f) return df64{static_cast<float>(static_cast<uint32_t>(a.hi) % m), 0.0f};\n"
+          "  uint32_t r = static_cast<uint32_t>(-a.hi) % m;\n"
+          "  return df64{static_cast<float>(r == 0 ? r : m - r), 0.0f};\n"
+          "}\n"
           "__device__ __forceinline__ df64 s_log1p(df64 a) {\n"
           "  if (fabsf(a.hi) < 0.5f) {\n"
           "    df64 u = df_div(a, df_add(df64{2.0f, 0.0f}, a));\n"
@@ -816,6 +834,7 @@ std::string binary_expr(OpKind op) {
   if (op == OpKind::Atan2) return "s_atan2(a, b)";
   if (op == OpKind::RngHi) return "s_rng_hi(a, b)";
   if (op == OpKind::RngLo) return "s_rng_lo(a, b)";
+  if (op == OpKind::RngMod) return "s_rng_mod(a, b)";
   if (op == OpKind::Pow) return "s_pow(a, b)";
   if (op == OpKind::MaxElem) return "s_max(a, b)";
   if (op == OpKind::MinElem) return "s_min(a, b)";
@@ -1108,6 +1127,7 @@ class CudaGraphEmitter {
         case OpKind::Atan2:
         case OpKind::RngHi:
         case OpKind::RngLo:
+        case OpKind::RngMod:
         case OpKind::Pow:
         case OpKind::MaxElem:
         case OpKind::MinElem:
