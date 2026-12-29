@@ -2,10 +2,12 @@
 #include "ast.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <iomanip>
 #include <map>
 #include <set>
-#include <cstdio>
 #include <unordered_map>
 #include <functional>
 #include <sstream>
