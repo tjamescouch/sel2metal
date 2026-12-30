@@ -15,6 +15,8 @@ lowers parsed `.sel` definitions, recurrences, Chebyshev function discretization
 - discretize 1D, 2D, and 3D function-space unknowns (`disc u: cheb(N)`) into Chebyshev spectral bases with analytical spectral derivatives and boundary constraints (`u(0, y) = 0`)
 - lower single, lag-$K$ ($K \ge 1$), and mutually coupled temporal recurrences (`s[t-1]`) to structured `Scan` subgraphs, unrolling short recurrences ($\le 64$ steps) inside scalar derivatives so second derivatives propagate through them
 - extract top-level definition dependency graphs without executing (`program_definitions(src)`)
+- bound an unknown in the binder that declares it, as `st` does: `@[w: R, w >= 4, w <= 9] (w - 3)^2` gives `w = 4`; `sel` takes one such bound. Naming an unknown twice in any other way is refused by name, as are a bound with `=` and a bound on a function or a module
+- `.` is only ever the dot product: with `h = @[w: R] (w - 3)^2`, `h.w` is refused by name, since `h` is already the solution and `h . w` would be its square; `w` alone is the solved `w`, which `sel` does not allow outside the selection
 - lower `sort` and `logdet` builtins [not-implemented: refused by name via `RefuseError` in `tests/conformance_gaps.txt` (`values/sort`, `values/logdet`)]
 - lower constrained or `via root` inner bilevel selections, bounded or multi-tensor inner bilevel unknowns, parameterized recurrences, batched multi-dimensional tensor indexing, and discrete decision domains `Z`/`B` [not-implemented: refused by name via `RefuseError`, including `root/outer-selection-through-a-root`]
 

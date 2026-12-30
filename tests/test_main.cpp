@@ -4056,6 +4056,57 @@ sad = @[x: [2]] ^[y: [2]] (x . y + 0.5 * ||x - [1.0, -2.0]||^2 - 0.5 * ||y - [3.
   CHECK(executed_files >= 5);
 }
 
+// sel2metal read @[w: R, w >= 4] as two unknowns called w, the first one
+// unused and left at 0; and h.w, which reads like the w of h, as h times w.
+void test_a_bound_beside_its_unknown_holds_and_h_dot_w_is_refused() {
+  auto run = [](const std::string& src, const std::string& target, EvalBackend be) {
+    RunOptions ro;
+    ro.backend = be;
+    return execute_sel_program(src, {}, target_opts(target), ro).at(0);
+  };
+  auto refusal = [&](const std::string& src, const std::string& target) -> std::string {
+    try {
+      run(src, target, EvalBackend::CpuRef);
+    } catch (const RefuseError& e) {
+      return e.what();
+    }
+    return "";
+  };
+  std::vector<EvalBackend> backends = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) {
+    backends.push_back(EvalBackend::MetalF32);
+    backends.push_back(EvalBackend::MetalDF64);
+  }
+  for (EvalBackend be : backends) {
+    for (const auto& [binder, want] : std::vector<std::pair<std::string, double>>{
+             {"w: R, w >= 1", 3}, {"w: R, w >= 4", 4}, {"w: R, w <= 2", 2}, {"w: R, w >= 4, w <= 9", 4},
+             {"w >= 4, w <= 9", 4}, {"w: R >= 0, w <= 2", 2}, {"w: R, w >= 4, w >= 5", 5}}) {
+      TargetResult r = run("h = @[" + binder + "] (w - 3)^2\n", "h", be);
+      CHECK(r.params.size() == 1);  // one unknown, not two
+      CHECK(std::abs(r.params.at(0).values.at(0) - want) < 1e-5);
+    }
+    TargetResult v = run("h = @[w: [2], w >= 4] (w - 3) . (w - 3)\n", "h", be);
+    CHECK(v.params.size() == 1 && v.params[0].values.size() == 2);
+    for (double x : v.params[0].values) CHECK(std::abs(x - 4) < 1e-5);
+  }
+  for (const char* binder : {"w: R, w", "w: R, w: [2]", "w: R, w: R >= 1", "w >= 1, w: R", "w: R, w = 4"}) {
+    CHECK(!refusal(std::string("h = @[") + binder + "] (w - 3)^2\n", "h").empty());
+  }
+  CHECK(refusal("h = @[u: 0..1 -> R, u >= 0] int[x: 0..1] (u(x) - 1)^2\n", "h").find("'u'") !=
+        std::string::npos);
+
+  const std::string h = "h = @[w: R] (w - 3)^2\n";
+  for (const char* body : {"h.w", "h . w", "h.w + 1", "2 h.w", "1 + 2*h.w", "h.w^2", "0 - h.w"}) {
+    CHECK(refusal(h + "y = " + body + "\n", "y").find("'h.w' is the dot product") != std::string::npos);
+  }
+  CHECK(refusal("h = @[w: R, v: R] (w - 3)^2 + (v - 5)^2\ny = h.v\n", "y").find("'h.v'") !=
+        std::string::npos);
+  // still products: a w the program defines, or a parameter called w
+  CHECK(std::abs(run(h + "w = 5\ny = h.w\n", "y", EvalBackend::CpuRef).value.at(0) - 15) < 1e-6);
+  CHECK(std::abs(run(h + "f(w) = h.w\ny = f(2)\n", "y", EvalBackend::CpuRef).value.at(0) - 6) < 1e-6);
+  CHECK(std::abs(run(h + "y = w + 1\n", "y", EvalBackend::CpuRef).value.at(0) - 4) < 1e-6);
+}
+
 void test_native_diloco_solver() {
   const int N = 64;
   const int P = 4;
@@ -4305,6 +4356,8 @@ int main() {
              test_metal_buffer_arena_and_simdgroup_matmul);
     run_test("CUDA live NVRTC + GPU execution: buffer arena, AdamW/clip, solvers & full .sel corpus",
              test_cuda_live_gpu_arena_solvers_and_corpus);
+    run_test("A bound beside its unknown holds, and h.w is refused",
+             test_a_bound_beside_its_unknown_holds_and_h_dot_w_is_refused);
     run_test("Native DiLoCo solver (`via adam >> diloco workers K` & heterogeneous folder sync)",
              test_native_diloco_solver);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
