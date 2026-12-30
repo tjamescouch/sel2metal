@@ -91,7 +91,7 @@ Requires macOS with Xcode Command Line Tools (`clang++` with C++20, `Metal.frame
 
 ```sh
 make -j8
-SEL2METAL_REQUIRE_GPU=1 make -j8 test   # runs check-closed + 48 test suites + conformance
+SEL2METAL_REQUIRE_GPU=1 make -j8 test   # runs check-closed + the native test suites + conformance
 ```
 
 ### Benchmarking the GPU Alone: `FORCE_GPU_COMPUTATION`

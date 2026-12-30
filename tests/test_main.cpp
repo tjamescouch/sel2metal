@@ -3072,6 +3072,284 @@ void test_review_findings_agree_with_sel() {
                 "min-max game"));
 }
 
+// What a one-line program reports: its status, or "refused" with the reason.
+struct Verdict {
+  std::string status, why;
+  TargetResult result;
+  bool certified() const {
+    return status == "stationary" || status == "evaluated" || status == "eigen" || status == "root";
+  }
+};
+
+Verdict verdict_of(const std::string& src, const std::string& name, EvalBackend be) {
+  LowerOptions lo;
+  lo.target_name = name;
+  RunOptions ro;
+  ro.backend = be;
+  Verdict v;
+  try {
+    v.result = execute_sel_program(src, {}, lo, ro).at(0);
+    v.status = v.result.status;
+  } catch (const RefuseError& e) {
+    v.status = "refused";
+    v.why = e.what();
+  }
+  return v;
+}
+
+std::vector<EvalBackend> cpu_and_metal() {
+  std::vector<EvalBackend> all = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) {
+    all.push_back(EvalBackend::MetalDF64);
+    all.push_back(EvalBackend::MetalF32);
+  }
+  return all;
+}
+
+// A quadratic a x^2 + b y^2 + c x y + d x + e y, and in closed form its maximum
+// over y in [lo, hi]: the referee for the games and inner selections below. It
+// shares nothing with the compiler.
+struct QuadGame {
+  double a, b, c, d, e;
+  double lo = -HUGE_VAL, hi = HUGE_VAL;
+  double f(double x, double y) const { return a * x * x + b * y * y + c * x * y + d * x + e * y; }
+  // false where there is no maximum
+  bool best_reply(double x, double& y) const {
+    const double slope = c * x + e;
+    if (b < 0.0) {
+      y = std::min(hi, std::max(lo, -slope / (2.0 * b)));
+      return true;
+    }
+    const bool lo_ok = std::isfinite(lo), hi_ok = std::isfinite(hi);
+    if (b == 0.0 && std::abs(slope) < 1e-6) {
+      y = lo_ok ? lo : (hi_ok ? hi : 0.0);
+      return true;
+    }
+    if (b > 0.0 && !(lo_ok && hi_ok)) return false;
+    if (b == 0.0 && !(slope > 0.0 ? hi_ok : lo_ok)) return false;
+    if (!lo_ok) y = hi;
+    else if (!hi_ok) y = lo;
+    else y = f(x, lo) > f(x, hi) ? lo : hi;
+    return true;
+  }
+  bool phi(double x, double& v) const {
+    double y = 0.0;
+    if (!best_reply(x, y)) return false;
+    v = f(x, y);
+    return true;
+  }
+  // empty when (x, value) is an answer of min over x of max over y
+  std::string fault(double x, double value, double tol) const {
+    double at = 0.0;
+    if (!phi(x, at)) return "the inner problem has no maximum";
+    if (std::abs(value - at) > tol * (1.0 + std::abs(at))) return "not the inner maximum";
+    for (double dx : {-0.05, 0.05}) {
+      double v = 0.0;
+      if (phi(x + dx, v) && v < at - tol * (1.0 + std::abs(at))) return "x is not a minimum";
+    }
+    return "";
+  }
+};
+
+std::string coef(double v) {
+  std::ostringstream o;
+  o << "(" << v << ")";
+  return o.str();
+}
+std::string quad_src(const QuadGame& q) {
+  return coef(q.a) + "*x^2 + " + coef(q.b) + "*y^2 + " + coef(q.c) + "*x*y + " + coef(q.d) +
+         "*x + " + coef(q.e) + "*y";
+}
+
+// A min-max answer is `stationary` only when the inner player has no better
+// reply and the outer one no better move. The gradient alone said so for the
+// x-maximum of 0 - x^2 - y^2, and an `st` written inside the inner selection
+// was not read at all.
+void test_a_min_max_answer_is_certified_only_where_it_is_one() {
+  for (EvalBackend be : cpu_and_metal()) {
+    const bool f32 = be == EvalBackend::MetalF32;
+    const double tol = f32 ? 1e-3 : 1e-6;
+    auto run = [&](const std::string& body) { return verdict_of("f = " + body + "\n", "f", be); };
+    auto not_certified = [&](const std::string& body) {
+      const Verdict v = run(body);
+      if (v.certified()) std::cout << "    certified wrongly: " << body << "\n";
+      return !v.certified();
+    };
+
+    // the bound of an inner `st` holds
+    auto inner = run("@[x: R] ^[y: R] (x + 1)^2 - (y - 1)^2 st y <= 0");
+    CHECK(inner.status == "stationary");
+    CHECK_NEAR(inner.result.params[0].values[0], -1.0, tol);
+    CHECK_NEAR(inner.result.params[1].values[0], 0.0, tol);
+    // started on the minimum of its own problem, the inner player goes to the far bound
+    auto far = run("@[x: R] (^[y >= -1] x^2 + y^2) st y <= 2");
+    CHECK(far.status == "stationary");
+    CHECK_NEAR(far.result.params[1].values[0], 2.0, tol);
+    CHECK_NEAR(far.result.objective, 4.0, 5.0 * tol);
+    // bounds that leave nothing, and an inner player with no best reply
+    CHECK(not_certified("@[x: R] (^[y >= 2] x^2 - y^2 + x*y) st y <= 1"));
+    CHECK(not_certified("@[x: R] ^[y: R] 0 - x^2 - y^2"));
+    CHECK(not_certified("@[x: R] ^[y: R] x^2 + y^2"));
+    CHECK(not_certified("@[x: R] ^[y: R] exp(0 - x) - y^2"));
+    CHECK(not_certified("max[x: R] min[y: R] 0 - x^2 - y^2"));
+    // a best reply that moves with x: phi(x) = x^2, though f(., 0) has a maximum there
+    auto moves = run("@[x: R] ^[y: R] 4*x*y - x^2 - 2*y^2");
+    CHECK(moves.status == "stationary");
+    CHECK_NEAR(moves.result.params[0].values[0], 0.0, tol);
+    auto turned = run("max[x: R] min[y: R] 2*x*y - x^2 + y^2 + 2*x");
+    CHECK(turned.status == "stationary");
+    CHECK_NEAR(turned.result.objective, 0.5, tol);
+  }
+
+  // A better reply far from the answer, in a box much wider than the answer is
+  // large. Only the scan can find these: the probes around y = 0 step over them.
+  auto best_reply = [&](const std::string& body, double want, EvalBackend be) {
+    const Verdict v = verdict_of("f = " + body + "\n", "f", be);
+    const bool ok = !v.certified() ||
+                    std::abs(v.result.objective - want) <= (be == EvalBackend::MetalF32 ? 1e-3 : 1e-6) * (1.0 + want);
+    if (!ok) std::cout << "    " << body << "    certified at " << v.result.objective << ", best " << want << "\n";
+    return ok;
+  };
+  for (EvalBackend be : cpu_and_metal()) {
+    CHECK(best_reply("@[x: R] (^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-500)/30)^2)) st y >= 0, y <= 1000", 2.0, be));
+    CHECK(best_reply("@[x: R] (^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-50)/10)^2)) st y >= 0, y <= 100", 2.0, be));
+    // no bounds: the scan near the answer
+    CHECK(best_reply("@[x: R] ^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-5)/0.3)^2)", 2.0, be));
+  }
+  // 0.45: no point of the scan is above the answer there, but a climb from one is
+  for (const char* w : {"0.45", "1", "3", "10", "100", "300"}) {
+    const double at0 = std::exp(-std::pow(500.0 / std::stod(w), 2));
+    CHECK(at0 < 0.07);
+    CHECK(best_reply(std::string("@[x: R] (^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-500)/") + w +
+                     ")^2)) st y >= 0, y <= 1000", 2.0, EvalBackend::CpuRef));
+  }
+  {
+    double best = 0.0;  // max over [0, 200] of 0.01 y sin y + exp(-y)
+    for (int k = 0; k <= 2000000; ++k) {
+      const double y = 1e-4 * k;
+      best = std::max(best, 0.01 * y * std::sin(y) + std::exp(-y));
+    }
+    CHECK(best_reply("@[x: R] (^[y: R] x^2 + 0.01*y*sin(y) + exp(0-y)) st y >= 0, y <= 200", best,
+                     EvalBackend::CpuRef));
+  }
+  // two inner unknowns: random points of the whole box
+  CHECK(best_reply("@[x: R] (^[y: [2]] x^2 + exp(0-(y . y)) + 2*exp(0-((y[0]-50)^2 + (y[1]-50)^2)/900)) "
+                   "st y >= 0, y <= 100", 2.0, EvalBackend::CpuRef));
+
+  // what a game cannot take is refused by name
+  auto refused = [&](const std::string& src, const std::string& saying) {
+    const Verdict v = verdict_of(src, "f", EvalBackend::CpuRef);
+    const bool ok = v.status == "refused" && v.why.find(saying) != std::string::npos;
+    if (!ok) std::cout << "    " << src << "    gave " << v.status << " " << v.why << "\n";
+    return ok;
+  };
+  CHECK(refused("f = @[x: R] ^[y: R] x^2 - y^2 + x*y st y <= x\n", "y <= x"));
+  CHECK(refused("f = @[x: R] ^[y: R] x^2 - y^2 st x >= 2\n", "x >= 2"));
+  CHECK(refused("f = @[x: R] ^[y: [2]] x^2 - y . y st y[0] >= 1\n", "y[0] >= 1"));
+  CHECK(refused("f = @[x: R] ^[y: R] x^2 - y^2 st y >= 2, y <= 1\n", "leave it no value"));
+  CHECK(refused("f = @[x: R] ^[y: R] x*y + ?w^2\n", "?w"));
+  CHECK(refused("f = @[x: R] ^[x: R] (x - 1)^2\n", "rename one"));
+  CHECK(refused("f = @[x: R] ^[y: R] x^2 - y^2\nf via gda(0.05, 50) >> eg(0.05, 50)\n", "not a chain"));
+  CHECK(refused("f = @[x: R] ^[y: R] x^2 - y^2\nf via eg(0.05, 50) seeds 0..2\n", "one seed"));
+  // a bound that is no number, or that is another unknown
+  CHECK(refused("z = 0/0\nf = @[x: R] (x - 1)^2 st x >= z\n", "not a number"));
+  CHECK(refused("x = 5\nf = @[x: R, y >= x] x^2 + y^2\n", "'x' is an unknown here"));
+
+  // Generated games against the referee.
+  std::mt19937_64 rng(20261229);
+  std::uniform_real_distribution<double> u(-3.0, 3.0);
+  auto tenth = [&]() { return std::round(10.0 * u(rng)) / 10.0; };
+  int certified = 0;
+  for (int k = 0; k < 150; ++k) {
+    QuadGame q{tenth(), tenth(), tenth(), tenth(), tenth()};
+    if (k % 5 == 0) q.b = 0.0;
+    std::string st;
+    const int shape = k % 4;
+    if (shape == 1 || shape == 3) {
+      q.hi = tenth();
+      st = "y <= " + coef(q.hi);
+    }
+    if (shape == 2 || shape == 3) {
+      q.lo = (shape == 3 ? q.hi : tenth()) - 1.5;
+      st += (st.empty() ? "" : ", ") + ("y >= " + coef(q.lo));
+    }
+    const bool inside = k % 3 != 0;
+    std::string src = "f = @[x: R] (^[y: R] " + quad_src(q);
+    if (st.empty()) src += ")\n";
+    else src += inside ? " st " + st + ")\n" : ") st " + st + "\n";
+    const Verdict v = verdict_of(src, "f", EvalBackend::CpuRef);
+    if (!v.certified()) continue;
+    ++certified;
+    const double x = v.result.params[0].values[0], y = v.result.params[1].values[0];
+    std::string fault = q.fault(x, v.result.objective, 1e-6);
+    if (y < q.lo - 1e-9 || y > q.hi + 1e-9) fault = "y is out of its bounds";
+    if (!fault.empty()) std::cout << "    " << src << "    at x = " << x << ", y = " << y << ": " << fault << "\n";
+    CHECK(fault.empty());
+  }
+  std::cout << "    " << certified << " of 150 generated games certified, all of them right\n";
+  CHECK(certified >= 30);
+}
+
+// A selection inside an expression is solved by a rule that is exact for a
+// quadratic with an optimum. Elsewhere it is refused; it used to give a number.
+void test_a_selection_inside_another_is_certified_only_where_solved() {
+  for (EvalBackend be : cpu_and_metal()) {
+    const double tol = be == EvalBackend::MetalF32 ? 1e-3 : 1e-7;
+    auto refused = [&](const std::string& src, const char* saying) {
+      const Verdict v = verdict_of(src, "f", be);
+      const bool ok = v.status == "refused" && v.why.find(saying) != std::string::npos;
+      if (!ok) std::cout << "    " << src << "    gave " << v.status << " " << v.why << "\n";
+      return ok;
+    };
+    CHECK(refused("f = 1 + (max[y: R] y^2)\n", "max[y]"));
+    CHECK(refused("f = 3 + (min[y: R] y^4 - y)\n", "min[y]"));
+    CHECK(refused("f = @[x: R] x^2 + (max[y: R] x*y + y^2)\n", "max[y]"));
+    CHECK(refused("f = @[x: R] (x - 1)^2 + (min[y: R] (y - 2)^4 + x*y)\n", "min[y]"));
+    CHECK(refused("f = @[x: R] (x - 1)^2 + (min[y: R] y)\n", "min[y]"));
+    // quadratic on one side of the answer, or near it, and not further out
+    for (const char* inner : {"0 - y^2 + 6*relu(y - 1.2)", "0 - y^2 + 6*relu(0 - y - 1.2)",
+                              "max(0 - y^2, 3 - (y - 4)^2)", "max(0 - y^2, 3 - (y + 4)^2)",
+                              "0 - y^2 + 20*exp(0 - 2*(y - 3)^2)", "0 - y^2 + 20*exp(0 - 2*(y + 3)^2)",
+                              "0 - y^2 + 3*relu(y - 200)^2", "0 - y^2 + 3*relu(0 - y - 200)^2"}) {
+      CHECK(refused(std::string("f = 1 + (max[y: R] ") + inner + ")\n", "max[y]"));
+      CHECK(refused(std::string("f = @[x: R] (x - 1)^2 + (max[y: R] ") + inner + ")\n", "max[y]"));
+    }
+    CHECK(refused("f = 1 + (min[y: R] 1.27*y^2 - 1.71*relu(y - 1.48)^2)\n", "min[y]"));
+    for (const char* side : {"y[0] - 1.2", "0 - y[0] - 1.2", "y[1] - 1.2", "0 - y[1] - 1.2",
+                             "y[0] + y[1] - 1.2", "0 - y[0] - y[1] - 1.2"}) {
+      CHECK(refused(std::string("f = 1 + (max[y: [2]] 0 - y[0]^2 - y[1]^2 + 6*relu(") + side + "))\n",
+                    "max[y]"));
+    }
+    CHECK(refused("f = @[x: R] ((@[y: [2]] y[0]*y[1] + x*y[0]) . [1, 1]) + x^2\n", "argmin[y]"));
+
+    auto ok = verdict_of("f = @[x: R] (x - 1)^2 + (min[y: [2]] (y[0] - x)^2 + 3 y[1]^2 + y[1])\n", "f", be);
+    CHECK(ok.status == "stationary");
+    CHECK_NEAR(ok.result.params[0].values[0], 1.0, tol);
+    CHECK_NEAR(ok.result.objective, -1.0 / 12.0, tol);
+    auto value = verdict_of("f = 1 + (max[y: R] 3 y - y^2)\n", "f", be);
+    CHECK(value.status == "evaluated");
+    CHECK_NEAR(value.result.value[0], 3.25, tol);
+  }
+
+  std::mt19937_64 rng(7);
+  std::uniform_real_distribution<double> u(-3.0, 3.0);
+  auto tenth = [&]() { return std::round(10.0 * u(rng)) / 10.0; };
+  int certified = 0;
+  for (int k = 0; k < 80; ++k) {
+    QuadGame q{tenth(), tenth(), tenth(), tenth(), tenth()};
+    // `0 +` keeps it an expression with a selection inside, not a game
+    const std::string src = "f = @[x: R] 0 + (max[y: R] " + quad_src(q) + ")\n";
+    const Verdict v = verdict_of(src, "f", EvalBackend::CpuRef);
+    if (!v.certified()) continue;
+    ++certified;
+    const std::string fault = q.fault(v.result.params[0].values[0], v.result.objective, 1e-6);
+    if (!fault.empty()) std::cout << "    " << src << "    " << fault << "\n";
+    CHECK(fault.empty());
+  }
+  std::cout << "    " << certified << " of 80 generated inner selections certified, all of them right\n";
+  CHECK(certified >= 15);
+}
+
 void test_a_real_subscript_is_refused_as_in_sel() {
   auto run = [](const std::string& body, const char* name) {
     LowerOptions lo;
@@ -4342,6 +4620,10 @@ int main() {
     run_test("L-BFGS finishes sel's kan in its budget", test_lbfgs_finishes_sels_kan_in_its_budget);
     run_test("Running a program leaves the caller's data as it was",
              test_execute_keeps_the_callers_data);
+    run_test("A min-max answer is certified only where it is one",
+             test_a_min_max_answer_is_certified_only_where_it_is_one);
+    run_test("A selection inside another is certified only where it was solved",
+             test_a_selection_inside_another_is_certified_only_where_solved);
     run_test("A real subscript is refused, as in sel", test_a_real_subscript_is_refused_as_in_sel);
     run_test("Review findings agree with sel", test_review_findings_agree_with_sel);
     run_test("A status does not claim what was not found",
