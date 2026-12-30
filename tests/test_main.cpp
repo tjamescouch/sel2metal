@@ -3166,6 +3166,40 @@ void test_a_min_max_answer_is_certified_only_where_it_is_one() {
     CHECK_NEAR(turned.result.objective, 0.5, tol);
   }
 
+  // A better reply far from the answer, in a box much wider than the answer is
+  // large. Only the scan can find these: the probes around y = 0 step over them.
+  auto best_reply = [&](const std::string& body, double want, EvalBackend be) {
+    const Verdict v = verdict_of("f = " + body + "\n", "f", be);
+    const bool ok = !v.certified() ||
+                    std::abs(v.result.objective - want) <= (be == EvalBackend::MetalF32 ? 1e-3 : 1e-6) * (1.0 + want);
+    if (!ok) std::cout << "    " << body << "    certified at " << v.result.objective << ", best " << want << "\n";
+    return ok;
+  };
+  for (EvalBackend be : cpu_and_metal()) {
+    CHECK(best_reply("@[x: R] (^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-500)/30)^2)) st y >= 0, y <= 1000", 2.0, be));
+    CHECK(best_reply("@[x: R] (^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-50)/10)^2)) st y >= 0, y <= 100", 2.0, be));
+    // no bounds: the scan near the answer
+    CHECK(best_reply("@[x: R] ^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-5)/0.3)^2)", 2.0, be));
+  }
+  for (const char* w : {"1", "3", "10", "100", "300"}) {
+    const double at0 = std::exp(-std::pow(500.0 / std::stod(w), 2));
+    CHECK(at0 < 0.07);
+    CHECK(best_reply(std::string("@[x: R] (^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-500)/") + w +
+                     ")^2)) st y >= 0, y <= 1000", 2.0, EvalBackend::CpuRef));
+  }
+  {
+    double best = 0.0;  // max over [0, 200] of 0.01 y sin y + exp(-y)
+    for (int k = 0; k <= 2000000; ++k) {
+      const double y = 1e-4 * k;
+      best = std::max(best, 0.01 * y * std::sin(y) + std::exp(-y));
+    }
+    CHECK(best_reply("@[x: R] (^[y: R] x^2 + 0.01*y*sin(y) + exp(0-y)) st y >= 0, y <= 200", best,
+                     EvalBackend::CpuRef));
+  }
+  // two inner unknowns: random points of the whole box
+  CHECK(best_reply("@[x: R] (^[y: [2]] x^2 + exp(0-(y . y)) + 2*exp(0-((y[0]-50)^2 + (y[1]-50)^2)/900)) "
+                   "st y >= 0, y <= 100", 2.0, EvalBackend::CpuRef));
+
   // what a game cannot take is refused by name
   auto refused = [&](const std::string& src, const std::string& saying) {
     const Verdict v = verdict_of(src, "f", EvalBackend::CpuRef);

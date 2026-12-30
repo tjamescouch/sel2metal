@@ -20,15 +20,20 @@ executes compiled tensor ssa graphs across metal, cuda, webgpu, portable c++ cpu
   \arg\min_{x \ge 1}\ \max_{y \ge 0}\ x y - y^2 + x^2
   ```
   `@[x >= 1] ^[y >= 0] x*y - y^2 + x^2` gives `x = 1`, `y = 0.5`
-- report a min-max answer as `stationary` only where the inner player has no better reply and the outer player no better move against the inner player's best reply; otherwise report `refuted`, `not converged` or `not finite`, with the reason in `note`. the check searches: near the answer for both players, and over the whole box (or outward from the answer where there is none) for the inner one. a best reply that moves with the outer choice counts:
+- report a min-max answer as `stationary` only where the inner player has no better reply and the outer player no better move against the inner player's best reply; otherwise report `refuted`, `not converged` or `not finite`, with the reason in `note`. the check is a search for a counterexample. it tries:
+  - for the inner player, both ways along each unknown (32 of them at most) and 16 random directions, from 1/1000 of the answer's size (3/100 on float32) to a million times it, inside its bounds
+  - for the inner player, a scan of ten times the answer's size each way, and a scan from the lower to the upper bound of every unknown that has both. one unknown: 400 evenly spaced points near, 1000 over the box, and a climb from the highest peaks between them. several: 256 random points a scan, or 32 beyond 8 unknowns
+  - for the outer player, steps of up to 1/100 of the answer's size (1/10 on float32), the inner player replying again at each
+
+  "size" is the largest entry of that player's answer, and at least 1. [partial: a search can miss, and the answer is then `stationary` and wrong. it can miss: a peak narrower than the spacing of the points; without both bounds, a peak more than ten times the answer's size away, unless one of the steps lands on it; with two or more inner unknowns, a peak that takes up a small part of the box; an outer move better only further away than its steps, so the outer answer is a local one. in the other direction, a slow finish on bounded games leaves about 2% of right answers `not converged` or `refuted`]. a best reply that moves with the outer choice counts:
   ```math
   \arg\min_{x \in \mathbb{R}}\ \max_{y \in \mathbb{R}}\ 4 x y - x^2 - 2 y^2
   ```
   `@[x: R] ^[y: R] 4*x*y - x^2 - 2*y^2` is `stationary` at `x = 0`
-- never report a min-max answer as `stationary` where either player sits at the wrong kind of point: the maximizer at a minimum, or the minimizer at a maximum
+- never report a min-max answer as `stationary` where either player sits at the wrong kind of point: the maximizer at a minimum, or the minimizer at a maximum [partial: held as far as the search above sees; a curvature below its threshold, or in many unknowns one that no tried direction meets, is missed]
 - refuse every other constraint on a min-max game by name, and with it a variable that belongs to neither player (`?w`), one name used by both players, a chain of solvers, and a range of seeds
 - refuse by name a bound that is not a number, and a binder bound that reads another unknown, such as `y >= x` beside an unknown `x`
-- certify a target with a selection inside it only where that inner selection was solved: its objective is quadratic in its unknowns and has an optimum, checked around the inner answer. refuse the rest by name:
+- certify a target with a selection inside it only where that inner selection was solved: its objective is quadratic in its unknowns and has an optimum [partial: this is sampled, not proved: the gradient is compared with a quadratic's at four random steps, 1/10 to 30 times the inner answer's size,, at the target's final point, so a departure that vanishes at those points or lies further out is missed]. refuse the rest by name:
   ```math
   1 + \max_{y \in \mathbb{R}} y^2 \qquad\qquad 3 + \min_{y \in \mathbb{R}} \left(y^4 - y\right)
   ```

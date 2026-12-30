@@ -3286,30 +3286,51 @@ class GameChecker {
         }
       }
     }
-    // a scan of the box (of ten times the answer's size where there is none)
+    // A scan near the answer, ten times its size each way, and one of the whole
+    // box: along each unknown with both bounds, from the one to the other.
     {
       const size_t ny = n - nx;
-      const int count = ny == 1 ? 400 : (ny <= 8 ? 256 : 32);
-      std::uniform_real_distribution<double> u(0.0, 1.0);
-      std::vector<Probed> g;
-      for (int k = 0; k < count; ++k) {
-        std::vector<double> zp = z;
-        for (size_t i = nx; i < n; ++i) {
-          const double lo = std::max(lower(i), std::min(z[i], upper(i)) - 10.0 * base_y);
-          const double hi = std::min(upper(i), std::max(z[i], lower(i)) + 10.0 * base_y);
-          const double t = ny == 1 ? static_cast<double>(k) / (count - 1) : u(rng);
-          zp[i] = lo + t * (hi - lo);
-        }
-        const double f = value(zp);
-        if (std::isfinite(f)) g.push_back({std::move(zp), f});
+      bool wider = false;  // the box reaches past the near scan
+      std::vector<double> near_lo(n), near_hi(n), box_lo(n), box_hi(n);
+      for (size_t i = nx; i < n; ++i) {
+        near_lo[i] = std::max(lower(i), std::min(z[i], upper(i)) - 10.0 * base_y);
+        near_hi[i] = std::min(upper(i), std::max(z[i], lower(i)) + 10.0 * base_y);
+        const bool boxed = std::isfinite(lower(i)) && std::isfinite(upper(i));
+        box_lo[i] = boxed ? lower(i) : near_lo[i];
+        box_hi[i] = boxed ? upper(i) : near_hi[i];
+        wider = wider || box_lo[i] < near_lo[i] || box_hi[i] > near_hi[i];
       }
-      const double sp = spread(g, f0);
-      for (const Probed& p : g) {
-        if (p.f - f0 > std::max({(f32 ? 1e-5 : 1e-9) * sp, floor, 10.0 * flat, rounding(f0, p.f)})) {
-          return higher_y(p.z);
+      std::uniform_real_distribution<double> u(0.0, 1.0);
+      std::vector<std::vector<double>> peaks;  // where a scan along one unknown turns down
+      std::vector<double> peak_f;
+      for (int whole = 0; whole < (wider ? 2 : 1); ++whole) {
+        const auto& lo = whole ? box_lo : near_lo;
+        const auto& hi = whole ? box_hi : near_hi;
+        const int count = ny == 1 ? (whole ? 1000 : 400) : (ny <= 8 ? 256 : 32);
+        std::vector<Probed> g;
+        for (int k = 0; k < count; ++k) {
+          std::vector<double> zp = z;
+          for (size_t i = nx; i < n; ++i) {
+            const double t = ny == 1 ? static_cast<double>(k) / (count - 1) : u(rng);
+            zp[i] = lo[i] + t * (hi[i] - lo[i]);
+          }
+          const double f = value(zp);
+          if (std::isfinite(f)) g.push_back({std::move(zp), f});
+          else if (f > 0.0) return higher_y(zp);
         }
-        starts.push_back(p.z);
-        start_f.push_back(p.f);
+        const double sp = spread(g, f0);
+        for (size_t k = 0; k < g.size(); ++k) {
+          const Probed& p = g[k];
+          if (p.f - f0 > std::max({(f32 ? 1e-5 : 1e-9) * sp, floor, 10.0 * flat, rounding(f0, p.f)})) {
+            return higher_y(p.z);
+          }
+          starts.push_back(p.z);
+          start_f.push_back(p.f);
+          if (ny == 1 && k > 0 && k + 1 < g.size() && p.f > g[k - 1].f && p.f >= g[k + 1].f) {
+            peaks.push_back(p.z);
+            peak_f.push_back(p.f);
+          }
+        }
       }
       // and uphill from the best of what was seen, for a narrow peak
       std::vector<size_t> order(starts.size());
@@ -3319,6 +3340,15 @@ class GameChecker {
       const double goal = f0 + std::max({(f32 ? 1e-5 : 1e-7) * (1.0 + std::abs(f0)), floor});
       for (size_t k = 0; k < order.size() && k < 24; k += 4) {
         std::vector<double> zp = starts[order[k]];
+        if (raise_y(zp, goal) == Raise::reached) return higher_y(zp);
+      }
+      // the best starts can all sit on the answer's own hill, so the highest of
+      // the scan's other peaks are climbed too
+      order.resize(peaks.size());
+      std::iota(order.begin(), order.end(), size_t{0});
+      std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return peak_f[a] > peak_f[b]; });
+      for (size_t k = 0; k < order.size() && k < 8; ++k) {
+        std::vector<double> zp = peaks[order[k]];
         if (raise_y(zp, goal) == Raise::reached) return higher_y(zp);
       }
     }
