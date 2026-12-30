@@ -3134,6 +3134,8 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
   // than u has coefficients, and what is left is the error of the grid, which
   // rounding does not bound. Those equations keep sel's 1e-6. One that no
   // function takes part in is held to its own rounding, as everywhere else.
+  // Asked where a seed's solve ends: elsewhere an equation may be undefined, and
+  // nan differs from nan. Only a residual within 1e-6, so a number, uses it.
   std::vector<char> on_grid(m, 0);
   auto find_grid_equations = [&](const std::vector<double>& at, const std::vector<double>& at_r) {
     std::mt19937_64 rng(1);
@@ -3192,7 +3194,6 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
   bool ok = false, spent = true;
   std::vector<double> r = residual(x);
   if (r.size() != m) throw std::runtime_error("via root: residual size mismatch");
-  if (seed == seed_lo) find_grid_equations(x, r);
   int it = 0;
   int rank = -1;
   for (it = 1; it <= max_iter; ++it) {
@@ -3249,7 +3250,10 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
     }
   }
   bool grid = false;  // a root only up to the grid's error
-  if (!ok) ok = grid = at_rounding(x, r, false);
+  if (!ok) {
+    find_grid_equations(x, r);
+    ok = grid = at_rounding(x, r, false);
+  }
   it = std::min(it, max_iter);
   double seed_viol = 0.0;
   for (double e : r) seed_viol = std::max(seed_viol, std::abs(e));

@@ -2676,6 +2676,14 @@ void test_a_near_miss_is_not_a_root() {
       CHECK(on_grid("u'(t) = 0, u(0) = 1, u(3) = 1.0001", "").status == "not a root");
       CHECK(on_grid(ode + ", p^2 + 0.0000001 = 0", ", p: R").status == "not a root");
       CHECK(on_grid(ode + ", p = 0.25", ", p: R").status == "root");
+      // ... also where that equation is undefined at the first seed's start, log(p) at p < 0
+      auto from_seeds = [&](const std::string& eq) {
+        return execute_sel_program("r = @[u: 0..3 -> R, p: R] 0 st u'(t) + u(t) = 0, u(0) = 1, " + eq +
+                                       "\nr via root disc u: cheb(16) seeds 3..9\n",
+                                   {}, target_opts("r"), ro).at(0).status;
+      };
+      CHECK(from_seeds("log(p)^2 + 0.0000001 = 0") == "not a root");
+      CHECK(from_seeds("log(p) = 0.5") == "root");
     }
     // stopped where the slope still promises a root
     CHECK(status("@[x: R] 0 st x^2 + 0.0000001 = 0", "(5) start x: 0.01") == "not a root");

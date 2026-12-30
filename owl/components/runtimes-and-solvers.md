@@ -46,6 +46,10 @@ depends on:
   x^2 + 10^{-6} = 0
   ```
   `x^2 + 1e-6 = 0` at `x = 0`
-- the equations a function unknown (`u: 0..3 -> R`) takes part in need only `1e-6`, as in `sel`: they are asked at more points than `u` has coefficients, so what is left is the grid's error and not rounding. the note then gives the largest residual and says that this is the rule used. an equation beside them that no function takes part in is still held to its own rounding [partial: conditions on a function that miss each other by less than `1e-6` are called a `root`]
+- the equations a function unknown (`u: 0..3 -> R`) takes part in need only `1e-6`, as in `sel`: they are asked at more points than `u` has coefficients, so what is left is the grid's error and not rounding. the note then gives the largest residual and says that this is the rule used. an equation beside them that no function takes part in is still held to its own rounding, whatever the seeds start from [partial: whatever misses by less than `1e-6` is called a `root`: conditions on a function that contradict each other by less, equations scaled down, and an equation of the function that has no solution. with `u(0) = 1` and `u(3) = 1` beside the first, and nothing beside the second, both of these are]
+  ```math
+  10^{-8}\,(u'(t) - 1) = 0 \qquad\qquad u(t)^2 + 10^{-7} = 0
+  ```
+  `0.00000001*(u'(t) - 1) = 0` and `u(t)^2 + 0.0000001 = 0`
 - two limits of the rounding rule: on `metal-f32` a miss below float32's rounding cannot be seen, so `x^2 + 2e-14 = 0` is a `root` there; and a real root is `not a root` when a small `n` in `via root(n)` ends the solve before it is reached. rows of very different sizes are weighed alike in a last step, which counts only if it reaches rounding
 - the rules for required GPUs and for agreement between backends are in [constraints](../constraints.md)
