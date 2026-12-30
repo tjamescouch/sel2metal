@@ -163,19 +163,27 @@ EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
         "built with FORCE_GPU_COMPUTATION, but no Metal or CUDA GPU is available to this process");
   }
   if (opts.backend == EvalBackend::CpuRef) {
-    throw std::runtime_error(
+    throw RefuseError(
         "built with FORCE_GPU_COMPUTATION: the CPU backend is not available in this build");
   }
-  if (has_metal) {
-    return opts.backend == EvalBackend::MetalF32 ? EvalBackend::MetalF32 : EvalBackend::MetalDF64;
+  // the backend asked for, or a refusal: never another one in its place
+  const bool wants_metal =
+      opts.backend == EvalBackend::MetalF32 || opts.backend == EvalBackend::MetalDF64;
+  const bool wants_cuda =
+      opts.backend == EvalBackend::CudaF64 || opts.backend == EvalBackend::CudaDF64 ||
+      opts.backend == EvalBackend::CudaF32 || opts.backend == EvalBackend::CudaTC;
+  if ((wants_metal && !has_metal) || (wants_cuda && !has_cuda) ||
+      (opts.backend == EvalBackend::WebGpuF32 && !webgpu_available())) {
+    throw RefuseError("built with FORCE_GPU_COMPUTATION: " + backend_name(opts.backend) +
+                      " is not available here");
   }
-  if (opts.backend == EvalBackend::CudaTC) return EvalBackend::CudaTC;
-  if (opts.backend == EvalBackend::CudaF32 || opts.backend == EvalBackend::MetalF32) {
-    return EvalBackend::CudaF32;
-  }
-  if (opts.backend == EvalBackend::CudaDF64) return EvalBackend::CudaDF64;
-  return EvalBackend::CudaF64;
+  if (wants_metal || wants_cuda || opts.backend == EvalBackend::WebGpuF32) return opts.backend;
+  return has_metal ? EvalBackend::MetalDF64 : EvalBackend::CudaF64;
 #else
+  if (opts.require_gpu && opts.backend == EvalBackend::CpuRef) {
+    throw RefuseError("a GPU is required (--require-gpu or SEL2METAL_REQUIRE_GPU=1), and --backend "
+                      "cpu asks for the CPU; drop one of the two");
+  }
   if (opts.require_gpu && !has_any_gpu) {
     throw std::runtime_error(
         "GPU required (SEL2METAL_REQUIRE_GPU=1 or --require-gpu), "
@@ -183,6 +191,10 @@ EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
   }
   if (opts.backend == EvalBackend::MetalDF64 || opts.backend == EvalBackend::MetalF32) {
     if (!has_metal) {
+      if (metal_device_name().rfind("none: built without", 0) == 0) {
+        throw RefuseError("this build has no Metal backend (it was made with PORTABLE=1); "
+                          "use --backend cpu");
+      }
       throw std::runtime_error("Requested " + backend_name(opts.backend) +
                                ", but Metal GPU is unavailable in this process sandbox");
     }
@@ -224,6 +236,17 @@ EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
   return should_auto_use_metal(g, has_serial_hessian_probes) ? EvalBackend::CudaF64
                                                              : EvalBackend::CpuRef;
 #endif
+}
+
+// Every backend but the two float64 ones has float32's range, double-float
+// included: its low half adds digits, not range.
+bool has_float32_range(EvalBackend b) {
+  return b != EvalBackend::CpuRef && b != EvalBackend::CudaF64;
+}
+
+std::string range_advice(EvalBackend b) {
+  return backend_name(b) + " holds magnitudes up to 3.4e38, float32's range; --backend cpu or "
+         "cuda-f64 holds 1.8e308";
 }
 
 class GraphRunner {
@@ -3069,6 +3092,33 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
     return true;
   };
 
+  // p = argmin ||J p + r|| of smallest norm, and what it leaves, J p + r
+  auto least_squares_step = [&](const std::vector<double>& J, const std::vector<double>& at_r,
+                                std::vector<double>& p, std::vector<double>& left) {
+    __LAPACK_int mm = static_cast<__LAPACK_int>(m), nn = static_cast<__LAPACK_int>(N), nrhs = 1;
+    __LAPACK_int ldb = std::max(mm, nn), lrank = 0, lwork = -1, info = 0, iwq = 0;
+    std::vector<double> A(m * N), b(static_cast<size_t>(ldb), 0.0), sv(std::min(m, N));
+    for (size_t i = 0; i < m; ++i) {
+      for (size_t j = 0; j < N; ++j) A[j * m + i] = J[i * N + j];
+      b[i] = -at_r[i];
+    }
+    double rcond = -1.0, wq = 0.0;
+    dgelsd_(&mm, &nn, &nrhs, A.data(), &mm, b.data(), &ldb, sv.data(), &rcond, &lrank, &wq, &lwork,
+            &iwq, &info);
+    lwork = std::max<__LAPACK_int>(1, static_cast<__LAPACK_int>(wq));
+    std::vector<double> work(static_cast<size_t>(lwork));
+    std::vector<__LAPACK_int> iwork(static_cast<size_t>(std::max<__LAPACK_int>(1, iwq)));
+    dgelsd_(&mm, &nn, &nrhs, A.data(), &mm, b.data(), &ldb, sv.data(), &rcond, &lrank, work.data(),
+            &lwork, iwork.data(), &info);
+    if (info != 0) return -1;
+    p.assign(b.begin(), b.begin() + static_cast<ptrdiff_t>(N));
+    left = at_r;
+    for (size_t i = 0; i < m; ++i) {
+      for (size_t j = 0; j < N; ++j) left[i] += J[i * N + j] * p[j];
+    }
+    return static_cast<int>(lrank);
+  };
+
   const int max_iter = (!target.strategy.stages.empty() && target.strategy.stages[0].steps > 0)
                            ? target.strategy.stages[0].steps
                            : 100;
@@ -3087,28 +3137,10 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
   for (it = 1; it <= max_iter; ++it) {
     std::vector<double> J = eval_eq_jacobian(runner, layout, x, m, 0);  // row-major [m x N]
     if (!all_finite(J)) break;
-    // minimum-norm least-squares step p = argmin ||J p + r||
-    __LAPACK_int mm = static_cast<__LAPACK_int>(m), nn = static_cast<__LAPACK_int>(N), nrhs = 1;
-    __LAPACK_int ldb = std::max(mm, nn);
-    std::vector<double> A(m * N);
-    for (size_t i = 0; i < m; ++i) {
-      for (size_t j = 0; j < N; ++j) A[j * m + i] = J[i * N + j];
-    }
-    std::vector<double> b(static_cast<size_t>(ldb), 0.0);
-    for (size_t i = 0; i < m; ++i) b[i] = -r[i];
-    std::vector<double> sv(std::min(m, N));
-    double rcond = -1.0, wq = 0.0;
-    __LAPACK_int lrank = 0, lwork = -1, info = 0, iwq = 0;
-    dgelsd_(&mm, &nn, &nrhs, A.data(), &mm, b.data(), &ldb, sv.data(), &rcond, &lrank, &wq, &lwork,
-            &iwq, &info);
-    lwork = std::max<__LAPACK_int>(1, static_cast<__LAPACK_int>(wq));
-    std::vector<double> work(static_cast<size_t>(lwork));
-    std::vector<__LAPACK_int> iwork(static_cast<size_t>(std::max<__LAPACK_int>(1, iwq)));
-    dgelsd_(&mm, &nn, &nrhs, A.data(), &mm, b.data(), &ldb, sv.data(), &rcond, &lrank, work.data(),
-            &lwork, iwork.data(), &info);
-    if (info != 0) break;
-    rank = static_cast<int>(lrank);
-    std::vector<double> p(b.begin(), b.begin() + static_cast<ptrdiff_t>(N));
+    std::vector<double> p, left;
+    const int lrank = least_squares_step(J, r, p, left);
+    if (lrank < 0) break;
+    rank = lrank;
 
     const double n0 = norm2(r);
     double t = 1.0;
@@ -3156,7 +3188,32 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
   const bool stationary = std::isfinite(slope) && slope <= 1e-6;
   double viol = 0.0;
   for (double e : r) viol = std::max(viol, std::abs(e));
-  const bool converged = viol <= 1e-6;  // sel's PRECISION.viol_tol in float64
+  // sel's PRECISION.viol_tol in float64. It alone passes a near miss: the
+  // residual of x^2 + 1e-6 is 1e-6 at x = 0, and nowhere less. So a residual
+  // above rounding must also be one a small step takes away.
+  bool converged = viol <= 1e-6;
+  if (converged && viol > 0.0) {
+    const double ulp = is_f32_backend(runner.resolved)
+                           ? static_cast<double>(std::numeric_limits<float>::epsilon())
+                       : is_df64_backend(runner.resolved) ? 0x1p-46
+                                                          : std::numeric_limits<double>::epsilon();
+    double noise = 0.0;  // how far the residual moves when x does by a few units in the last place
+    std::mt19937_64 rng(0);
+    std::uniform_real_distribution<double> u(-1.0, 1.0);
+    for (int k = 0; k < 8; ++k) {
+      std::vector<double> near = x;
+      for (double& v : near) v += 4.0 * ulp * u(rng) * std::max(1.0, std::abs(v));
+      const std::vector<double> rn = residual(near);
+      for (size_t i = 0; i < m && i < rn.size(); ++i) {
+        noise = std::max(noise, std::abs(rn[i] - r[i]));
+      }
+    }
+    if (viol > 8.0 * noise) {
+      std::vector<double> p, left;
+      converged = all_finite(J) && least_squares_step(J, r, p, left) > 0 &&
+                  norm2(left) <= 0.5 * norm2(r) && norm2(p) <= 1e-2 * (1.0 + norm2(x));
+    }
+  }
 
   TargetResult res;
   res.name = target.name;
@@ -3791,6 +3848,28 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
     res.eval_calls = runner.calls;
     res.value_shape = target.forward_graph.node(target.primary_output).shape;
     res.value = std::move(outs[0]);
+    // A value that is not finite may be the program's own (the square root of a
+    // negative number) or this backend's overflow. The float64 reference tells.
+    const auto not_finite = [](double v) { return !std::isfinite(v); };
+    if (has_float32_range(runner.resolved) &&
+        std::any_of(res.value.begin(), res.value.end(), not_finite)) {
+#ifdef FORCE_GPU_COMPUTATION
+      // no CPU to ask in this build
+      res.status = "not finite";
+      res.note = "undefined, or out of range: " + range_advice(runner.resolved);
+#else
+      const std::vector<double> ref = execute_ir_cpu(target.forward_graph, in).at(0);
+      for (size_t i = 0; i < res.value.size(); ++i) {
+        const double got = res.value[i], want = ref.at(i);
+        if (std::isfinite(got) || got == want || (std::isnan(got) && std::isnan(want))) continue;
+        std::ostringstream why;
+        why << "'" << target.name << "' overflowed: a value is " << got << " on "
+            << backend_name(runner.resolved) << " and " << want << " in float64; "
+            << range_advice(runner.resolved);
+        throw RefuseError(why.str());
+      }
+#endif
+    }
     return res;
   }
 
@@ -3983,6 +4062,7 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
             << " at its starting point, so a gradient method cannot begin; it is probably "
                "undefined there (a log or a division at zero, or an overflow): shift the "
                "start or rewrite the objective";
+        if (has_float32_range(runner.resolved)) why << "; " << range_advice(runner.resolved);
         throw RefuseError(why.str());
       }
     }
@@ -4065,6 +4145,10 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
   // still fail where the solver stopped (x = 0 with x = 1).
   if (!std::isfinite(best_vg.raw_obj) || !std::isfinite(pg_inf) || !std::isfinite(c_viol)) {
     res.status = "not finite";
+    if (has_float32_range(runner.resolved)) {
+      if (!res.note.empty()) res.note += "; ";
+      res.note += "undefined, or out of range: " + range_advice(runner.resolved);
+    }
   } else if (layout.empty_box) {
     res.status = "infeasible";
   } else if (c_viol > 1e-6) {
