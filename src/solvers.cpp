@@ -3197,7 +3197,11 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
                            ? static_cast<double>(std::numeric_limits<float>::epsilon())
                        : is_df64_backend(runner.resolved) ? 0x1p-46
                                                           : std::numeric_limits<double>::epsilon();
-    double noise = 0.0;  // how far the residual moves when x does by a few units in the last place
+    // Each equation is held to its own rounding: how far its residual moves when
+    // x does by a few units in the last place. One equation's must not excuse
+    // another's miss. The step is taken, not only estimated: at x = 1e-4 the
+    // slope of x^2 + 1e-7 promises a root that is not there.
+    std::vector<double> noise(m, 0.0);
     std::mt19937_64 rng(0);
     std::uniform_real_distribution<double> u(-1.0, 1.0);
     for (int k = 0; k < 8; ++k) {
@@ -3205,13 +3209,26 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
       for (double& v : near) v += 4.0 * ulp * u(rng) * std::max(1.0, std::abs(v));
       const std::vector<double> rn = residual(near);
       for (size_t i = 0; i < m && i < rn.size(); ++i) {
-        noise = std::max(noise, std::abs(rn[i] - r[i]));
+        noise[i] = std::max(noise[i], std::abs(rn[i] - r[i]));
       }
     }
-    if (viol > 8.0 * noise) {
+    const double units = is_f32_backend(runner.resolved) ? 8.0 : 64.0;
+    std::vector<size_t> above;
+    for (size_t i = 0; i < m; ++i) {
+      if (!(std::abs(r[i]) <= units * noise[i])) above.push_back(i);
+    }
+    if (!above.empty()) {
       std::vector<double> p, left;
       converged = all_finite(J) && least_squares_step(J, r, p, left) > 0 &&
-                  norm2(left) <= 0.5 * norm2(r) && norm2(p) <= 1e-2 * (1.0 + norm2(x));
+                  norm2(p) <= 1e-2 * (1.0 + norm2(x));
+      if (converged) {
+        std::vector<double> to = x;
+        for (size_t j = 0; j < N; ++j) to[j] += p[j];
+        const std::vector<double> rt = residual(to);
+        for (size_t i : above) {
+          converged = converged && std::abs(rt[i]) <= std::max(0.5 * std::abs(r[i]), units * noise[i]);
+        }
+      }
     }
   }
 
@@ -3834,6 +3851,51 @@ void set_progress_observer(std::function<void(const Progress&)> observer) {
 }
 
 namespace {
+#ifndef FORCE_GPU_COMPUTATION
+// A value that overflowed on the way can still end finite: relu, min and tanh
+// turn the infinity or the nan into a plain wrong number, and on float32
+// max(nan, 1) is 1 whatever made the nan. Where the graph is
+// small enough that `auto` would have used the CPU, the float64 reference is
+// asked for every step, and the target is refused when a step left float32's
+// range and the value came out different, or a number came out of an undefined one.
+void refuse_hidden_overflow(const CompiledTarget& target, EvalBackend backend,
+                            const ExecutionInputs& in, const TargetResult& res) {
+  const IRGraph& g = target.forward_graph;
+  if (!has_float32_range(backend) || should_auto_use_metal(g, false)) return;
+  IRGraph steps = g;
+  for (size_t k = 0; k < g.nodes.size(); ++k) steps.outputs.push_back(static_cast<int>(k));
+  const auto all = execute_ir_cpu(steps, in);
+  const std::vector<double>& ref = all.at(0);
+  const double tol = is_df64_backend(backend) ? 1e-9 : 2e-4;
+  size_t worst = ref.size();
+  for (size_t i = 0; i < ref.size() && worst == ref.size(); ++i) {
+    const double got = res.value.at(i);
+    if (got == ref[i] || (std::isnan(got) && std::isnan(ref[i]))) continue;
+    if (!(std::abs(got - ref[i]) <= tol * std::max(1.0, std::abs(ref[i])))) worst = i;
+  }
+  if (worst == ref.size()) return;
+  if (std::isfinite(res.value[worst]) && !std::isfinite(ref[worst])) {
+    std::ostringstream why;
+    why << "'" << target.name << "' is " << ref[worst] << " in float64, and " << backend_name(backend)
+        << " gave " << res.value[worst] << ": an operation there (min and max do) drops a value "
+        << "that is not a number; use --backend cpu to see where it is undefined";
+    throw RefuseError(why.str());
+  }
+  double largest = 0.0;
+  for (size_t k = g.outputs.size(); k < all.size(); ++k) {
+    for (double v : all[k]) {
+      if (std::isfinite(v)) largest = std::max(largest, std::abs(v));
+    }
+  }
+  if (largest <= static_cast<double>(std::numeric_limits<float>::max())) return;
+  std::ostringstream why;
+  why << "'" << target.name << "' overflowed on the way: a step reaches " << largest
+      << ", and a value is " << res.value[worst] << " on " << backend_name(backend) << " and "
+      << ref[worst] << " in float64; " << range_advice(backend);
+  throw RefuseError(why.str());
+}
+#endif
+
 TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions& opts) {
   if (target.kind == TaskKind::Evaluate) {
     GraphRunner runner(target.forward_graph, opts);
@@ -3870,6 +3932,9 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
       }
 #endif
     }
+#ifndef FORCE_GPU_COMPUTATION
+    refuse_hidden_overflow(target, runner.resolved, in, res);
+#endif
     return res;
   }
 

@@ -2648,6 +2648,12 @@ void test_a_near_miss_is_not_a_root() {
     CHECK(status("@[x: R] 0 st x^2 + 0.0000003 = 0", " start x: 2.0") == "not a root");
     // two equations that miss each other by 4e-7, which is float32's rounding of a number near 1
     if (be != EvalBackend::MetalF32) CHECK(status("@[x: R] 0 st x = 0, x = 0.0000004", "") == "not a root");
+    // one equation's rounding does not excuse another's miss
+    CHECK(status("@[x: [2]] 0 st x[0] = 1, x[1]^2 + 0.000001 = 0", " start x: [1.0, 0.5]") == "not a root");
+    CHECK(status("@[x: [2]] 0 st 100000000*x[0] = 30000000, x[1]^2 + 0.0000001 = 0", "") == "not a root");
+    CHECK(status("@[x: [2]] 0 st x[0] = 100000, x[1]^2 + 0.0000000001 = 0", "") == "not a root");
+    // stopped where the slope still promises a root
+    CHECK(status("@[x: R] 0 st x^2 + 0.0000001 = 0", "(5) start x: 0.01") == "not a root");
     // and roots stay roots: double, triple, and more equations than unknowns
     CHECK(status("@[x: R] 0 st x^2 = 0", " start x: 1.0") == "root");
     CHECK(status("@[x: R] 0 st x^2 - 2*x + 1 = 0", " start x: 3.0") == "root");
@@ -2677,6 +2683,28 @@ void test_an_overflow_is_not_a_result() {
         const std::string why = refusal(src, "y", ro);
         CHECK(why.find("3.4e38") != std::string::npos && why.find("--backend cpu") != std::string::npos);
       }
+      // an overflow on the way that ends in a finite number
+      const std::string x = "x[i: 0..2] = 40*i + 20\n";
+      for (const char* body : {"+[i: 0..2] relu(0-exp(x[i])*0.5+exp(x[i]))",
+                               "+[i: 0..2] min(exp(x[i])/exp(x[i]-1), 7)",
+                               "+[i: 0..2] tanh(exp(x[i])/exp(x[i]+1))"}) {
+        const std::string way = refusal(x + "y = " + body + "\n", "y", ro);
+        if (way.empty()) std::cout << "    not refused: " << body << "\n";
+        CHECK(way.find("3.4e38") != std::string::npos && way.find("--backend cpu") != std::string::npos);
+      }
+      // float32's max and min drop a nan: the value is undefined, not 1
+      for (const char* body : {"max(sqrt(0 - 1), 1)", "min(0/0, 1)", "clamp(sqrt(0 - 1), 0, 1)"}) {
+        const std::string src = std::string("y = ") + body + "\n";
+        const std::string way = refusal(src, "y", ro);
+        if (be == EvalBackend::MetalF32) {
+          CHECK(way.find("--backend cpu") != std::string::npos);
+        } else {
+          CHECK(way.empty() && std::isnan(execute_sel_program(src, {}, target_opts("y"), ro).at(0).value[0]));
+        }
+      }
+      // a step past the range that changes nothing is no reason to refuse
+      auto small = execute_sel_program("y = 1 + 1/exp(100)\n", {}, target_opts("y"), ro).at(0);
+      CHECK(small.status == "evaluated" && std::abs(small.value[0] - 1.0) < 1e-6);
       const std::string why = refusal("f = @[x: R] exp(100 + x^2)\n", "f", ro);
       CHECK(why.find("3.4e38") != std::string::npos && why.find("--backend cpu") != std::string::npos);
       auto nan = execute_sel_program("y = sqrt(0 - 1)\n", {}, target_opts("y"), ro).at(0);

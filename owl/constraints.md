@@ -46,9 +46,13 @@ the float64 cpu reference is the standard. a value agrees when it is within the 
 - give the same status on every backend for the same program [partial: the backends differ on the cases counted below]:
   - `metal-df64` agrees with the reference on all 108 conformance cases, with values within `4e-14`, on 32 of 34 adversarial cases, and on 197 of 200 `certfuzz` programs, with objectives within `7e-10` where both certify [partial: measured by hand; `certfuzz` cannot name a backend, and the conformance runner takes only `cpu`, `metal-f32` and `webgpu-f32`]
   - `metal-f32` agrees on 105 of 108 conformance cases and 24 of 34 adversarial cases [partial: no adversarial manifest exists for a float32 backend, so `--suite adversarial --backend metal-f32` aborts and nothing holds these counts]
-- never certify on one backend what the reference rejects [partial: no case is known, and the near miss `x^2 + 1e-6 = 0` is tested on every backend; the whole adversarial suite has none on `metal-f32` or `metal-df64` either, but that was run by hand and CI does not hold it]
+- never certify on one backend what the reference rejects [partial: a float32 residual is judged against float32's rounding, so a miss smaller than that still reads as a root (`x = 0` with `x = 4e-7` on `metal-f32`); near misses beside `x = 0`, alone and next to a second equation, are tested on every backend; the whole adversarial suite has no such case on `metal-f32` or `metal-df64`, but that was run by hand and CI does not hold it]
 - double-float carries float64's digits but float32's range: a magnitude above `3.4e38` overflows on `*-df64`
-- never report a value that overflowed double-float's range as a result: refuse the solve or report overflow, naming the range and pointing to `cpu` or `cuda-f64`
+- never report a value that overflowed double-float's range as a result: refuse the solve or report overflow, naming the range and pointing to `cpu` or `cuda-f64` [partial: an evaluated target whose value is not finite is checked on every size of graph. an overflow on the way that ends in a finite number (`relu`, `min` and `tanh` can hide one), or a nan that float32's `max` or `min` drops (`max(nan, 1)` is `1` on `metal-f32`, nan in `sel` and on `cpu`), is caught by a float64 run of every step, and only for a graph small enough that `auto` would use the cpu; not caught are larger graphs, steps inside a recurrence, a `FORCE_GPU=1` build, and the inside of a solve's objective]. with `x[i: 0..2] = 40*i + 20`, these are refused on `metal-df64` and `metal-f32`:
+  ```math
+  \sum_{i=0}^{2} \max\!\left(0,\ -\tfrac12 e^{x_i} + e^{x_i}\right) \qquad \sum_{i=0}^{2} \min\!\left(\frac{e^{x_i}}{e^{x_i - 1}},\ 7\right) \qquad \sum_{i=0}^{2} \tanh\!\left(\frac{e^{x_i}}{e^{x_i + 1}}\right)
+  ```
+  `+[i: 0..2] relu(0-exp(x[i])*0.5+exp(x[i]))`, `+[i: 0..2] min(exp(x[i])/exp(x[i]-1), 7)`, `+[i: 0..2] tanh(exp(x[i])/exp(x[i]+1))`
 
 ## repository and license hygiene
 
