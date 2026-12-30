@@ -30,15 +30,15 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{A,B}\ \frac{1}{600}\sum_r\big(\mathrm{net}(A,B,X_r) - y_r\big)^2 + 10^{-9}\big(\lVert A\rVert^2+\lVert B\rVert^2\big),\qquad \mathrm{net} = \ell_B\circ\ell_A,\ \ \ell_C(x)_o = \textstyle\sum_{i,m} C_{oim}\,T_m(\tanh x_i)
-```
-
 <img src="kan.png" width="760" alt="kan">
 
 ## The program that ran
 
 sel's `kan/kan.sel`, unchanged.
+
+```math
+\min_{A,B}\ \frac{1}{600}\sum_r\big(\mathrm{net}(A,B,X_r) - y_r\big)^2 + 10^{-9}\big(\lVert A\rVert^2+\lVert B\rVert^2\big),\qquad \mathrm{net} = \ell_B\circ\ell_A,\ \ \ell_C(x)_o = \textstyle\sum_{i,m} C_{oim}\,T_m(\tanh x_i)
+```
 
 <details><summary>the program as it ran</summary>
 

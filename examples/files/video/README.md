@@ -52,10 +52,6 @@ Photo credit: the portrait is the official U.S. Navy photograph of Commodore Gra
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{u,v}\ \overline{\big(I_x\,u+I_y\,v-I_t\big)^2}+\lambda\,\Big(\overline{|\nabla u|^2}+\overline{|\nabla v|^2}\Big)\qquad\text{(Horn--Schunck optical flow)}
-```
-
 <img src="video.png" width="760" alt="video">
 
 ## The program that ran
@@ -70,6 +66,10 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 it_abs[i: 0..n-1, j: 0..n-1] = abs(It[i, j])
 res_abs[i: 0..n-1, j: 0..n-1] = abs(Ix[i, j] * u[i, j] + Iy[i, j] * v[i, j] - It[i, j])
 spd[i: 0..n-1, j: 0..n-1] = sqrt(u[i, j]^2 + v[i, j]^2)
+```
+
+```math
+\min_{u,v}\ \overline{\big(I_x\,u+I_y\,v-I_t\big)^2}+\lambda\,\Big(\overline{|\nabla u|^2}+\overline{|\nabla v|^2}\Big)\qquad\text{(Horn--Schunck optical flow)}
 ```
 
 <details><summary>the program as it ran</summary>

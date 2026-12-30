@@ -32,10 +32,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\theta_k=\arg\max_{W}\ \mathbb E_c\,\mathrm{sur}(W,\theta_{k-1},c)-\beta\,\mathrm{KL}\big(\pi_W\,\|\,\pi_{W_0}\big),\qquad\mathrm{sur}\in\{\text{REINFORCE},\ \text{PPO-clip},\ \text{GRPO},\ \dots\}
-```
-
 <img src="zoo.png" width="760" alt="zoo">
 
 ## The program that ran
@@ -43,6 +39,12 @@
 sel's `zoo/policy_gradient.sel`, unchanged.
 
 **Input data:** `zoo/data.npz`, made by sel2metal's own generator (`tools/gen_example_data.mm`), not by sel's script for this example. It can differ from sel's data in size and in content, so the two figures at the top need not be of the same inputs.
+
+The maths is `thRF`, `thLO`, `thGR` and `thDR`. `oracle` puts the exact expected reward in place of `sur`.
+
+```math
+\theta_k=\arg\max_{W}\ \mathbb E_c\Big[\mathrm{sur}(W,\theta_{k-1},c)-\beta\,\mathrm{KL}\big(\pi_W(\cdot|c)\,\|\,\pi_{W_0}(\cdot|c)\big)\Big],\qquad\mathrm{sur}\in\{\mathrm{surRF},\ \mathrm{surLO},\ \mathrm{surGR},\ \mathrm{surDR}\}
+```
 
 <details><summary>the program as it ran</summary>
 

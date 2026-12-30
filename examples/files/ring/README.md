@@ -49,15 +49,15 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{v}\ v^\top K v\quad\text{s.t.}\quad v^\top v = 1
-```
-
 <img src="ring.png" width="760" alt="ring">
 
 ## The program that ran
 
 sel's `ring/ring.sel`, unchanged.
+
+```math
+\min_{v}\ v^\top K v\quad\text{s.t.}\quad v^\top v = 1
+```
 
 <details><summary>the program as it ran</summary>
 

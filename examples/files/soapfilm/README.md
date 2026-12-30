@@ -49,10 +49,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{v}\ \int_0^1\int_0^1 \sqrt{1 + u_x^2 + u_y^2}\;dx\,dy,\qquad u = g + x(1-x)\,y(1-y)\,v(x,y)
-```
-
 <img src="soapfilm.png" width="760" alt="soapfilm">
 
 ## The program that ran
@@ -63,6 +59,10 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 
 ```sel
 g2d[i: 0..44, j: 0..44] = u(j / 44, i / 44)
+```
+
+```math
+\min_{v}\ \int_0^1\int_0^1 \sqrt{1 + u_x^2 + u_y^2}\;dx\,dy,\qquad u = g + x(1-x)\,y(1-y)\,v(x,y)
 ```
 
 <details><summary>the program as it ran</summary>

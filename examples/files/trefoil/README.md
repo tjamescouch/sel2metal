@@ -50,10 +50,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{u}\ \int_{[0,1]^3}\Big(\tfrac12|\nabla u|^2-\rho\,u\Big),\quad u|_{\partial}=0,\qquad\rho=\tfrac1M\sum_k e^{-\|x-c_k\|^2/2s^2}\ \ \text{(}c_k\text{ on a trefoil knot)}
-```
-
 <img src="trefoil.png" width="760" alt="trefoil">
 
 ## The program that ran
@@ -64,6 +60,10 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 
 ```sel
 sl2[i: 0..50, j: 0..50] = u(j / 50, i / 50, 0.50)
+```
+
+```math
+\min_{u}\ \int_{[0,1]^3}\Big(\tfrac12|\nabla u|^2-\rho\,u\Big),\quad u|_{\partial}=0,\qquad\rho=\tfrac1M\sum_k e^{-\|x-c_k\|^2/2s^2}\ \ \text{(}c_k\text{ on a trefoil knot)}
 ```
 
 <details><summary>the program as it ran</summary>
