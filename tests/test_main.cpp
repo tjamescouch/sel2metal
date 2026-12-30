@@ -4695,10 +4695,104 @@ void test_a_bound_beside_its_unknown_holds_and_h_dot_w_is_refused() {
   }
   CHECK(refusal("h = @[w: R, v: R] (w - 3)^2 + (v - 5)^2\ny = h.v\n", "y").find("'h.v'") !=
         std::string::npos);
+  // and through other names for h
+  for (const char* y : {"k = h\ny = k.w\n", "k = h\nm = k\ny = 2 m.w\n"}) {
+    CHECK(refusal(h + y, "y").find(".w' is the dot product") != std::string::npos);
+  }
+  CHECK(std::abs(run(h + "k = h\ny = k . 2\n", "y", EvalBackend::CpuRef).value.at(0) - 6) < 1e-6);
   // still products: a w the program defines, or a parameter called w
   CHECK(std::abs(run(h + "w = 5\ny = h.w\n", "y", EvalBackend::CpuRef).value.at(0) - 15) < 1e-6);
   CHECK(std::abs(run(h + "f(w) = h.w\ny = f(2)\n", "y", EvalBackend::CpuRef).value.at(0) - 6) < 1e-6);
   CHECK(std::abs(run(h + "y = w + 1\n", "y", EvalBackend::CpuRef).value.at(0) - 4) < 1e-6);
+}
+
+// g(a) = @[w: R] (w - a)^2 followed by h = g(3) gave w = 0: the argument was
+// kept as a node number, and in the next graph that number was w itself. Every
+// value here is what sel gives.
+void test_a_selection_keeps_its_arguments() {
+  const std::string g = "g(a) = @[w: R] (w - a)^2\n";
+  const std::string s = "s(a) = \\x. a*x + 1\n";
+  struct Case {
+    std::string src, target;
+    std::vector<double> want;
+  };
+  const std::vector<Case> cases = {
+      {g + "h = g(3)\n", "h", {3}},
+      {g + "h = g 3\n", "h", {3}},
+      {"g = \\a. @[w: R] (w - a)^2\nh = g(3)\n", "h", {3}},
+      {"g(a) = argmax[w: R] 0 - (w - a)^2\nh = g(3)\n", "h", {3}},
+      {"g(a, b) = @[w: R] (w - a)^2 + (w - b)^2\nh = g(3, 5)\n", "h", {4}},
+      // an expression, a definition, a sum
+      {g + "h = g(1 + 2*2)\n", "h", {5}},
+      {g + "b = 4\nh = g(b + 1)\n", "h", {5}},
+      {g + "h = g(sum[i: 0..3] i)\n", "h", {6}},
+      {g + "x[0] = 1\nx[t: 0..5] = 2 x[t-1]\nh = g(x[4])\n", "h", {16}},
+      // arrays
+      {"g(a) = @[w: [2]] (w - a) . (w - a)\nh = g([3, 4])\n", "h", {3, 4}},
+      {"v = [1, 2, 3]\ng(a) = @[w: [3]] (w - 2 a) . (w - 2 a)\nh = g(v)\n", "h", {2, 4, 6}},
+      {"g(a) = @[w: R] (w - a[1])^2\nh = g([3, 4])\n", "h", {4}},
+      // another unknown
+      {g + "m = @[v: R] (v - 7)^2\nh = g(m)\n", "h", {7}},
+      {g + "m = @[v: R] (v - 7)^2\nh = g(m + 1)\n", "h", {8}},
+      {g + "h = g(g(2) + 1)\n", "h", {3}},
+      {g + "h = @[x: R] (x - 1)^2 + (g(x) - 3)^2\n", "h", {2}},
+      // more than one call
+      {g + "h = g(3) + g(5)\n", "h", {8}},
+      {g + "p = g(3)\nq = g(5)\nh = p + q\n", "h", {8}},
+      {g + "h = @[x: R] (x - g(4) - g(6))^2\n", "h", {10}},
+      // functions inside functions, and in a chain
+      {g + "f(b) = g(b + 1)\nk(c) = f(2*c)\nh = k(2)\n", "h", {5}},
+      {"k(b) = \\x. @[w: R] (w - b*x)^2\np = k(2)\nh = p(3)\n", "h", {6}},
+      {"g(f) = @[w: R] (w - f(2))^2\nk(b) = g(\\x. x*b)\nh = k(5)\n", "h", {10}},
+      {g + "d(x) = x*2\nh = (d >> d >> g)(3)\n", "h", {12}},
+      {"f(a) = b where b = @[w: R] (w - a)^2\nh = f(4)\n", "h", {4}},
+      {"g(a) = @[w: R] (w - a - c)^2 where c = 2 a\nh = g(3)\n", "h", {9}},
+      // sums around and inside
+      {g + "h = +[i: 0..3] g(2)\n", "h", {8}},
+      {g + "h = +[i: 0..3] i * g(i + 1)\n", "h", {20}},  // 0*1 + 1*2 + 2*3 + 3*4
+      {"g(a) = @[w: R] +[i: 0..3] (w - a*i)^2\nh = g(2)\n", "h", {3}},
+      // a bound, and both players of a game
+      {"g(a) = @[w: R] (w - 1)^2 st w >= a\nh = g(3)\n", "h", {3}},
+      {"g(a) = @[w: R] ^[y: R] (w - a)^2 - (y - a)^2\nh = g(3)\n", "h", {3, 3}},
+      // a function a call returned holds its argument the same way
+      {s + "p = s(2)\nh = @[w: R] (p(w) - 5)^2\n", "h", {2}},
+      {"c = 0.5\n" + s + "f = s(c)\nu[0] = 1\nu[t: 0..60] = f(u[t-1])\ny = u[59]\n", "y", {2}},
+  };
+  std::vector<EvalBackend> backends = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) backends.push_back(EvalBackend::MetalF32);
+  for (EvalBackend be : backends) {
+    for (size_t k = 0; k < cases.size(); ++k) {
+      if (be != EvalBackend::CpuRef && k % 6 != 0) continue;  // a few on the GPU
+      const Case& c = cases[k];
+      RunOptions ro;
+      ro.backend = be;
+      TargetResult r = execute_sel_program(c.src, {}, target_opts(c.target), ro).at(0);
+      std::vector<double> got = r.value;
+      if (!r.params.empty()) {
+        got.clear();
+        for (const auto& p : r.params) got.insert(got.end(), p.values.begin(), p.values.end());
+      }
+      bool same = got.size() == c.want.size();
+      for (size_t i = 0; same && i < got.size(); ++i) same = std::abs(got[i] - c.want[i]) < 1e-4;
+      if (!same) std::cerr << "    " << c.src;
+      CHECK(same);
+    }
+  }
+}
+
+// relu(nan) was 0, and max(1, nan) was 1 where max(nan, 1) was nan.
+void test_nan_passes_through_relu_min_and_max_on_the_cpu() {
+  auto value = [](const std::string& body) {
+    return execute_sel_program("y" + body + "\n", {}, target_opts("y"), cpu_run_opts()).at(0).value;
+  };
+  for (const char* body : {" = relu(sqrt(0-1))", " = max(1, 0/0)", " = max(0/0, 1)", " = min(1, 0/0)",
+                           " = min(0/0, 1)", " = clip(0/0, 0, 1)", " = max[i: 0..2] sqrt(i - 1)",
+                           " = min[i: 0..2] sqrt(i - 1)", " = max([1, 0/0, 2])"}) {
+    CHECK(std::isnan(value(body).at(0)));
+  }
+  std::vector<double> v = value("[i: 0..2] = relu(sqrt(i - 1))");
+  CHECK(v.size() == 3 && std::isnan(v[0]) && v[1] == 0 && v[2] == 1);
+  CHECK(value(" = max(1, 2) + relu(0-3) + min(4, 0-1) + relu(2)").at(0) == 3);
 }
 
 void test_native_diloco_solver() {
@@ -4964,6 +5058,10 @@ int main(int, char** argv) {
              test_cuda_live_gpu_arena_solvers_and_corpus);
     run_test("A bound beside its unknown holds, and h.w is refused",
              test_a_bound_beside_its_unknown_holds_and_h_dot_w_is_refused);
+    run_test("A selection keeps the arguments of the call that made it",
+             test_a_selection_keeps_its_arguments);
+    run_test("nan passes through relu, min and max on the CPU",
+             test_nan_passes_through_relu_min_and_max_on_the_cpu);
     run_test("Native DiLoCo solver (`via adam >> diloco workers K` & heterogeneous folder sync)",
              test_native_diloco_solver);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",
