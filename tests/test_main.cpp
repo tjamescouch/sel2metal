@@ -2652,6 +2652,31 @@ void test_a_near_miss_is_not_a_root() {
     CHECK(status("@[x: [2]] 0 st x[0] = 1, x[1]^2 + 0.000001 = 0", " start x: [1.0, 0.5]") == "not a root");
     CHECK(status("@[x: [2]] 0 st 100000000*x[0] = 30000000, x[1]^2 + 0.0000001 = 0", "") == "not a root");
     CHECK(status("@[x: [2]] 0 st x[0] = 100000, x[1]^2 + 0.0000000001 = 0", "") == "not a root");
+    // rows of very different sizes, and a well-posed system all the same
+    if (be == EvalBackend::CpuRef) {
+      CHECK(status("@[x: [5]] 0 st "
+                   "0.000000000001*(2.31*x[0] + 0.07*x[1] - 0.89*x[2] + 0.97*x[3] - 0.9*x[4] - 4.94) = 0, "
+                   "0.000001*(0-0.99*x[0] + 1.99*x[1] + 0.4*x[2] + 0.49*x[3] - 0.77*x[4] - 0.27) = 0, "
+                   "0.000000001*(0-0.41*x[0] + 0.02*x[1] + 3.35*x[2] - 0.56*x[3] - 0.68*x[4] + 1.81) = 0, "
+                   "0-0.33*x[0] - 0.66*x[1] + 0.89*x[2] + 3.34*x[3] - 0.94*x[4] - 0.03 = 0, "
+                   "0.33*x[0] - 0.29*x[1] - 0.77*x[2] + 0.68*x[3] + 2.07*x[4] - 3.61 = 0", "") == "root");
+    }
+    // a function unknown: more equations than coefficients, and what is left is
+    // the grid's error, here between rounding and 1e-6
+    if (be != EvalBackend::MetalF32) {
+      auto on_grid = [&](const std::string& eqs, const std::string& more) {
+        return execute_sel_program("r = @[u: 0..3 -> R" + more + "] 0 st " + eqs + "\nr via root disc u: cheb(24)\n",
+                                   {}, target_opts("r"), ro).at(0);
+      };
+      const std::string ode = "0.01*u''(t) - u(t) = 0, u(0) = 1, u(3) = 1";
+      const TargetResult r = on_grid(ode, "");
+      CHECK(r.status == "root" && r.constraint_violation > 1e-9 && r.constraint_violation < 1e-6);
+      CHECK(r.note.find("function on a grid") != std::string::npos);
+      // conditions that contradict each other, and an equation of p alone that has no root
+      CHECK(on_grid("u'(t) = 0, u(0) = 1, u(3) = 1.0001", "").status == "not a root");
+      CHECK(on_grid(ode + ", p^2 + 0.0000001 = 0", ", p: R").status == "not a root");
+      CHECK(on_grid(ode + ", p = 0.25", ", p: R").status == "root");
+    }
     // stopped where the slope still promises a root
     CHECK(status("@[x: R] 0 st x^2 + 0.0000001 = 0", "(5) start x: 0.01") == "not a root");
     CHECK(status("@[x: R] 0 st x^2 + 0.0000001 = 0", "(10) start x: 0.9") == "not a root");

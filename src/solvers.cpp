@@ -3130,7 +3130,30 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
                      : is_df64_backend(runner.resolved) ? 0x1p-46
                                                         : std::numeric_limits<double>::epsilon();
   const double units = f32 ? 8.0 : 64.0;
-  auto at_rounding = [&](const std::vector<double>& at, const std::vector<double>& at_r) {
+  // With a function unknown, u: 0..1 -> R, the equations hold at more points
+  // than u has coefficients, and what is left is the error of the grid, which
+  // rounding does not bound. Those equations keep sel's 1e-6. One that no
+  // function takes part in is held to its own rounding, as everywhere else.
+  std::vector<char> on_grid(m, 0);
+  auto find_grid_equations = [&](const std::vector<double>& at, const std::vector<double>& at_r) {
+    std::mt19937_64 rng(1);
+    std::uniform_real_distribution<double> u(0.5, 1.5);
+    std::vector<double> moved = at;
+    bool any = false;
+    size_t off_p = 0;
+    for (size_t p = 0; p < g.params.size(); ++p) {
+      for (size_t j = 0; j < layout.sizes[p]; ++j) {
+        if (g.params[p].cheb_meta.is_cheb) moved[off_p + j] += u(rng);
+      }
+      any = any || g.params[p].cheb_meta.is_cheb;
+      off_p += layout.sizes[p];
+    }
+    if (!any) return;
+    const std::vector<double> rm = residual(moved);
+    for (size_t i = 0; i < m && i < rm.size(); ++i) on_grid[i] = rm[i] != at_r[i];
+  };
+  auto at_rounding = [&](const std::vector<double>& at, const std::vector<double>& at_r,
+                         bool grid_too = true) {
     double worst = 0.0;
     for (double e : at_r) worst = std::max(worst, std::isfinite(e) ? std::abs(e) : 1.0);
     if (worst == 0.0) return true;
@@ -3147,6 +3170,7 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
       }
     }
     for (size_t i = 0; i < m; ++i) {
+      if (!grid_too && on_grid[i]) continue;
       if (!(std::abs(at_r[i]) <= units * noise[i])) return false;
     }
     return true;
@@ -3161,12 +3185,14 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
   std::vector<double> best_x, best_r;
   int best_it = 0, best_rank = -1, best_seed = seed_lo;
   double best_viol = std::numeric_limits<double>::infinity();
+  bool best_grid = false;
   bool best_ok = false, best_spent = false;  // at rounding; still going down when the steps ran out
   for (int seed = seed_lo; seed <= seed_hi; ++seed) {
   if (target.strategy.has_seeds) x = layout.init_for_seed(g.params, true, seed);
   bool ok = false, spent = true;
   std::vector<double> r = residual(x);
   if (r.size() != m) throw std::runtime_error("via root: residual size mismatch");
+  if (seed == seed_lo) find_grid_equations(x, r);
   int it = 0;
   int rank = -1;
   for (it = 1; it <= max_iter; ++it) {
@@ -3198,12 +3224,39 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
     spent = true;
   }
   ok = at_rounding(x, r);
+  // Rows of very different sizes: the rounding of the largest hides what is
+  // left in the smallest, and no step lowers the norm. Weigh them alike, and
+  // take such a step only if it arrives.
+  if (!ok && !spent) {
+    std::vector<double> J = eval_eq_jacobian(runner, layout, x, m, 0);
+    std::vector<double> rs = r, p, left;
+    for (size_t i = 0; i < m; ++i) {
+      double big = 0.0;
+      for (size_t c = 0; c < N; ++c) big = std::max(big, std::abs(J[i * N + c]));
+      if (big == 0.0) continue;
+      for (size_t c = 0; c < N; ++c) J[i * N + c] /= big;
+      rs[i] /= big;
+    }
+    if (all_finite(J) && all_finite(rs) && least_squares_step(J, rs, p, left) >= 0) {
+      std::vector<double> cand = x;
+      for (size_t c = 0; c < N; ++c) cand[c] += p[c];
+      const std::vector<double> rn = residual(cand);
+      if (all_finite(rn) && at_rounding(cand, rn)) {
+        x = cand;
+        r = rn;
+        ok = true;
+      }
+    }
+  }
+  bool grid = false;  // a root only up to the grid's error
+  if (!ok) ok = grid = at_rounding(x, r, false);
   it = std::min(it, max_iter);
   double seed_viol = 0.0;
   for (double e : r) seed_viol = std::max(seed_viol, std::abs(e));
   if (best_x.empty() || (ok && !best_ok) || (ok == best_ok && seed_viol < best_viol)) {
     best_viol = seed_viol;
     best_ok = ok;
+    best_grid = grid;
     best_spent = spent;
     best_x = x;
     best_r = r;
@@ -3246,6 +3299,12 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
     res.note = "a root: " + size;
     if (rank >= 0 && static_cast<size_t>(rank) < N) {
       res.note += ", Jacobian rank " + std::to_string(rank) + ", so the root is not isolated";
+    }
+    if (best_grid) {
+      std::ostringstream os;
+      os << ", largest residual " << std::scientific << std::setprecision(1) << viol
+         << ": within 1e-6, which is all that is asked of a function on a grid";
+      res.note += os.str();
     }
   } else {
     res.status = "not a root";
