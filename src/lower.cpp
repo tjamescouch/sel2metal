@@ -524,6 +524,13 @@ struct LEnv : public std::enable_shared_from_this<LEnv> {
   LEnvPtr parent;
   IRGraph* created_graph = g_current_env_graph;
 
+  // A function's arguments are nodes of the graph the call was made in. A
+  // selection or a function that the call returns outlives that graph, so how
+  // to work each argument out again is kept too, for the graphs after it.
+  std::unordered_map<std::string, std::shared_ptr<ThunkEntry>> arg_sources;
+  uint64_t args_epoch = 0;    // the graph the values in `vars` belong to
+  size_t args_rewinds = 0;    // and how often it had been cut back by then
+
   LEnvPtr child() {
     auto c = std::make_shared<LEnv>();
     c->parent = shared_from_this();
@@ -893,8 +900,10 @@ class Lowerer {
     for (auto& w : envs_made) {
       if (auto e = w.lock()) {
         thunks.push_back(std::move(e->thunks));
+        thunks.push_back(std::move(e->arg_sources));
         vars.push_back(std::move(e->vars));
         e->thunks.clear();
+        e->arg_sources.clear();
         e->vars.clear();
       }
     }
@@ -931,6 +940,33 @@ class Lowerer {
     non_smooth_seen = false;
   }
 
+  // Where each graph was cut back to by try_rewind_probe_nodes, oldest first.
+  std::map<std::pair<IRGraph*, uint64_t>, std::vector<size_t>> rewinds;
+
+  size_t rewinds_so_far() const {
+    auto it = rewinds.find({g, current_graph_epoch});
+    return it == rewinds.end() ? 0 : it->second.size();
+  }
+
+  // Whether an argument bound in `env` still names a node of the graph being
+  // built. Functions and selections hold no nodes themselves.
+  bool argument_is_current(const LEnv& env, const LVal& v) const {
+    if (std::holds_alternative<std::shared_ptr<FnVal>>(v.v) ||
+        std::holds_alternative<SelectionVal>(v.v) ||
+        std::holds_alternative<IteratedSelectionVal>(v.v)) {
+      return true;
+    }
+    if (env.args_epoch != current_graph_epoch) return false;
+    if (env.created_graph != g) return outer_graph_for_capture != nullptr;
+    auto it = rewinds.find({g, current_graph_epoch});
+    if (it == rewinds.end()) return true;
+    auto* bt = std::get_if<BatchedTensor>(&v.v);
+    for (size_t k = env.args_rewinds; k < it->second.size(); ++k) {
+      if (!bt || static_cast<size_t>(bt->val) >= it->second[k]) return false;
+    }
+    return true;
+  }
+
   void try_rewind_probe_nodes(size_t saved_nodes) {
     for (size_t idx = saved_nodes; idx < g->nodes.size(); ++idx) {
       if (g->nodes[idx].op == OpKind::Param || g->nodes[idx].op == OpKind::Input) {
@@ -943,6 +979,9 @@ class Lowerer {
       } else {
         ++it;
       }
+    }
+    if (saved_nodes < g->nodes.size()) {
+      rewinds[{g, current_graph_epoch}].push_back(saved_nodes);
     }
     g->nodes.resize(saved_nodes);
   }
@@ -1268,54 +1307,62 @@ class Lowerer {
     return lookup_from_raw(env.get(), name);
   }
 
+  // The value of a definition in the graph being built, worked out at most once in it.
+  LVal force(ThunkEntry& th, const std::string& name) {
+    if (th.plain_cached.has_value()) {
+      return *th.plain_cached;
+    }
+    if (!discovery && th.graph_cached.has_value() &&
+        th.cached_graph == g && th.cached_epoch == current_graph_epoch && g &&
+        g->nodes.size() >= th.cached_min_nodes) {
+      return *th.graph_cached;
+    }
+    if (th.running) {
+      throw RefuseError("'" + name + "' is defined in terms of itself without a base case");
+    }
+    th.running = true;
+    struct Reset {
+      bool& r;
+      ~Reset() { r = false; }
+    } reset{th.running};
+    LVal computed = th.compute();
+    if (std::holds_alternative<std::shared_ptr<FnVal>>(computed.v) ||
+        std::holds_alternative<DataSetVal>(computed.v) ||
+        std::holds_alternative<WindowSetVal>(computed.v) ||
+        std::holds_alternative<CorpusVal>(computed.v) ||
+        std::holds_alternative<StringVal>(computed.v) ||
+        std::holds_alternative<RangeVal>(computed.v) ||
+        std::holds_alternative<SelectionVal>(computed.v) ||
+        std::holds_alternative<IteratedSelectionVal>(computed.v)) {
+      th.plain_cached = computed;
+    } else if (!discovery && probe_depth == 0 && g &&
+               (std::holds_alternative<BatchedTensor>(computed.v) ||
+                std::holds_alternative<DiscreteDistVal>(computed.v) ||
+                std::holds_alternative<TupleVal>(computed.v) ||
+                std::holds_alternative<NormalDistVal>(computed.v) ||
+                std::holds_alternative<UniformDistVal>(computed.v))) {
+      th.cached_graph = g;
+      th.cached_epoch = current_graph_epoch;
+      th.cached_min_nodes = g->nodes.size();
+      th.graph_cached = computed;
+    }
+    return computed;
+  }
+
   LVal lookup_from_raw(LEnv* cur, const std::string& name) {
     while (cur) {
       auto vit = cur->vars.find(name);
       if (vit != cur->vars.end()) {
         if (auto* sr = std::get_if<SlotRefVal>(&vit->second.v)) return read_slot(sr->slot);
+        auto src = cur->arg_sources.find(name);
+        if (src != cur->arg_sources.end() && !argument_is_current(*cur, vit->second)) {
+          return force(*src->second, name);
+        }
         return vit->second;
       }
       auto tit = cur->thunks.find(name);
       if (tit != cur->thunks.end()) {
-        auto& th = *tit->second;
-        if (th.plain_cached.has_value()) {
-          return *th.plain_cached;
-        }
-        if (!discovery && th.graph_cached.has_value() &&
-            th.cached_graph == g && th.cached_epoch == current_graph_epoch && g &&
-            g->nodes.size() >= th.cached_min_nodes) {
-          return *th.graph_cached;
-        }
-        if (th.running) {
-          throw RefuseError("'" + name + "' is defined in terms of itself without a base case");
-        }
-        th.running = true;
-        struct Reset {
-          bool& r;
-          ~Reset() { r = false; }
-        } reset{th.running};
-        LVal computed = th.compute();
-        if (std::holds_alternative<std::shared_ptr<FnVal>>(computed.v) ||
-            std::holds_alternative<DataSetVal>(computed.v) ||
-            std::holds_alternative<WindowSetVal>(computed.v) ||
-            std::holds_alternative<CorpusVal>(computed.v) ||
-            std::holds_alternative<StringVal>(computed.v) ||
-            std::holds_alternative<RangeVal>(computed.v) ||
-            std::holds_alternative<SelectionVal>(computed.v) ||
-            std::holds_alternative<IteratedSelectionVal>(computed.v)) {
-          th.plain_cached = computed;
-        } else if (!discovery && probe_depth == 0 && g &&
-                   (std::holds_alternative<BatchedTensor>(computed.v) ||
-                    std::holds_alternative<DiscreteDistVal>(computed.v) ||
-                    std::holds_alternative<TupleVal>(computed.v) ||
-                    std::holds_alternative<NormalDistVal>(computed.v) ||
-                    std::holds_alternative<UniformDistVal>(computed.v))) {
-          th.cached_graph = g;
-          th.cached_epoch = current_graph_epoch;
-          th.cached_min_nodes = g->nodes.size();
-          th.graph_cached = computed;
-        }
-        return computed;
+        return force(*tit->second, name);
       }
       cur = cur->parent.get();
     }
@@ -3208,7 +3255,10 @@ class Lowerer {
     throw RefuseError("value is not a probability distribution");
   }
 
-  LVal apply_fn_or_tensor(const LVal& raw_f, const LVal& raw_x) {
+  // Works an argument out again, in whatever graph is being built then.
+  using ArgSource = std::function<LVal()>;
+
+  LVal apply_fn_or_tensor(const LVal& raw_f, const LVal& raw_x, const ArgSource& x_src = nullptr) {
     // Distribution densities (`pi(W, c) a`, `N(mu, s) x`, `(log pi(W, c)) a`, `(log N(mu, s)) x`)
     if (auto* ld = std::get_if<LogDensityVal>(&raw_f.v)) {
       return eval_dist_density(*ld->dist, raw_x, /*take_log=*/true);
@@ -3236,9 +3286,9 @@ class Lowerer {
         return std::make_shared<FnVal>(ComposeFn{{*x_fn, *fn_ptr}});
       }
       if (auto* tup = std::get_if<TupleVal>(&raw_x.v)) {
-        return call_fn(*fn_ptr, tup->items);
+        return call_fn(*fn_ptr, tup->items, item_sources(x_src, tup->items.size()));
       }
-      return call_fn(*fn_ptr, {raw_x});
+      return call_fn(*fn_ptr, {raw_x}, {x_src});
     }
 
     if (is_probe(raw_f) || is_probe(raw_x)) {
@@ -3260,7 +3310,38 @@ class Lowerer {
 
   // ------------------------------------------------------------------ Function Calls & Builtins
 
-  LVal call_fn(const std::shared_ptr<FnVal>& fn_ptr, const std::vector<LVal>& args) {
+  static std::vector<ArgSource> item_sources(const ArgSource& tuple, size_t n) {
+    std::vector<ArgSource> out(n);
+    if (!tuple) return out;
+    for (size_t i = 0; i < n; ++i) {
+      out[i] = [tuple, i]() -> LVal {
+        LVal v = tuple();
+        auto* t = std::get_if<TupleVal>(&v.v);
+        return t ? t->items.at(i) : LVal(PoisonVal{});
+      };
+    }
+    return out;
+  }
+
+  // For a call with no source for an argument: a constant is copied, and
+  // anything else is refused rather than read from the wrong graph.
+  ArgSource value_source(const LVal& v, const std::string& name) {
+    if (auto* bt = std::get_if<BatchedTensor>(&v.v); bt && bt->batch_axes.empty()) {
+      if (bt->host_const.has_value()) {
+        return [this, sh = g->node(bt->val).shape, vals = *bt->host_const]() -> LVal {
+          return make_const_tensor(sh, vals);
+        };
+      }
+    }
+    return [name]() -> LVal {
+      throw RefuseError("the argument '" + name +
+                        "' is used by a selection after the call it was passed to: give the "
+                        "argument a name of its own first");
+    };
+  }
+
+  LVal call_fn(const std::shared_ptr<FnVal>& fn_ptr, const std::vector<LVal>& args,
+               const std::vector<ArgSource>& sources = {}) {
     return std::visit(
         [&](const auto& fn) -> LVal {
           using T = std::decay_t<decltype(fn)>;
@@ -3270,12 +3351,12 @@ class Lowerer {
             return eval_cheb_call(fn, args);
           } else if constexpr (std::is_same_v<T, FnArithFn>) {
             if (fn.op == "neg") {
-              LVal va = call_fn(fn.fn_a, args);
+              LVal va = call_fn(fn.fn_a, args, sources);
               return eval_arith("*", make_scalar(-1.0), va);
             }
-            LVal va = call_fn(fn.fn_a, args);
+            LVal va = call_fn(fn.fn_a, args, sources);
             if (fn.fn_b) {
-              LVal vb = call_fn(fn.fn_b, args);
+              LVal vb = call_fn(fn.fn_b, args, sources);
               return eval_arith(fn.op, va, vb);
             }
             LVal sc = make_scalar(fn.scalar);
@@ -3288,8 +3369,13 @@ class Lowerer {
             }
             auto cenv = fn.env->child();
             for (size_t i = 0; i < args.size(); ++i) {
-              cenv->vars[fn.params[i]] = args[i];
+              const std::string& pname = fn.params[i];
+              cenv->vars[pname] = args[i];
+              cenv->arg_sources[pname] = std::make_shared<ThunkEntry>(
+                  i < sources.size() && sources[i] ? sources[i] : value_source(args[i], pname));
             }
+            cenv->args_epoch = current_graph_epoch;
+            cenv->args_rewinds = rewinds_so_far();
             if (fn.index.has_value()) {
               return eval_pointwise(*fn.index, fn.body, cenv, fn.name);
             }
@@ -3338,26 +3424,49 @@ class Lowerer {
             }
             return std::make_shared<FnVal>(ModuleInstFn{inst_name, std::move(own_slots), *inner_fn});
           } else if constexpr (std::is_same_v<T, ModuleInstFn>) {
-            return call_fn(fn.inner, args);
+            return call_fn(fn.inner, args, sources);
           } else if constexpr (std::is_same_v<T, ComposeFn>) {
             if (fn.parts.empty()) throw RefuseError("empty ComposeFn");
-            LVal cur = call_fn(fn.parts[0], args);
+            LVal cur = call_fn(fn.parts[0], args, sources);
+            ArgSource cur_src;
+            if (!sources.empty()) {
+              cur_src = [this, f = fn.parts[0], sources]() -> LVal {
+                std::vector<LVal> again;
+                for (const auto& s : sources) {
+                  if (!s) return PoisonVal{};
+                  again.push_back(s());
+                }
+                return call_fn(f, again, sources);
+              };
+            }
             for (size_t i = 1; i < fn.parts.size(); ++i) {
-              if (auto* tup = std::get_if<TupleVal>(&cur.v)) {
-                cur = call_fn(fn.parts[i], tup->items);
-              } else {
-                cur = call_fn(fn.parts[i], {cur});
+              const auto& part = fn.parts[i];
+              ArgSource next;
+              if (cur_src) {
+                next = [this, part, cur_src]() -> LVal {
+                  LVal v = cur_src();
+                  if (auto* tup = std::get_if<TupleVal>(&v.v)) {
+                    return call_fn(part, tup->items, item_sources(cur_src, tup->items.size()));
+                  }
+                  return call_fn(part, {v}, {cur_src});
+                };
               }
+              if (auto* tup = std::get_if<TupleVal>(&cur.v)) {
+                cur = call_fn(part, tup->items, item_sources(cur_src, tup->items.size()));
+              } else {
+                cur = call_fn(part, {cur}, {cur_src});
+              }
+              cur_src = next;
             }
             return cur;
           } else if constexpr (std::is_same_v<T, FanOutFn>) {
-            LVal lv = call_fn(fn.left, args);
-            LVal rv = call_fn(fn.right, args);
+            LVal lv = call_fn(fn.left, args, sources);
+            LVal rv = call_fn(fn.right, args, sources);
             return call_builtin("concat", {lv, rv});
           } else if constexpr (std::is_same_v<T, ParFn>) {
             std::vector<LVal> outs;
             outs.reserve(fn.branches.size());
-            for (const auto& br : fn.branches) outs.push_back(call_fn(br, args));
+            for (const auto& br : fn.branches) outs.push_back(call_fn(br, args, sources));
             if (outs.size() == 1) return outs[0];
             return call_builtin("concat", outs);
           } else if constexpr (std::is_same_v<T, MappedFn>) {
@@ -4037,7 +4146,7 @@ class Lowerer {
         if (name == "erf") return make_scalar(std::erf(v));
         if (name == "abs") return make_scalar(std::abs(v));
         if (name == "floor") return make_scalar(std::floor(v));
-        if (name == "relu") return make_scalar(std::max(0.0, v));
+        if (name == "relu") return make_scalar(v <= 0.0 ? 0.0 : v);  // nan stays nan
       }
       OpKind op = OpKind::Relu;
       if (name == "relu") op = OpKind::Relu;
@@ -4473,6 +4582,10 @@ class Lowerer {
     return eval_inner(expr, env);
   }
 
+  ArgSource source_of(const ExprPtr& arg, const LEnvPtr& env) {
+    return [this, arg, env]() -> LVal { return eval(arg, env); };
+  }
+
   LVal eval_inner(const ExprPtr& expr, const LEnvPtr& env) {
     return std::visit(
         [&](const auto& node) -> LVal {
@@ -4483,6 +4596,7 @@ class Lowerer {
               while (cur) {
                 auto vit = cur->vars.find(node.id);
                 if (vit != cur->vars.end()) {
+                  if (cur->arg_sources.count(node.id) && cur->args_epoch != current_graph_epoch) break;
                   if (cur->created_graph == outer_graph_for_capture ||
                       is_strict_ancestor_env(cur, scan_root_env)) {
                     return capture_lval_from_outer(vit->second);
@@ -4621,7 +4735,7 @@ class Lowerer {
           } else if constexpr (std::is_same_v<T, EBinOp>) {
             return eval_binop(node, env);
           } else if constexpr (std::is_same_v<T, EApp>) {
-            return apply_fn_or_tensor(eval(node.fn, env), eval(node.arg, env));
+            return apply_fn_or_tensor(eval(node.fn, env), eval(node.arg, env), source_of(node.arg, env));
           } else if constexpr (std::is_same_v<T, ECall>) {
             LVal f = eval(node.fn, env);
             std::vector<LVal> args;
@@ -4646,7 +4760,9 @@ class Lowerer {
             if (!fn_ptr) {
               throw RefuseError("'" + to_ascii(node.fn) + "' is not callable");
             }
-            return call_fn(*fn_ptr, args);
+            std::vector<ArgSource> sources;
+            for (const auto& a : node.args) sources.push_back(source_of(a, env));
+            return call_fn(*fn_ptr, args, sources);
           } else if constexpr (std::is_same_v<T, EIndex>) {
             return eval_index(node, env);
           } else if constexpr (std::is_same_v<T, EAll>) {
@@ -4689,7 +4805,19 @@ class Lowerer {
     auto* h = std::get_if<EName>(&l->v);
     auto* w = std::get_if<EName>(&r->v);
     if (!h || !w || env->has(w->id)) return;
-    auto it = solved_unknowns.find(h->id);
+    // after k = h, k.w is refused as h.w is
+    std::string solved = h->id;
+    for (int hops = 0; hops < 64 && !solved_unknowns.count(solved); ++hops) {
+      const ThunkEntry* def = nullptr;
+      for (const LEnv* e = env.get(); e && !def && !e->vars.count(solved); e = e->parent.get()) {
+        auto t = e->thunks.find(solved);
+        if (t != e->thunks.end()) def = t->second.get();
+      }
+      auto* next = def && def->def_body ? std::get_if<EName>(&def->def_body->v) : nullptr;
+      if (!next) break;
+      solved = next->id;
+    }
+    auto it = solved_unknowns.find(solved);
     if (it == solved_unknowns.end() ||
         std::find(it->second.begin(), it->second.end(), w->id) == it->second.end()) {
       return;

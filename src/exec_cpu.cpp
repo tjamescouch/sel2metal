@@ -48,6 +48,11 @@ void for_chunks(size_t n, size_t work, F&& f) {
                    });
 }
 
+// The larger and the smaller of two numbers, and nan when either is nan, as in
+// sel: std::max(1, nan) is 1.
+inline double nan_max(double a, double b) { return a >= b || a != a ? a : b; }
+inline double nan_min(double a, double b) { return a <= b || a != a ? a : b; }
+
 std::vector<int64_t> compute_strides(const Shape& s) {
   std::vector<int64_t> st(s.size(), 1);
   for (int i = static_cast<int>(s.size()) - 2; i >= 0; --i) {
@@ -379,7 +384,7 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
     case OpKind::Relu: {
       const auto& x = *ptrs[static_cast<size_t>(n.inputs[0])];
       out.resize(nelem);
-      for (size_t i = 0; i < nelem; ++i) out[i] = x[i] > 0.0 ? x[i] : 0.0;
+      for (size_t i = 0; i < nelem; ++i) out[i] = x[i] <= 0.0 ? 0.0 : x[i];  // nan stays nan
       break;
     }
     case OpKind::Abs: {
@@ -519,14 +524,14 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
       const auto& a = *ptrs[static_cast<size_t>(n.inputs[0])];
       const auto& b = *ptrs[static_cast<size_t>(n.inputs[1])];
       out.resize(nelem);
-      for (size_t i = 0; i < nelem; ++i) out[i] = std::max(a[i], b[i]);
+      for (size_t i = 0; i < nelem; ++i) out[i] = nan_max(a[i], b[i]);
       break;
     }
     case OpKind::MinElem: {
       const auto& a = *ptrs[static_cast<size_t>(n.inputs[0])];
       const auto& b = *ptrs[static_cast<size_t>(n.inputs[1])];
       out.resize(nelem);
-      for (size_t i = 0; i < nelem; ++i) out[i] = std::min(a[i], b[i]);
+      for (size_t i = 0; i < nelem; ++i) out[i] = nan_min(a[i], b[i]);
       break;
     }
     case OpKind::CmpEq: {
@@ -785,13 +790,13 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
           } else if (n.op == OpKind::ReduceMax) {
             double acc = -std::numeric_limits<double>::infinity();
             for (int64_t d = 0; d < dim; ++d) {
-              acc = std::max(acc, x[static_cast<size_t>((o * dim + d) * inner + i)]);
+              acc = nan_max(acc, x[static_cast<size_t>((o * dim + d) * inner + i)]);
             }
             out[out_ix] = acc;
           } else if (n.op == OpKind::ReduceMin) {
             double acc = std::numeric_limits<double>::infinity();
             for (int64_t d = 0; d < dim; ++d) {
-              acc = std::min(acc, x[static_cast<size_t>((o * dim + d) * inner + i)]);
+              acc = nan_min(acc, x[static_cast<size_t>((o * dim + d) * inner + i)]);
             }
             out[out_ix] = acc;
           } else if (n.op == OpKind::ReduceLse) {
