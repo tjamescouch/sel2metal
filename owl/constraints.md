@@ -16,9 +16,11 @@ stack, single-emitter closure, refusal discipline, precision, and hygiene rules 
 
 ## explicit refusals and no silent fallbacks
 
-- throw `RefuseError` naming the exact construct whenever a builtin, type, constraint, discretization basis, solver, `via` option, precision, or hardware backend is unsupported; never drop a constraint or option silently
+- throw `RefuseError` naming the exact construct whenever a builtin, type, constraint, discretization basis, solver, `via` option, precision, or hardware backend is unsupported; never drop a constraint or option silently [partial: an `st` on the inner player of a min-max game is dropped, see [runtimes-and-solvers](components/runtimes-and-solvers.md)]
 - never fall back silently from an explicitly requested GPU backend (`metal-*`, `cuda-*`, `webgpu-f32`, or `FORCE_GPU=1`) to CPU execution
-- fail immediately when `SEL2METAL_REQUIRE_GPU=1` or `SEL2METAL_REQUIRE_WEBGPU=1` is set and no hardware GPU adapter is available
+- run on the backend named by `--backend` or refuse; never substitute another one [partial: a `FORCE_GPU=1` build answers a request for `cuda-*` or `webgpu-f32` with `metal-df64` on a Mac, and one for `metal-*` or `webgpu-f32` with a `cuda-*` backend on NVIDIA; the witness names what ran]
+- fail immediately when `SEL2METAL_REQUIRE_GPU=1` or `SEL2METAL_REQUIRE_WEBGPU=1` is set and no hardware GPU adapter is available [partial: only the test suite reads `SEL2METAL_REQUIRE_WEBGPU`; `sel2metal run` ignores it, and a software WebGPU adapter counts as hardware]
+- `--require-gpu` with `--backend cpu` runs on the cpu when a GPU is present [unclear: should asking for both be refused?]
 
 ## numerical verification and falsifiability
 
@@ -26,6 +28,26 @@ stack, single-emitter closure, refusal discipline, precision, and hygiene rules 
 - hold analytical Tensor SSA reverse-mode VJP gradients within `1e-8` of central finite differences across all smooth IR ops and `Scan` recurrences
 - keep every `tests/conformance_gaps*.txt` and `tests/adversarial_gaps.txt` manifest exact: both unexpected failures and unexpected passes fail CI
 - keep every mathematical referee falsifiable under the T4 planted-bug hooks (`vjp_sign_scale`, `softmax_temp_scale`, `scan_lag_corrupt`, `planted_const_bias`, and `PLANT=1`)
+
+## agreement between targets
+
+the float64 cpu reference is the standard. a value agrees when it is within the tolerance times `max(1, |reference|)`; a non-finite reference value is matched exactly.
+
+| backend | tolerance on values and gradients of one graph |
+|---------|------------------------------------------------|
+| `metal-df64`, `cuda-df64` | `1e-10`; `1e-9` for a Chebyshev boundary-value gradient |
+| `cuda-f64` | `1e-10` over the runnable `.sel` corpus; `1e-6` for `magnet.sel`, which is chaotic |
+| `metal-f32`, `cuda-f32` | `2e-4`; `5e-4` for coupled recurrences, `2e-3` for a Chebyshev boundary-value gradient |
+| `webgpu-f32` | `2e-5` elementwise and indexing, `5e-5` reductions, products and recurrences, `2e-4` for a chain of 80 operations |
+| `cuda-tc` | `8e-3` of the largest entry, for matrix products |
+
+- hold the `cuda-*` rows on every change [partial: the checks exist but run only on a machine with an NVIDIA GPU; CI has none]
+- match non-finite values on `webgpu-f32` as on Metal and CUDA [not-implemented: the infinity, `logsumexp`, `tanh` and zero-base `pow` edge cases run on Metal and CUDA only]
+- give the same status on every backend for the same program:
+  - `metal-df64` agrees with the reference on all 108 conformance cases, with values within `4e-14`, on 32 of 34 adversarial cases, and on 197 of 200 `certfuzz` programs, with objectives within `7e-10` where both certify [partial: measured by hand; `certfuzz` cannot name a backend, and the conformance runner takes only `cpu`, `metal-f32` and `webgpu-f32`]
+  - `metal-f32` agrees on 105 of 108 conformance cases and 22 of 34 adversarial cases [partial: no adversarial manifest exists for a float32 backend, so `--suite adversarial --backend metal-f32` aborts and nothing holds these counts]
+- never certify on one backend what the reference rejects [partial: `metal-f32` reports `root` on the adversarial `root-no-solution-near`, `x^2 + 1e-6 = 0`, because the residual test is `1e-6` at every precision]
+- double-float carries float64's digits but float32's range: an intermediate above `3.4e38` is infinite on `*-df64`, so `lse-large-arguments` and `overflow-one-step-away` are refused there as undefined at the start, though the reference evaluates both [unclear: is that range acceptable, or must the refusal name it and point to `cpu` or `cuda-f64`?]
 
 ## repository and license hygiene
 

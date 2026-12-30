@@ -27,5 +27,5 @@ exposes:
 
 ## invariants
 
-- `parse(to_ascii(parse(src))) == parse(src)` and `parse(to_unicode(parse(src))) == parse(src)` hold across the embedded prelude, all 95 local `.sel` files, and all 90 `.sel` files in `sel/examples/files/`
+- `parse(to_ascii(parse(src))) == parse(src)` and `parse(to_unicode(parse(src))) == parse(src)` hold across the embedded prelude, the 5 local `.sel` files, and every `.sel` file in `sel/examples/files/` (96 today, never fewer than 90)
 - missing files, malformed CSV rows, or unavailable image decoders throw `RefuseError` naming the file or platform limitation
