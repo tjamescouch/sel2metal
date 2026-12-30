@@ -123,6 +123,8 @@ jobs:
           grep -q 'status: stationary' /tmp/q.out
           node build-wasm/sel2metal.js run /tmp/q.sel --backend metal-df64 2>&1 | tee /tmp/m.out || true
           grep -q 'Metal GPU is unavailable' /tmp/m.out
+          code=0; node build-wasm/sel2metal.js run /tmp/q.sel --backend metal-df64 > /dev/null 2>&1 || code=$?
+          test "$code" = 2    # refused, not a runtime error
           node build-wasm/sel2metal.js run /tmp/q.sel --backend cuda-f64 2>&1 | tee /tmp/c.out || true
           grep -q 'no CUDA execution backend' /tmp/c.out
       - name: The module a page imports says what the command line says

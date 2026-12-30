@@ -192,7 +192,7 @@ EvalBackend resolve_backend(const IRGraph& g, const RunOptions& opts,
   if (opts.backend == EvalBackend::MetalDF64 || opts.backend == EvalBackend::MetalF32) {
     if (!has_metal) {
       if (metal_device_name().rfind("none: built without", 0) == 0) {
-        throw RefuseError("this build has no Metal backend (it was made with PORTABLE=1); "
+        throw RefuseError("Metal GPU is unavailable: this build has no Metal backend (it was made with PORTABLE=1); "
                           "use --backend cpu");
       }
       throw std::runtime_error("Requested " + backend_name(opts.backend) +
