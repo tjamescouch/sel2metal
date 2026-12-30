@@ -2180,11 +2180,20 @@ void test_force_gpu_build_has_no_route_to_the_cpu() {
   bool refused = false;
   try {
     run_target(prog.targets[0], cpu_run_opts());
-  } catch (const std::exception& e) {
+  } catch (const RefuseError& e) {   // exit 2: this build does not contain it
     refused = std::string(e.what()).find("FORCE_GPU_COMPUTATION") != std::string::npos;
     std::cout << "    asked for the CPU: " << e.what() << "\n";
   }
   CHECK(refused);
+  // and a GPU that is not here is not answered by the one that is
+  for (EvalBackend be : {EvalBackend::MetalF32, EvalBackend::CudaF32, EvalBackend::WebGpuF32}) {
+    const bool here = be == EvalBackend::MetalF32 ? metal_gpu_available()
+                      : be == EvalBackend::CudaF32 ? cuda_gpu_available() : webgpu_available();
+    if (here) continue;
+    RunOptions other;
+    other.backend = be;
+    CHECK_THROWS(RefuseError, run_target(prog.targets[0], other));
+  }
 }
 
 // Chunked Adam state handoff (`opt_m`, `opt_v`, `opt_step`, `opt_horizon_steps`,
@@ -2620,6 +2629,155 @@ out = T[60]
   const double grew = footprint() - before;
   std::cout << "    memory kept by 200 more compiles: " << grew << " MB\n";
   CHECK(grew < 5.0);   // 21 MB with the cycles left in
+}
+
+// x^2 + 1e-6 has no root, and its residual is within sel's 1e-6 at x = 0. That
+// was reported as a root, on float32 from any start and on float64 from 0.
+void test_a_near_miss_is_not_a_root() {
+  std::vector<EvalBackend> all = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) {
+    all.push_back(EvalBackend::MetalDF64);
+    all.push_back(EvalBackend::MetalF32);
+  }
+  for (EvalBackend be : all) {
+    RunOptions ro;
+    ro.backend = be;
+    auto status = [&](const std::string& body, const std::string& start) {
+      return execute_sel_program("r = " + body + "\nr via root" + start + "\n", {}, target_opts("r"), ro)
+          .at(0).status;
+    };
+    CHECK(status("@[x: R] 0 st x^2 + 0.000001 = 0", "") == "not a root");
+    CHECK(status("@[x: R] 0 st x^2 + 0.000001 = 0", " start x: 1.0") == "not a root");
+    CHECK(status("@[x: R] 0 st x^2 + 0.0000003 = 0", " start x: 2.0") == "not a root");
+    // two equations that miss each other by 4e-7, which is float32's rounding of a number near 1
+    if (be != EvalBackend::MetalF32) CHECK(status("@[x: R] 0 st x = 0, x = 0.0000004", "") == "not a root");
+    // one equation's rounding does not excuse another's miss
+    CHECK(status("@[x: [2]] 0 st x[0] = 1, x[1]^2 + 0.000001 = 0", " start x: [1.0, 0.5]") == "not a root");
+    CHECK(status("@[x: [2]] 0 st 100000000*x[0] = 30000000, x[1]^2 + 0.0000001 = 0", "") == "not a root");
+    CHECK(status("@[x: [2]] 0 st x[0] = 100000, x[1]^2 + 0.0000000001 = 0", "") == "not a root");
+    // rows of very different sizes, and a well-posed system all the same
+    if (be == EvalBackend::CpuRef) {
+      CHECK(status("@[x: [5]] 0 st "
+                   "0.000000000001*(2.31*x[0] + 0.07*x[1] - 0.89*x[2] + 0.97*x[3] - 0.9*x[4] - 4.94) = 0, "
+                   "0.000001*(0-0.99*x[0] + 1.99*x[1] + 0.4*x[2] + 0.49*x[3] - 0.77*x[4] - 0.27) = 0, "
+                   "0.000000001*(0-0.41*x[0] + 0.02*x[1] + 3.35*x[2] - 0.56*x[3] - 0.68*x[4] + 1.81) = 0, "
+                   "0-0.33*x[0] - 0.66*x[1] + 0.89*x[2] + 3.34*x[3] - 0.94*x[4] - 0.03 = 0, "
+                   "0.33*x[0] - 0.29*x[1] - 0.77*x[2] + 0.68*x[3] + 2.07*x[4] - 3.61 = 0", "") == "root");
+    }
+    // a function unknown: more equations than coefficients, and what is left is
+    // the grid's error, here between rounding and 1e-6
+    if (be != EvalBackend::MetalF32) {
+      auto on_grid = [&](const std::string& eqs, const std::string& more) {
+        return execute_sel_program("r = @[u: 0..3 -> R" + more + "] 0 st " + eqs + "\nr via root disc u: cheb(24)\n",
+                                   {}, target_opts("r"), ro).at(0);
+      };
+      const std::string ode = "0.01*u''(t) - u(t) = 0, u(0) = 1, u(3) = 1";
+      const TargetResult r = on_grid(ode, "");
+      CHECK(r.status == "root" && r.constraint_violation > 1e-9 && r.constraint_violation < 1e-6);
+      CHECK(r.note.find("function on a grid") != std::string::npos);
+      // conditions that contradict each other, and an equation of p alone that has no root
+      CHECK(on_grid("u'(t) = 0, u(0) = 1, u(3) = 1.0001", "").status == "not a root");
+      CHECK(on_grid(ode + ", p^2 + 0.0000001 = 0", ", p: R").status == "not a root");
+      CHECK(on_grid(ode + ", p = 0.25", ", p: R").status == "root");
+      // ... also where that equation is undefined at the first seed's start, log(p) at p < 0
+      auto from_seeds = [&](const std::string& eq) {
+        return execute_sel_program("r = @[u: 0..3 -> R, p: R] 0 st u'(t) + u(t) = 0, u(0) = 1, " + eq +
+                                       "\nr via root disc u: cheb(16) seeds 3..9\n",
+                                   {}, target_opts("r"), ro).at(0).status;
+      };
+      CHECK(from_seeds("log(p)^2 + 0.0000001 = 0") == "not a root");
+      CHECK(from_seeds("log(p) = 0.5") == "root");
+    }
+    // stopped where the slope still promises a root
+    CHECK(status("@[x: R] 0 st x^2 + 0.0000001 = 0", "(5) start x: 0.01") == "not a root");
+    CHECK(status("@[x: R] 0 st x^2 + 0.0000001 = 0", "(10) start x: 0.9") == "not a root");
+    // small because it is scaled, and still going down when the residual was 1e-13
+    CHECK(status("@[x: R] 0 st 0.000001*(x^2 + 0.00000001) = 0", " start x: 1.0") == "not a root");
+    CHECK(status("@[x: R] 0 st 0.00000001*((x - 2)^2 + 0.0001) = 0", " start x: 3.0") == "not a root");
+    CHECK(status("@[x: R] 0 st 0.000001*(x - 2) = 0", " start x: 3.0") == "root");
+    // no verdict of a root from steps that ran out, even where there is one
+    CHECK(status("@[x: R] 0 st x^2 = 0", "(10) start x: 0.9") == "not a root");
+    CHECK(status("@[x: R] 0 st 1/(1 + x^2) = 0", " start x: 1.0") == "not a root");
+    // and roots stay roots: double, triple, and more equations than unknowns
+    CHECK(status("@[x: R] 0 st x^2 = 0", " start x: 1.0") == "root");
+    CHECK(status("@[x: R] 0 st x^2 - 2*x + 1 = 0", " start x: 3.0") == "root");
+    CHECK(status("@[x: R] 0 st (x - 1)^3 = 0", " start x: 3.0") == "root");
+    CHECK(status("@[x: [2]] 0 st x[0] + x[1] = 1/3, x[0] - x[1] = 0.1, 2*x[0] = 1/3 + 0.1", "") == "root");
+    CHECK(status("@[x: R] 0 st 1000*x = 1", "") == "root");
+  }
+}
+
+// Double-float has float32's range. A value past it is refused with the range
+// and where to go, not printed as evaluated; a value that is not a number in
+// float64 either is the program's own.
+void test_an_overflow_is_not_a_result() {
+  auto refusal = [](const std::string& src, const char* name, RunOptions ro) {
+    try {
+      (void)execute_sel_program(src, {}, target_opts(name), ro);
+    } catch (const RefuseError& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  RunOptions ro;
+  if (metal_gpu_available()) {
+    for (EvalBackend be : {EvalBackend::MetalDF64, EvalBackend::MetalF32}) {
+      ro.backend = be;
+      for (const char* src : {"y = exp(100)\n", "y = 1/exp(100) + 1e30*1e30\n", "y[i: 0..2] = exp(50*i)\n"}) {
+        const std::string why = refusal(src, "y", ro);
+        CHECK(why.find("3.4e38") != std::string::npos && why.find("--backend cpu") != std::string::npos);
+      }
+      // an overflow on the way that ends in a finite number
+      const std::string x = "x[i: 0..2] = 40*i + 20\n";
+      for (const char* body : {"+[i: 0..2] relu(0-exp(x[i])*0.5+exp(x[i]))",
+                               "+[i: 0..2] min(exp(x[i])/exp(x[i]-1), 7)",
+                               "+[i: 0..2] tanh(exp(x[i])/exp(x[i]+1))"}) {
+        const std::string way = refusal(x + "y = " + body + "\n", "y", ro);
+        if (way.empty()) std::cout << "    not refused: " << body << "\n";
+        CHECK(way.find("3.4e38") != std::string::npos && way.find("--backend cpu") != std::string::npos);
+      }
+      // float32's max and min drop a nan: the value is undefined, not 1
+      for (const char* body : {"max(sqrt(0 - 1), 1)", "min(0/0, 1)", "clamp(sqrt(0 - 1), 0, 1)"}) {
+        const std::string src = std::string("y = ") + body + "\n";
+        const std::string way = refusal(src, "y", ro);
+        if (be == EvalBackend::MetalF32) {
+          CHECK(way.find("--backend cpu") != std::string::npos);
+        } else {
+          CHECK(way.empty() && std::isnan(execute_sel_program(src, {}, target_opts("y"), ro).at(0).value[0]));
+        }
+      }
+      // max(1, nan) is nan on float32: undefined, not an overflow. It is refused as
+      // such while the CPU drops the nan, and is plainly nan once the CPU keeps it
+      const std::string second = refusal("y = max(1, 0/0)\n", "y", ro);
+      CHECK(second.find("overflow") == std::string::npos);
+      if (!second.empty()) {
+        CHECK(second.find("not a number") != std::string::npos);
+      } else if (be == EvalBackend::MetalF32) {
+        CHECK(std::isnan(
+            execute_sel_program("y = max(1, 0/0)\n", {}, target_opts("y"), ro).at(0).value[0]));
+      }
+      // a step past the range that changes nothing is no reason to refuse
+      auto small = execute_sel_program("y = 1 + 1/exp(100)\n", {}, target_opts("y"), ro).at(0);
+      CHECK(small.status == "evaluated" && std::abs(small.value[0] - 1.0) < 1e-6);
+      const std::string why = refusal("f = @[x: R] exp(100 + x^2)\n", "f", ro);
+      CHECK(why.find("3.4e38") != std::string::npos && why.find("--backend cpu") != std::string::npos);
+      auto nan = execute_sel_program("y = sqrt(0 - 1)\n", {}, target_opts("y"), ro).at(0);
+      CHECK(nan.status == "evaluated" && std::isnan(nan.value[0]));
+    }
+  }
+  auto cpu = execute_sel_program("y = exp(100)\n", {}, target_opts("y"), cpu_run_opts()).at(0);
+  CHECK(cpu.status == "evaluated" && std::abs(cpu.value[0] / 2.6881171418161356e43 - 1.0) < 1e-12);
+
+  // a GPU required and the CPU asked for: refused, whatever this machine has
+  ro.backend = EvalBackend::CpuRef;
+  ro.require_gpu = true;
+  CHECK(refusal("y = 1 + 1\n", "y", ro).find("a GPU is required") != std::string::npos);
+  // a backend this build does not contain is a refusal, exit 2
+  if (metal_device_name().rfind("none: built without", 0) == 0) {
+    ro.require_gpu = false;
+    ro.backend = EvalBackend::MetalF32;
+    CHECK(refusal("y = 1 + 1\n", "y", ro).find("no Metal backend") != std::string::npos);
+  }
 }
 
 // A status never claims more than was found: not at a point where the
@@ -3627,7 +3785,7 @@ void test_emit_refuses_a_subscript_it_cannot_check() {
       CHECK(cli("emit", body, to).first == 0);
     }
   }
-  CHECK(cli("run", "a[i: 0..1] = v[at[i]]", "--backend cpu").first == 0);
+  CHECK(cli("run", "a[i: 0..1] = v[at[i]]", "").first == 0);
   std::filesystem::remove_all(dir);
 }
 
@@ -5044,6 +5202,9 @@ int main(int, char** argv) {
     run_test("Random subscripts agree with indexing", test_random_subscripts_agree_with_indexing);
     run_test("A complex power is refused", test_a_complex_power_is_refused);
     run_test("Review findings agree with sel", test_review_findings_agree_with_sel);
+    run_test("A near miss is not a root", test_a_near_miss_is_not_a_root);
+    run_test("An overflow is not a result, and a required GPU is not the CPU",
+             test_an_overflow_is_not_a_result);
     run_test("A status does not claim what was not found",
              test_a_status_does_not_claim_what_was_not_found);
     run_test("CPU executor: threads give the same bits as one thread",

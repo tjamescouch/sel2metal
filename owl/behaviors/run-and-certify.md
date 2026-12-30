@@ -24,3 +24,4 @@ end-to-end parsing, tensor ssa lowering, symbolic differentiation, hardware exec
 - syntax error, missing input file, invalid flag, or `SEL2METAL_REQUIRE_GPU=1` with no accessible GPU: prints `error: <reason>` to stderr and exits `1`.
 - gradient norm meets tolerance at a saddle point or local maximum where `probe_lower_point` finds a strictly lower feasible neighbor: marks witness status `refuted` instead of `stationary`.
 - solver terminates above gradient or constraint tolerances: marks witness status `not converged`, `infeasible`, `not a root`, or `not finite`.
+- a backend the build does not contain, `--require-gpu` with `--backend cpu`, or a value past the backend's range: throws `RefuseError`, prints `refused: <reason>` to stderr, and exits `2`.

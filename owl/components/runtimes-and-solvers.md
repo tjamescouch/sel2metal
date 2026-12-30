@@ -58,7 +58,18 @@ depends on:
 ## invariants
 
 - requesting an uncompiled or unavailable backend (`metal-*` on Linux/WASM, `cuda-*` without `CUDA=1`, `webgpu-f32` without `WEBGPU=1`, or `cpu` under `FORCE_GPU=1`) fails loudly and never falls back to CPU
-- a backend the build does not contain is a refusal, exit `2` [partial: `cuda-*` and `webgpu-f32` are; `metal-*` in a build without Metal, and `cpu` under `FORCE_GPU=1`, are reported as runtime errors, exit `1`]
+- a backend the build does not contain is a refusal, exit `2`
 - a tensor larger than the WebGPU adapter binds as one buffer is refused with both sizes
 - `stationary` uses sel's test on the gradient's 2-norm `g` at objective `f`: `g <= max(1e-9, min(1e-6 (1 + |f|), 1e-3))` on float64 and double-float backends, `g <= max(1e-7, min(1e-4 (1 + |f|), 1e-2))` on float32 ones; a non-finite `g` or `f` never passes, nor does a constraint violated by more than `1e-6`; an `lbfgs` answer with no bounds or constraints that fails the gradient test on a float64 or double-float backend may still pass by `sel`'s float64-resolution certificate
+- `root` needs every equation's residual within `1e-6`, and each one at that equation's own rounding on the backend: at most 64 times (8 on float32) what the residual moves when the unknowns move by 4 units in the last place. one equation's rounding never excuses another's miss. the solve steps on until it is there, until no step lowers the residual, or until its steps run out (100, or the `n` of `via root(n)`); in the last two cases the answer is `not a root`, and the note says when the residual was still going down. so a double root, which gains one bit a step, may need a larger `n`. an equation with no root is `not a root` however small its residual:
+  ```math
+  x^2 + 10^{-6} = 0
+  ```
+  `x^2 + 1e-6 = 0` at `x = 0`
+- the equations a function unknown (`u: 0..3 -> R`) takes part in need only `1e-6`, as in `sel`: they are asked at more points than `u` has coefficients, so what is left is the grid's error and not rounding. the note then gives the largest residual and says that this is the rule used. an equation beside them that no function takes part in is still held to its own rounding, whatever the seeds start from [partial: whatever misses by less than `1e-6` is called a `root`: conditions on a function that contradict each other by less, equations scaled down, and an equation of the function that has no solution. with `u(0) = 1` and `u(3) = 1` beside the first, and nothing beside the second, both of these are]
+  ```math
+  10^{-8}\,(u'(t) - 1) = 0 \qquad\qquad u(t)^2 + 10^{-7} = 0
+  ```
+  `0.00000001*(u'(t) - 1) = 0` and `u(t)^2 + 0.0000001 = 0`
+- two limits of the rounding rule: on `metal-f32` a miss below float32's rounding cannot be seen, so `x^2 + 2e-14 = 0` is a `root` there; and a real root is `not a root` when a small `n` in `via root(n)` ends the solve before it is reached. rows of very different sizes are weighed alike in a last step, which counts only if it reaches rounding
 - the rules for required GPUs and for agreement between backends are in [constraints](../constraints.md)
