@@ -95,7 +95,6 @@ Every solve reports one of these about itself. They are sel2metal's words, not s
 | `not converged` | The solver stopped, and the gradient test did **not** pass. Not a claim about the answer. |
 | `not finite` | The objective, its gradient or a constraint is `nan` or infinite where the solver stopped. Nothing is claimed. |
 | `infeasible` | The bounds leave an unknown no value at all (`x >= 1` with `x <= -1`), or the constraints still fail by more than 1e-6 where the solver stopped. Nothing is claimed. |
-| `saddle` | The solver found a saddle point where it was asked for one. |
 | `eigen` | A dense eigensolve. Exact to rounding; nothing iterative to converge. |
 | `evaluated` | Nothing was solved: the program only computes values. |
 | `annealed` | A sequence of warm-started solves (the travelling salesman); the last one is the answer. |

@@ -133,7 +133,7 @@ function tensorCard(t, result, preferred) {
   return card;
 }
 
-const GOOD = new Set(["stationary", "eigen", "saddle", "root", "evaluated"]);
+const GOOD = new Set(["stationary", "eigen", "root", "evaluated"]);
 function badge(status) {
   const good = GOOD.has(status);
   const b = el("span", `badge ${good ? "good" : status === "not converged" ? "warn" : "bad"}`);
