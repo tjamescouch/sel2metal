@@ -58,6 +58,8 @@ sel's `frontier/frontier.sel`, unchanged.
 
 **Input data:** `frontier/frontier.npz`, made by sel2metal's own generator (`tools/gen_example_data.mm`), not by sel's script for this example. It can differ from sel's data in size and in content, so the two figures at the top need not be of the same inputs.
 
+The maths is `port` and `sharpe`. `long` is `port` with every weight held at zero or above.
+
 ```math
 \min_{w}\ w^{ \top}\Sigma\,w\quad\text{s.t.}\quad\textstyle\sum_i w_i=1,\ \ w^{ \top}\mu=r_t\qquad\qquad\max_{w}\ \frac{w^{ \top}\mu-r_f}{\sqrt{w^{ \top}\Sigma\,w}}\quad\text{s.t.}\quad\textstyle\sum_i w_i=1
 ```

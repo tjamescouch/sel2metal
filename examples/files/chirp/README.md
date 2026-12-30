@@ -61,6 +61,8 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 fit2 = mode(a, b, d, w) + mode(p, q, e, z)
 ```
 
+The maths is `one`. `two` fits the sum of two such modes.
+
 ```math
 \min_{a,b,d,\omega}\ \sum_i \Big(y_i - e^{-d\,t_i}\big(a\cos\omega t_i + b\sin\omega t_i\big)\Big)^2
 ```

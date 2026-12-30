@@ -45,8 +45,10 @@ hr2[i: 0..200] = rad(w2)(16.0 * i / 200)^2
 tilt[i: 0..80, j: 0..80] = rad(w1)(sqrt((-6 + 12 * j / 80)^2 + (-6 + 12 * i / 80)^2) + 0.02) * pf(g)(sqrt((-6 + 12 * j / 80)^2 + (-6 + 12 * i / 80)^2) + 0.02) * (-6 + 12 * i / 80) / (sqrt((-6 + 12 * j / 80)^2 + (-6 + 12 * i / 80)^2) + 0.02)^3
 ```
 
+The maths is `h1s`. `h2s` is the same, held orthogonal to `h1s`; `stark` minimises a different integral.
+
 ```math
-E_{1s}=\min_u \int_0^{R_m}\Big(\tfrac12 u'(r)^2-\frac{u(r)^2}{r}\Big)dr\quad\text{s.t.}\quad\int_0^{R_m}u^2=1,\qquad u(r)=r\,R(r)
+\mathrm{h1s}:\quad\min_{w_1} \int_0^{R_m}\Big(\tfrac12 u'(r)^2-\frac{u(r)^2}{r}\Big)dr\quad\text{s.t.}\quad\int_0^{R_m}u^2=1,\qquad u(r)=\frac{r\,(R_m-r)\,w_1(r)}{225}
 ```
 
 <details><summary>the program as it ran</summary>

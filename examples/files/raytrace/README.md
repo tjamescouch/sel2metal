@@ -50,7 +50,7 @@ fit_b = shade(cx, cy, cz, r, cb, sky(0.13, 0.16))
 ```
 
 ```math
-\min_{c,\,r,\,a}\ \sum_{\text{pixels}}\big\lVert \mathrm{picture} - \mathrm{shade}(c, r, a)\big\rVert^2
+\min_{c,\,r,\,a}\ \sum_{k\in\{\mathrm{red},\,\mathrm{green},\,\mathrm{blue}\}}\big\lVert k-\mathrm{shade}(c,\,r,\,a_k,\,\mathrm{sky}_k)\big\rVert^2\quad\text{s.t.}\quad0.15\le r\le1.5,\quad0\le a_k\le1
 ```
 
 <details><summary>the program as it ran</summary>

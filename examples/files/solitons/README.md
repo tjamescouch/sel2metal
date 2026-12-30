@@ -73,8 +73,13 @@ srx[i: 0..200] = 8.0 * i / 200
 sf_g[i: 0..200] = pi / (1 + (8.0 * i / 200)^2) + (8.0 * i / 200) * q(8.0 * i / 200)
 ```
 
+The maths is `vortex`. `kink`, `monopole` and `skyrmion` each minimise an energy of their own.
+
 ```math
-E_{\text{vortex}}=\min_{f,a}\;2\pi\int_0^{\infty}\Big(\tfrac{a'^2}{2r^2}+\tfrac12f'^2+\tfrac{f^2(1-a)^2}{2r^2}+\tfrac18(f^2-1)^2\Big)\,r\,dr=\pi
+\begin{aligned}
+\mathrm{vortex}:\quad\min_{g,\,h}\ &2\pi\int_0^{X_v}\Big(\tfrac{a'^2}{2r^2}+\tfrac12f'^2+\tfrac{f^2(1-a)^2}{2r^2}+\tfrac18(f^2-1)^2\Big)\,r\,dr,\qquad X_v=14 \\
+&f=\tfrac{r}{X_v}+r\,(X_v-r)\,g(r),\qquad a=\big(\tfrac{r}{X_v}\big)^2+r^2\,(X_v-r)\,h(r)
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

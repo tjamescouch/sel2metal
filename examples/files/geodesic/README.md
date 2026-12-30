@@ -44,7 +44,10 @@ h3d[i: 0..44, j: 0..44] = h(-1.6 + 3.2 * j / 44, -1.1 + 2.2 * i / 44)
 ```
 
 ```math
-\min_{p}\ \sum_{k,t}v_{k,t}^{ \top}\,g(\bar p_{k,t})\,v_{k,t},\qquad v_{k,t}=p_{k,t+1}-p_{k,t},\quad g=I+\nabla h\,\nabla h^{ \top}\ \ \text{(the metric of the surface }z=h(x,y)\text{)}
+\begin{aligned}
+\min_{p}\ &\sum_{k,t}v_{k,t}^{ \top}\,g(\bar p_{k,t})\,v_{k,t}\quad\text{s.t.}\quad p_{k,0}=\mathit{Pa}_k,\ \ p_{k,T}=\mathit{Pb}_k \\
+&v_{k,t}=p_{k,t+1}-p_{k,t},\quad\bar p_{k,t}=\tfrac12(p_{k,t}+p_{k,t+1}),\quad g=I+\nabla h\,\nabla h^{ \top}\ \ \text{(the metric of the surface }z=h(x,y)\text{)}
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

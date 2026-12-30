@@ -39,7 +39,10 @@
 sel's `modern/modern.sel`, unchanged.
 
 ```math
-\min_{\Theta}\ \mathbb{E}_{(x,y)\sim D_{\mathrm{tr}}}\ \mathrm{xent}\big(\mathrm{model}_\Theta(x),\,y\big)
+\begin{aligned}
+\mathrm{fit}&=\arg\min\ \mathbb E_{(x,y)\sim D_{\mathrm{tr}}}\ \frac1L\sum_i\mathrm{xent}\big(\mathrm{net}(x)_i,\,y_i\big) \\
+a_i&=e_i+\sum_{g,r}W_{o,gr}\sum_j\mathrm{softmax}_j\Big(\frac{\mathit{qa}_{gri}\cdot\mathit{ka}_{gj}+\mathit{qb}_{gri}\cdot\mathit{kb}_{gj}-M_{ij}}{\sqrt{d_k}}\Big)\,w_{gj},\qquad M_{ij}=10^9\,[\,j\gt i\,]
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

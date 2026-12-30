@@ -51,6 +51,8 @@ s2 = sp2[39]
 s3 = sp3[39]
 ```
 
+The maths is `fit`. `sprite` then draws samples with the fitted network.
+
 ```math
 \min_{\theta}\ \mathbb E_{(x_t,\,t),\,\varepsilon}\ \tfrac{1}{D}\big\|\varepsilon_\theta(x_t,t)-\varepsilon\big\|^2
 ```

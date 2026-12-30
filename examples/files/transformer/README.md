@@ -39,7 +39,10 @@
 sel's `transformer/transformer.sel`, unchanged.
 
 ```math
-\min_{\Theta}\ \mathbb{E}_{(x,y)\sim D_{\mathrm{tr}}}\ \mathrm{xent}\big(\mathrm{model}_\Theta(x),\,y\big)
+\begin{aligned}
+\mathrm{fit}&=\arg\min\ \mathbb E_{(x,y)\sim D_{\mathrm{tr}}}\ \frac1L\sum_i\mathrm{xent}\big(\mathrm{net}(x)_i,\,y_i\big) \\
+\mathrm{net}&=\mathrm{out}(16,V)\circ\mathrm{ffn}(16,32)\circ\mathrm{attn}(16,8)\circ\mathrm{posenc}(L,16)\circ\mathrm{embed}(V,16)
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

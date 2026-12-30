@@ -44,7 +44,10 @@ suy[j: 0..40, i: 0..40] = xi(i / 40) * xi(j / 40) * v(i / 40, j / 40)[1]
 ```
 
 ```math
-\min_{u}\ \int_0^1\int_0^1\Big(\tfrac12\,\lVert\nabla u\rVert^2 - f\cdot u\Big)\,dx\,dy\quad\text{s.t.}\quad \nabla\cdot u = 0
+\begin{aligned}
+\min_{v}\ &\int_0^1\int_0^1\Big(\tfrac12\,\lVert\nabla u\rVert^2 - f\cdot u\Big)\,dx\,dy\quad\text{s.t.}\quad \nabla\cdot u = 0 \\
+&u(x,y)=x(1-x)\,y(1-y)\,v(x,y),\quad\text{so}\quad u=0\text{ on the walls}
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

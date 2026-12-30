@@ -46,7 +46,7 @@ qb3[i: 0..200] = bz(a3)(10.5 * i / 200)
 ```
 
 ```math
-E_n=\min_u \int_0^{Z_m}\Big(\tfrac12u'(z)^2+z\,u(z)^2\Big)dz\quad\text{s.t.}\quad\int u^2=1\ \big(\perp\text{ the states below}\big),\qquad E_n=\frac{-a_n}{2^{1/3}}
+\min_{a_n} \int_0^{Z_m}\Big(\tfrac12u_n'(z)^2+z\,u_n(z)^2\Big)dz\quad\text{s.t.}\quad\int_0^{Z_m} u_n^2=1,\ \int_0^{Z_m}u_n\,u_j=0\ (j\lt n),\qquad u_n(z)=\frac{z\,(Z_m-z)\,a_n(z)}{49},\quad n=1,2,3
 ```
 
 <details><summary>the program as it ran</summary>

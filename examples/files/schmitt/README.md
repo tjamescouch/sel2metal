@@ -72,8 +72,10 @@ gpl[i: 0..400] = Vdd + (i / 400) * plain(i / 400)
 gsc[i: 0..400] = Vdd + (i / 400) * schmitt(i / 400)
 ```
 
+The maths is `plain` with β = 0 and `schmitt` with β = `beta_s`.
+
 ```math
-\min_{v}\ \int_0^1\big(\tau\,\dot v+v-V_{dd}\,\sigma(G\,(v_+-v_{\mathrm{in}}))\big)^2\,dt,\qquad v_+=(1-\beta)V_{\mathrm{ref}}+\beta v,\quad\sigma(x)=\tfrac12(1+\tanh x)
+\min_{h}\ \int_0^1\big(\tau\,\dot v+v-V_{dd}\,\sigma(G\,(v_+-v_{\mathrm{in}}))\big)^2\,dt,\qquad v(t)=V_{dd}+t\,h(t),\quad v_+=(1-\beta)V_{\mathrm{ref}}+\beta v,\quad\sigma(x)=\tfrac12(1+\tanh x)
 ```
 
 <details><summary>the program as it ran</summary>

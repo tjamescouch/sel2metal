@@ -69,8 +69,13 @@ bt3[i: 0..200] = F1((-2.5 + 5.0 * i / 200) / sqrt(1 - 0.99)) / sqrt(1 - 0.99)
 bmap[it: 0..80, ix: 0..80] = log(1 + abs(F1((-2.4 + 4.8 * ix / 80) / sqrt(1 - 0.995 * it / 80)) / sqrt(1 - 0.995 * it / 80)))
 ```
 
+The maths is `mode0`, `mode1` and `mode2`, in that order. `scan` holds λ at `lam0`, and `polish` has no constraint.
+
 ```math
-\min_{F,\,\lambda}\ \int_0^{L}\big(F''(y)-\tfrac{y}{2}F'(y)-\lambda F(y)+F(y)^3\big)^2\,dy\qquad\text{(three branches, selected by constraints on }\lambda\text{ and }F\text{)}
+\begin{aligned}
+\min_{v,\,\lambda}\ &\int_0^{L}\big(F''(y)-\tfrac{y}{2}F'(y)-\lambda F(y)+F(y)^3\big)^2\,dy,\qquad F(y)=\big(1-\tfrac{y^2}{L^2}\big)\big(1.2+y^2v(y)\big),\ \text{so }F(0)=1.2,\ F(L)=0 \\
+&\text{three branches:}\quad F(2.5)\le-0.5,\qquad0.2\le\lambda\le1.6,\qquad\lambda\ge1.8
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

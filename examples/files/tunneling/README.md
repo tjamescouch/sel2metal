@@ -36,6 +36,8 @@
 
 sel's `tunneling/tunneling.sel`, unchanged.
 
+The maths is `split`. `w0` and `w1` are the two lowest states in V, which it reads.
+
 ```math
 \Delta E \;=\; \frac{v_0(0)\,v_1'(0)}{2\int_0^{6} v_0\,v_1\,dx}\;\approx\;E_1-E_0,\qquad V(x)=\tfrac18\,(x^2-a^2)^2
 ```

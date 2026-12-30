@@ -48,8 +48,13 @@ nq_im[i: 0..200] = nw(0.05 + 9.95 * i / 200)
 nmap[it: 0..80, ir: 0..80] = log(1 + sqrt(nu((0.01 + 2.99 * ir / 80) / sqrt(1 - 0.995 * it / 80))^2 + nw((0.01 + 2.99 * ir / 80) / sqrt(1 - 0.995 * it / 80))^2) / sqrt(1 - 0.995 * it / 80))
 ```
 
+The maths is both `nls3d` and `nls3d_far`: one problem, solved two ways.
+
 ```math
-\min_{U}\ \int_0^{L}y^2\,\Big|U''+\tfrac{2}{y}U'-U+|U|^2U+i\,b\,(U+y\,U')\Big|^2dy\ +\ \text{tail conditions at }y=L,\qquad U=u+iw
+\begin{aligned}
+\min_{f,\,g,\,A,\,b}\ &\int_{0.05}^{L}y^2\,\Big|U''+\tfrac{2}{y}U'-U+|U|^2U+i\,b\,(U+y\,U')\Big|^2dy+10\,\Big[\big(L\,u'+u-\tfrac wb\big)^2+\big(L\,w'+w+\tfrac ub\big)^2\Big]_{y=L} \\
+&U=u+iw,\qquad u=\frac{A}{1+y^2/4}+\frac{y^2}{L^2}f(y),\qquad w=\frac{y^2}{L^2}g(y)
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

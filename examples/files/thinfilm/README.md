@@ -56,7 +56,7 @@
 sel's `thinfilm/thinfilm.sel`, unchanged.
 
 ```math
-R(\lambda, d) = \frac{F \sin^2\delta}{1 + F \sin^2\delta},\qquad \delta = \frac{2\pi\, n\, d}{\lambda}
+R(\lambda, d) = \frac{F \sin^2\delta}{1 + F \sin^2\delta},\qquad \delta = \frac{2\pi\, n_f\, d}{\lambda},\qquad F = \frac{4 r_0}{(1 - r_0)^2},\quad r_0 = \left(\frac{n_f-1}{n_f+1}\right)^2
 ```
 
 <details><summary>the program as it ran</summary>

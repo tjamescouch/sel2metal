@@ -44,6 +44,8 @@ cy[i: 0..200] = -1.0 + 2.0 * i / 200
 cu[i: 0..200] = -((-1.0 + 2.0 * i / 200)^2) + (1.0 - (-1.0 + 2.0 * i / 200)^2) * v(0.0, -1.0 + 2.0 * i / 200)
 ```
 
+The maths is `ac`. `well` is the same integral with `u` itself unknown and nothing fixed on the boundary.
+
 ```math
 \min_{v}\ \int_{-1}^{1}\int_{-1}^{1}\Big(\tfrac{\varepsilon^2}{2}|\nabla u|^2 + \tfrac14\,(u^2-1)^2\Big)\,dx\,dy,\qquad u = (x^2{-}y^2) + (1{-}x^2)(1{-}y^2)\,v
 ```

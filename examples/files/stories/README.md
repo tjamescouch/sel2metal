@@ -43,7 +43,11 @@ sel's `stories/stories.sel`, unchanged.
 ```math
 \begin{aligned}
 \mathrm{fit}&=\arg\min\ \mathbb E_{(x,y)\sim D_{\mathrm{tr}}}\ \frac1L\sum_i\mathrm{xent}\big(\mathrm{net}(x)_i,\,y_i\big) \\
-\mathrm{attn}&:\ y_i=\mathit{xs}_i+\sum_hW_{o,h}\sum_j\frac{e^{(q_{hi}\cdot k_{hj}-M_{ij})/\sqrt{d_k}}}{\sum_{j'}e^{(q_{hi}\cdot k_{hj'}-M_{ij'})/\sqrt{d_k}}}\,v_{hj},\qquad M_{ij}=10^9\,\big[\,\mathrm{pos}_j\gt\mathrm{pos}_i\,\big]
+\mathrm{net}&=\mathrm{out}(192,V)\circ\mathrm{block}(192)\circ\mathrm{block}(192)\circ\mathrm{block}(192)\circ\mathrm{posenc}(L,192)\circ\mathrm{embed}(V,192) \\
+\mathrm{block}(d_m)&=\mathrm{ffn}(d_m,4d_m)\circ\mathrm{attn}(d_m,48,4) \\
+\mathrm{attn}&:\ y_i=\mathit{xs}_i+\sum_hW_{o,h}\sum_j\frac{e^{(q_{hi}\cdot k_{hj}-M_{ij})/\sqrt{d_k}}}{\sum_{j'}e^{(q_{hi}\cdot k_{hj'}-M_{ij'})/\sqrt{d_k}}}\,v_{hj},\qquad M_{ij}=10^9\,\big[\,\mathrm{pos}_j\gt\mathrm{pos}_i\,\big] \\
+q_{hi}&=W_{q,h}\,\mathrm{norm}(\mathit{xs}_i),\qquad k_{hj}=W_{k,h}\,\mathrm{norm}(\mathit{xs}_j),\qquad v_{hj}=W_{v,h}\,\mathrm{norm}(\mathit{xs}_j) \\
+\mathrm{ffn}&:\ x\mapsto x+W_2\,\mathrm{relu}\big(W_1\,\mathrm{norm}(x)+b_1\big)+b_2,\qquad\mathrm{out}:\ x\mapsto W_o\,\mathrm{norm}(x)
 \end{aligned}
 ```
 

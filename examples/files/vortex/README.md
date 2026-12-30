@@ -55,8 +55,13 @@ ux3[i: 0..40, j: 0..40] = wx(stretched, -0.9 + 1.8 * j / 40, -0.9 + 1.8 * i / 40
 uy3[i: 0..40, j: 0..40] = wy(stretched, -0.9 + 1.8 * j / 40, -0.9 + 1.8 * i / 40)
 ```
 
+The maths is `viscous`, `balanced` and `stretched`, with ν = `nu_low`, `nu_mid` and `nu_high`.
+
 ```math
-\min_{\Gamma}\ \int_{r}\Big(\tfrac{\gamma}{2}\,r\,\Gamma'(r)+\nu\big(\Gamma''(r)-\tfrac{\Gamma'(r)}{r}\big)\Big)^2dr\qquad\text{(Burgers--Rott: strain against diffusion)}
+\begin{aligned}
+\min_{v}\ &\int_{0.02}^{1}\Big(\tfrac{\gamma}{2}\,r\,\Gamma'(r)+\nu\big(\Gamma''(r)-\tfrac{\Gamma'(r)}{r}\big)\Big)^2dr\qquad\text{(Burgers--Rott: strain against diffusion)} \\
+&\Gamma(r)=r^2+r(1-r)\,v(r),\quad\text{so}\quad\Gamma(0)=0,\ \Gamma(1)=1
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

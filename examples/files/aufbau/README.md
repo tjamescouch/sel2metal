@@ -62,8 +62,13 @@ d3d[i: 0..100, j: 0..100] = (r2(dd3)(sqrt((-26 + 52 * j / 100)^2 + (-26 + 52 * i
 d4f[i: 0..100, j: 0..100] = (r3(f4)(sqrt((-26 + 52 * j / 100)^2 + (-26 + 52 * i / 100)^2 + 1e-6)) / sqrt((-26 + 52 * j / 100)^2 + (-26 + 52 * i / 100)^2 + 1e-6))^2 * (5 * ((-26 + 52 * i / 100) / sqrt((-26 + 52 * j / 100)^2 + (-26 + 52 * i / 100)^2 + 1e-6))^3 - 3 * ((-26 + 52 * i / 100) / sqrt((-26 + 52 * j / 100)^2 + (-26 + 52 * i / 100)^2 + 1e-6)))^2
 ```
 
+The maths is every solve in the program: Z(r) = 1 in `c1s` to `c4f`, and Z(r) = `scr(r)` in `z1s` to `z3d`.
+
 ```math
-E_{nl}=\min_u\int_0^{R_m}\Big(\tfrac12u'^2+\frac{l(l+1)}{2r^2}u^2-\frac{Z(r)}{r}u^2\Big)dr\quad\text{s.t.}\quad\int u^2=1,\ u\perp\text{same-}l\text{ states below}
+\begin{aligned}
+\min_{w}\ &\int_0^{R_m}\Big(\tfrac12u'^2+\frac{l(l+1)}{2r^2}u^2-\frac{Z(r)}{r}u^2\Big)dr\quad\text{s.t.}\quad\int_0^{R_m} u^2=1,\ u\perp\text{same-}l\text{ states below} \\
+&u(r)=\frac{r^{l+1}\,(R_m-r)\,w(r)}{n_l},\qquad n_l=\Big(\frac{(l+1)R_m}{l+2}\Big)^{l+1}\frac{R_m}{l+2}
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>
