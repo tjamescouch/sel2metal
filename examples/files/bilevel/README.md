@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{\lambda\ge 0}\ \big\|y_{\mathrm{va}}-X_{\mathrm{va}}\,w^*(\lambda)\big\|^2,\qquad w^*(\lambda)=\arg\min_{w}\ \|y_{\mathrm{tr}}-X_{\mathrm{tr}}\,w\|^2+\lambda\|w\|^2
-```
-
 <img src="bilevel.png" width="760" alt="bilevel">
 
 ## The program that ran
@@ -47,6 +43,10 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 ```sel
 lge[i: 0..48] = -3.0 + 6.5 * i / 48
 vcurve[i: 0..48] = ||yva - Xva R(10^(-3.0 + 6.5 * i / 48))||^2
+```
+
+```math
+\min_{\lambda\ge 0}\ \big\|y_{\mathrm{va}}-X_{\mathrm{va}}\,w^*(\lambda)\big\|^2,\qquad w^*(\lambda)=\arg\min_{w}\ \|y_{\mathrm{tr}}-X_{\mathrm{tr}}\,w\|^2+\lambda\|w\|^2
 ```
 
 <details><summary>the program as it ran</summary>

@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{U}\ \int_0^{L}y^2\,\Big|U''+\tfrac{2}{y}U'-U+|U|^2U+i\,b\,(U+y\,U')\Big|^2dy\ +\ \text{tail conditions at }y=L,\qquad U=u+iw
-```
-
 <img src="nls3d.png" width="760" alt="nls3d">
 
 ## The program that ran
@@ -50,6 +46,15 @@ nq_abs[i: 0..200] = sqrt(nu(0.05 + 9.95 * i / 200)^2 + nw(0.05 + 9.95 * i / 200)
 nq_re[i: 0..200] = nu(0.05 + 9.95 * i / 200)
 nq_im[i: 0..200] = nw(0.05 + 9.95 * i / 200)
 nmap[it: 0..80, ir: 0..80] = log(1 + sqrt(nu((0.01 + 2.99 * ir / 80) / sqrt(1 - 0.995 * it / 80))^2 + nw((0.01 + 2.99 * ir / 80) / sqrt(1 - 0.995 * it / 80))^2) / sqrt(1 - 0.995 * it / 80))
+```
+
+The maths is both `nls3d` and `nls3d_far`: one problem, solved two ways.
+
+```math
+\begin{aligned}
+\min_{f,\,g,\,A,\,b}\ &\int_{0.05}^{L}y^2\,\Big|U''+\tfrac{2}{y}U'-U+|U|^2U+i\,b\,(U+y\,U')\Big|^2dy+10\,\Big[\big(L\,u'+u-\tfrac wb\big)^2+\big(L\,w'+w+\tfrac ub\big)^2\Big]_{y=L} \\
+&U=u+iw,\qquad u=\frac{A}{1+y^2/4}+\frac{y^2}{L^2}f(y),\qquad w=\frac{y^2}{L^2}g(y)
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

@@ -32,10 +32,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{\theta}\ \mathbb E_{x}\ \tfrac1L\sum_t\mathrm{xent}\big(p_\theta(\cdot\mid x_{\le t}),\ x_{t+1}\big),\qquad\text{attention}=\mathrm{softmax}\Big(\tfrac{q\,k^{ \top}}{\sqrt{d_k}}+M\Big)v\ \ \text{with causal mask }M
-```
-
 <img src="stories.png" width="760" alt="stories">
 
 ## The program that ran
@@ -43,6 +39,17 @@
 sel's `stories/stories.sel`, unchanged.
 
 **Input data:** sel's own TinyStories corpus (its cached download), normalised and split as sel's `run.py` does: 21861038 training characters and 256 held-out windows of 128. sel's figure is of six training segments of 350 steps; this page is of one, which is what `stories.sel` itself asks for. After these 350 steps sel reports a held-out loss of 1.646 in float64 and 1.620 in float32; three sel2metal seeds gave 1.748, 1.734 and 1.946. The random numbers are not sel's, so the runs are not expected to coincide, but all three are above sel's. Speed, measured on 2026-12-21: about 0.037 s a step here (Metal, float32) against 0.152 s (float32) and 0.274 s (float64) a step for sel on this machine's CPU the same day. Until that day it was 0.32 s a step here: every attention weight was copied once for each row and position of the batch.
+
+```math
+\begin{aligned}
+\mathrm{fit}&=\arg\min\ \mathbb E_{(x,y)\sim D_{\mathrm{tr}}}\ \frac1L\sum_i\mathrm{xent}\big(\mathrm{net}(x)_i,\,y_i\big) \\
+\mathrm{net}&=\mathrm{out}(192,V)\circ\mathrm{block}(192)\circ\mathrm{block}(192)\circ\mathrm{block}(192)\circ\mathrm{posenc}(L,192)\circ\mathrm{embed}(V,192) \\
+\mathrm{block}(d_m)&=\mathrm{ffn}(d_m,4d_m)\circ\mathrm{attn}(d_m,48,4) \\
+\mathrm{attn}&:\ y_i=\mathit{xs}_i+\sum_hW_{o,h}\sum_j\frac{e^{(q_{hi}\cdot k_{hj}-M_{ij})/\sqrt{d_k}}}{\sum_{j'}e^{(q_{hi}\cdot k_{hj'}-M_{ij'})/\sqrt{d_k}}}\,v_{hj},\qquad M_{ij}=10^9\,\big[\,\mathrm{pos}_j\gt\mathrm{pos}_i\,\big] \\
+q_{hi}&=W_{q,h}\,\mathrm{norm}(\mathit{xs}_i),\qquad k_{hj}=W_{k,h}\,\mathrm{norm}(\mathit{xs}_j),\qquad v_{hj}=W_{v,h}\,\mathrm{norm}(\mathit{xs}_j) \\
+\mathrm{ffn}&:\ x\mapsto x+W_2\,\mathrm{relu}\big(W_1\,\mathrm{norm}(x)+b_1\big)+b_2,\qquad\mathrm{out}:\ x\mapsto W_o\,\mathrm{norm}(x)
+\end{aligned}
+```
 
 <details><summary>the program as it ran</summary>
 

@@ -49,10 +49,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{u_0}\ \int_{-6}^{6}\Big(\tfrac12\,u_0'(x)^2 + \tfrac12 x^2\,u_0(x)^2\Big)\,dx\quad\text{s.t.}\quad \int_{-6}^{6} u_0^2 = 1
-```
-
 <img src="schrodinger.png" width="760" alt="schrodinger">
 
 ## The program that ran
@@ -70,6 +66,12 @@ gh2[i: 0..240] = 0.6 * u2(-4.4 + 8.8 * i / 240)
 gvw[i: 0..240] = Vw(-4.4 + 8.8 * i / 240)
 gw0[i: 0..240] = 0.5 * v0(-4.4 + 8.8 * i / 240)
 gw1[i: 0..240] = 0.5 * v1(-4.4 + 8.8 * i / 240)
+```
+
+The maths is `h0`, `h1` and `h2`. `w0` and `w1` are the first two states with `Vw` in place of ½x².
+
+```math
+\min_{u_n}\ \int_{-6}^{6}\Big(\tfrac12\,u_n'(x)^2+\tfrac12x^2\,u_n(x)^2\Big)\,dx\quad\text{s.t.}\quad\int_{-6}^{6}u_n^2=1,\quad\int_{-6}^{6}u_n\,u_j=0\ \ (j\lt n),\qquad n=0,1,2
 ```
 
 <details><summary>the program as it ran</summary>

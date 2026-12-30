@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{v}\ \int_{-1}^{1}\int_{-1}^{1}\Big(\tfrac{\varepsilon^2}{2}|\nabla u|^2 + \tfrac14\,(u^2-1)^2\Big)\,dx\,dy,\qquad u = (x^2{-}y^2) + (1{-}x^2)(1{-}y^2)\,v
-```
-
 <img src="allencahn.png" width="760" alt="allencahn">
 
 ## The program that ran
@@ -46,6 +42,12 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 g2d[i: 0..60, j: 0..60] = (0 - (-1 + 2 * i / 60)^2) + (1 - (-1 + 2 * j / 60)^2) * (1 - (-1 + 2 * i / 60)^2) * v(-1 + 2 * j / 60, -1 + 2 * i / 60) + (-1 + 2 * j / 60)^2
 cy[i: 0..200] = -1.0 + 2.0 * i / 200
 cu[i: 0..200] = -((-1.0 + 2.0 * i / 200)^2) + (1.0 - (-1.0 + 2.0 * i / 200)^2) * v(0.0, -1.0 + 2.0 * i / 200)
+```
+
+The maths is `ac`. `well` is the same integral with `u` itself unknown and nothing fixed on the boundary.
+
+```math
+\min_{v}\ \int_{-1}^{1}\int_{-1}^{1}\Big(\tfrac{\varepsilon^2}{2}|\nabla u|^2 + \tfrac14\,(u^2-1)^2\Big)\,dx\,dy,\qquad u = (x^2{-}y^2) + (1{-}x^2)(1{-}y^2)\,v
 ```
 
 <details><summary>the program as it ran</summary>

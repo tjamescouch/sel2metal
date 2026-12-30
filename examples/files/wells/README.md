@@ -30,15 +30,18 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{x,y}\ V(x,y)
-```
-
 <img src="wells.png" width="760" alt="wells">
 
 ## The program that ran
 
 sel's `wells/wells.sel`, unchanged.
+
+```math
+\begin{aligned}
+\min_{x,y}\ V(x,y),\qquad V&=0.08\,(x^2+y^2)+0.45\sin2.1x\,\cos2.1y+0.55\cos\big(1.7\sqrt{x^2+y^2+0.2}\big) \\
+&\quad-1.6\,e^{-(x-1.2)^2-(y-0.9)^2}-1.4\,e^{-(x+1.3)^2-(y-1)^2}-1.3\,e^{-(x-0.2)^2-(y+1.4)^2}
+\end{aligned}
+```
 
 <details><summary>the program as it ran</summary>
 

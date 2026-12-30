@@ -3,17 +3,25 @@
 // name the program does not define itself is bound to a literal from there.
 // They were exported in float32 (some in 8 bits), so they are that exact.
 
-const num = (v) => {
+// A number is written with the fewest digits that read back as the same number,
+// in float32 where that is all the data had (nine digits can be needed).
+const num = (v, single) => {
   if (!Number.isFinite(v)) return "0";
-  const s = String(Number(Math.fround(v).toPrecision(8)));
+  let s = String(v);
+  if (single) {
+    let digits = 6;
+    while (digits < 9 && Math.fround(Number(v.toPrecision(digits))) !== v) digits += 1;
+    s = String(Number(v.toPrecision(digits)));
+  }
   return s.includes("e") || s.includes(".") ? s : `${s}.0`;
 };
 
 // one tensor as nested brackets, row-major
 function nested(data, shape, at = 0, axis = 0) {
+  const single = data instanceof Float32Array;
   if (axis === shape.length - 1) {
     const out = new Array(shape[axis]);
-    for (let k = 0; k < shape[axis]; k += 1) out[k] = num(data[at + k]);
+    for (let k = 0; k < shape[axis]; k += 1) out[k] = num(data[at + k], single);
     return `[${out.join(", ")}]`;
   }
   let stride = 1;
@@ -25,7 +33,7 @@ function nested(data, shape, at = 0, axis = 0) {
 
 // a tensor as a sel literal
 export function literal(data, shape) {
-  return shape.length === 0 ? num(data[0]) : nested(data, shape);
+  return shape.length === 0 ? num(data[0], data instanceof Float32Array) : nested(data, shape);
 }
 
 export const MOST = 400000;       // numbers in one bound tensor; more is not bound
@@ -57,7 +65,7 @@ export async function bindings(indexText, defined, bin) {
     let data;
     if (e.dtype === "uint8") {
       const q = new Uint8Array(buf);
-      data = Float64Array.from(q, (v) => e.lo + (e.hi - e.lo) * v / 255);
+      data = Float32Array.from(q, (v) => e.lo + (e.hi - e.lo) * v / 255);
     } else data = new Float32Array(buf);
     lines.push(`${name} = ${nested(data, e.shape)}`);
     names.push(name);

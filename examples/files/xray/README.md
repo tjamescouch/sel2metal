@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{p,\,b}\ \frac{1}{M}\Big[\sum_m\frac{\big(\hat T_m(S)-T_m\big)^2}{\sigma^2}+\lambda\,\|D_2\,p\|^2\Big]\quad\text{s.t.}\quad\textstyle\sum_k E_k S_k=C,\qquad S_k=\mathrm{kram}_k\,p_k^2+b^2\,\mathrm{lines}_k
-```
-
 <img src="xray.png" width="760" alt="xray">
 
 ## The program that ran
@@ -50,6 +46,14 @@ pa_lo = KA (kram * p^2 + b^2 * lines)
 pc_lo = KC (kram * p^2 + b^2 * lines)
 ra_lo = pa_lo / pa_lo[0]
 rc_lo = pc_lo / pc_lo[0]
+```
+
+```math
+\begin{aligned}
+\mathrm{fit}=\arg\min_{p\in\mathbb R^K,\ b\in\mathbb R}\ &\frac1{23}\Big[\frac1{\mathit{sg}^2}\Big(\sum_m\Big(\frac{\mathit{pa}_m/\mathit{pa}_0-\mathit{mA}_m}{\mathit{mA}_m}\Big)^2+\sum_m\Big(\frac{\mathit{pc}_m/\mathit{pc}_0-\mathit{mC}_m}{\mathit{mC}_m}\Big)^2\Big)+\mathit{lam}\sum_i(D_2\,p)_i^2\Big] \\
+\text{s.t.}\quad&\sum_k\frac{\mathit{Ev}_k\,\mathit{sp}_k}{2000}=1 \\
+\text{where}\quad&\mathit{sp}_k=\mathit{kram}_k\,p_k^2+b^2\,\mathit{lines}_k,\qquad \mathit{pa}=\mathit{KA}\,\mathit{sp},\qquad \mathit{pc}=\mathit{KC}\,\mathit{sp}
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

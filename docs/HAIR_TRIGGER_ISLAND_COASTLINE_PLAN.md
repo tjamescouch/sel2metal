@@ -17,11 +17,27 @@ In `terrain_seeded`, replace the final falloff term. Everything before it is unc
 
 Old:
 
+```math
+\begin{aligned}
+&{}+9.5-42.0\,\Big(1.0-e^{-(X^2+Z^2)^3}\Big) \\
+X&=\frac{x+115.0\sin(0.0045\,z+1.31\,\mathrm{seed})+64.0\cos(0.009\,z-0.73\,\mathrm{seed})}{1120.0} \\
+Z&=\frac{z+105.0\cos(0.0045\,x-1.17\,\mathrm{seed})+58.0\sin(0.0095\,x+0.89\,\mathrm{seed})}{940.0}
+\end{aligned}
+```
+
 ```
 + 9.5 - 42.0 * (1.0 - exp(-(((((x + 115.0 * sin(0.0045 * z + seed * 1.31) + 64.0 * cos(0.009 * z - seed * 0.73)) / 1120.0)^2) + (((z + 105.0 * cos(0.0045 * x - seed * 1.17) + 58.0 * sin(0.0095 * x + seed * 0.89)) / 940.0)^2))^3)))
 ```
 
 New:
+
+```math
+\begin{aligned}
+&{}+9.5-165.0\,\Big(1.0-e^{-(X^2+Z^2)^3}\Big) \\
+X&=\frac{x+115.0\sin(0.0045\,z+1.31\,\mathrm{seed})+64.0\cos(0.009\,z-0.73\,\mathrm{seed})+170.0\sin(0.0019\,z+0.61\,\mathrm{seed})}{1120.0\,\big(1.0+0.10\sin(0.47\,\mathrm{seed})\big)} \\
+Z&=\frac{z+105.0\cos(0.0045\,x-1.17\,\mathrm{seed})+58.0\sin(0.0095\,x+0.89\,\mathrm{seed})+150.0\cos(0.0021\,x-0.79\,\mathrm{seed})}{940.0\,\big(1.0+0.10\cos(0.53\,\mathrm{seed})\big)}
+\end{aligned}
+```
 
 ```
 + 9.5 - 165.0 * (1.0 - exp(-(((((x + 115.0 * sin(0.0045 * z + seed * 1.31) + 64.0 * cos(0.009 * z - seed * 0.73) + 170.0 * sin(0.0019 * z + seed * 0.61)) / (1120.0 * (1.0 + 0.10 * sin(seed * 0.47))))^2) + (((z + 105.0 * cos(0.0045 * x - seed * 1.17) + 58.0 * sin(0.0095 * x + seed * 0.89) + 150.0 * cos(0.0021 * x - seed * 0.79)) / (940.0 * (1.0 + 0.10 * cos(seed * 0.53))))^2))^3)))
