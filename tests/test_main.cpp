@@ -3037,6 +3037,41 @@ void test_review_findings_agree_with_sel() {
                 "min-max game"));
 }
 
+// `sel2metal ir` prints a constant so that it reads back as the same number. It
+// printed six digits, and a program built from its output came out different.
+void test_ir_constants_read_back_exactly() {
+  const std::vector<double> want = {0.1234567890123, 1.0 / 3.0, 1.2345678901234567e-300, 0.1,
+                                    -98765.432109876543, 1e22, 2.0, 5e-324, 1.7976931348623157e308};
+  for (double v : want) {
+    IRGraph g;
+    IRNode n;
+    n.op = OpKind::Const;
+    n.shape = {2};
+    n.const_data = {v, -v};
+    g.add_node(n);
+    const std::string text = format_ir(g);
+    const char* at = text.c_str() + text.rfind('[') + 1;
+    char* end = nullptr;
+    const double first = std::strtod(at, &end);
+    CHECK(first == v);
+    CHECK(std::strtod(end + 1, nullptr) == -v);
+  }
+  IRGraph g;
+  ir_full(g, {}, 0.1);
+  CHECK(format_ir(g).find("Const [0.1]") != std::string::npos);
+  // a table too long to print says so
+  IRNode table;
+  table.op = OpKind::Const;
+  table.shape = {5};
+  table.const_data = {1, 2, 3, 4, 5.5};
+  g.add_node(table);
+  CHECK(format_ir(g).find("[5 values, not shown]") != std::string::npos);
+
+  // and through a program
+  auto p = compile_sel_source("f = @[x: R] (x - 0.7654321098765)^2\n", {}, target_opts("f"));
+  CHECK(format_ir(p.targets.at(0).forward_graph).find("0.7654321098765") != std::string::npos);
+}
+
 void test_a_real_subscript_is_refused_as_in_sel() {
   auto run = [](const std::string& body, const char* name) {
     LowerOptions lo;
@@ -4255,6 +4290,7 @@ int main() {
     run_test("L-BFGS finishes sel's kan in its budget", test_lbfgs_finishes_sels_kan_in_its_budget);
     run_test("Running a program leaves the caller's data as it was",
              test_execute_keeps_the_callers_data);
+    run_test("The ir listing's constants read back exactly", test_ir_constants_read_back_exactly);
     run_test("A real subscript is refused, as in sel", test_a_real_subscript_is_refused_as_in_sel);
     run_test("Review findings agree with sel", test_review_findings_agree_with_sel);
     run_test("A status does not claim what was not found",

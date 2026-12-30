@@ -3,6 +3,8 @@
 #include "exec_cpu.hpp"
 #include "ir_ops.hpp"
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -73,6 +75,18 @@ const char* op_kind_name(OpKind k) {
   return "Unknown";
 }
 
+namespace {
+// The shortest text that reads back as the same number.
+std::string exact_number(double v) {
+  char text[40];
+  for (int digits = 6; digits <= 17; ++digits) {
+    std::snprintf(text, sizeof text, "%.*g", digits, v);
+    if (std::strtod(text, nullptr) == v) break;
+  }
+  return text;
+}
+}  // namespace
+
 std::string format_ir(const IRGraph& g, const std::string& header) {
   std::ostringstream os;
   if (!header.empty()) os << "; " << header << "\n";
@@ -91,9 +105,11 @@ std::string format_ir(const IRGraph& g, const std::string& header) {
       os << " [";
       for (size_t i = 0; i < n.const_data.size(); ++i) {
         if (i > 0) os << ", ";
-        os << n.const_data[i];
+        os << exact_number(n.const_data[i]);
       }
       os << "]";
+    } else if (n.op == OpKind::Const) {
+      os << " [" << n.const_data.size() << " values, not shown]";
     }
     if (n.op == OpKind::ReduceSum || n.op == OpKind::ReduceMax || n.op == OpKind::ReduceMin ||
         n.op == OpKind::ReduceProd || n.op == OpKind::ReduceLse || n.op == OpKind::ArgMax ||

@@ -446,6 +446,12 @@ fs.writeFileSync(path.join(root, "web", "expected.json"), JSON.stringify(expecte
         b.names.join() === "n,eps,M,q" && b.left.map((l) => l.name).join() === "gone,half" && b.left[1].why.includes("2 of 4") &&
         b.text.includes("n = 3\n") && b.text.includes("eps = 0.25\n") && b.text.includes("[4.0, 5.0, 0.1]") &&
         b.text.includes("q = [1.0, 3.0, 1.4]"), b.text);
+  const { literal } = await import("./data.mjs");
+  const back = (data) => literal(data, [data.length]).slice(1, -1).split(", ").map(Number);
+  const wide = Float64Array.of(1 / 3, 0.1234567890123, -1e-300, 2, 123456789.123), single = Float32Array.of(1 / 3, 16777217 / 3, 1.17549435e-38, 0.1);
+  check("a number bound as text reads back as the same number, in float64 and in float32",
+        back(wide).every((v, k) => v === wide[k]) && back(single).every((v, k) => Math.fround(v) === single[k]),
+        `${literal(wide, [5])} ${literal(single, [4])}`);
   const got = JSON.parse(await run(b.text + "t = (+[i: 0..n-1] q[i]) + M[1, 2] + eps\n", "t"));
   check("and the solver reads it", got.ok && Math.abs((await values(0))[0] - 5.75) < 1e-6, got.message);
   {
