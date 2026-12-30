@@ -2654,6 +2654,14 @@ void test_a_near_miss_is_not_a_root() {
     CHECK(status("@[x: [2]] 0 st x[0] = 100000, x[1]^2 + 0.0000000001 = 0", "") == "not a root");
     // stopped where the slope still promises a root
     CHECK(status("@[x: R] 0 st x^2 + 0.0000001 = 0", "(5) start x: 0.01") == "not a root");
+    CHECK(status("@[x: R] 0 st x^2 + 0.0000001 = 0", "(10) start x: 0.9") == "not a root");
+    // small because it is scaled, and still going down when the residual was 1e-13
+    CHECK(status("@[x: R] 0 st 0.000001*(x^2 + 0.00000001) = 0", " start x: 1.0") == "not a root");
+    CHECK(status("@[x: R] 0 st 0.00000001*((x - 2)^2 + 0.0001) = 0", " start x: 3.0") == "not a root");
+    CHECK(status("@[x: R] 0 st 0.000001*(x - 2) = 0", " start x: 3.0") == "root");
+    // no verdict of a root from steps that ran out, even where there is one
+    CHECK(status("@[x: R] 0 st x^2 = 0", "(10) start x: 0.9") == "not a root");
+    CHECK(status("@[x: R] 0 st 1/(1 + x^2) = 0", " start x: 1.0") == "not a root");
     // and roots stay roots: double, triple, and more equations than unknowns
     CHECK(status("@[x: R] 0 st x^2 = 0", " start x: 1.0") == "root");
     CHECK(status("@[x: R] 0 st x^2 - 2*x + 1 = 0", " start x: 3.0") == "root");
@@ -2702,6 +2710,10 @@ void test_an_overflow_is_not_a_result() {
           CHECK(way.empty() && std::isnan(execute_sel_program(src, {}, target_opts("y"), ro).at(0).value[0]));
         }
       }
+      // and max(1, nan) is nan on float32 and 1 on the CPU: undefined, not an overflow
+      const std::string second = refusal("y = max(1, 0/0)\n", "y", ro);
+      CHECK(second.find("overflow") == std::string::npos);
+      if (be == EvalBackend::MetalF32) CHECK(second.find("not a number") != std::string::npos);
       // a step past the range that changes nothing is no reason to refuse
       auto small = execute_sel_program("y = 1 + 1/exp(100)\n", {}, target_opts("y"), ro).at(0);
       CHECK(small.status == "evaluated" && std::abs(small.value[0] - 1.0) < 1e-6);

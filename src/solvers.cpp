@@ -3119,6 +3119,39 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
     return static_cast<int>(lrank);
   };
 
+  // Is every residual at its own equation's rounding? sel asks only for 1e-6,
+  // which passes a near miss: the residual of x^2 + 1e-7 is 1e-7 at x = 0, and
+  // nowhere less. Rounding is how far a residual moves when x does by a few
+  // units in the last place, equation by equation, so that one equation's never
+  // excuses another's miss. A small step that shrinks the residual proves
+  // nothing: on the way down to a near miss every step does.
+  const bool f32 = is_f32_backend(runner.resolved);
+  const double ulp = f32 ? static_cast<double>(std::numeric_limits<float>::epsilon())
+                     : is_df64_backend(runner.resolved) ? 0x1p-46
+                                                        : std::numeric_limits<double>::epsilon();
+  const double units = f32 ? 8.0 : 64.0;
+  auto at_rounding = [&](const std::vector<double>& at, const std::vector<double>& at_r) {
+    double worst = 0.0;
+    for (double e : at_r) worst = std::max(worst, std::isfinite(e) ? std::abs(e) : 1.0);
+    if (worst == 0.0) return true;
+    if (worst > 1e-6) return false;
+    std::vector<double> noise(m, 0.0);
+    std::mt19937_64 rng(0);
+    std::uniform_real_distribution<double> u(-1.0, 1.0);
+    for (int k = 0; k < 8; ++k) {
+      std::vector<double> near = at;
+      for (double& v : near) v += 4.0 * ulp * u(rng) * std::max(1.0, std::abs(v));
+      const std::vector<double> rn = residual(near);
+      for (size_t i = 0; i < m && i < rn.size(); ++i) {
+        noise[i] = std::max(noise[i], std::abs(rn[i] - at_r[i]));
+      }
+    }
+    for (size_t i = 0; i < m; ++i) {
+      if (!(std::abs(at_r[i]) <= units * noise[i])) return false;
+    }
+    return true;
+  };
+
   const int max_iter = (!target.strategy.stages.empty() && target.strategy.stages[0].steps > 0)
                            ? target.strategy.stages[0].steps
                            : 100;
@@ -3128,14 +3161,17 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
   std::vector<double> best_x, best_r;
   int best_it = 0, best_rank = -1, best_seed = seed_lo;
   double best_viol = std::numeric_limits<double>::infinity();
+  bool best_ok = false, best_spent = false;  // at rounding; still going down when the steps ran out
   for (int seed = seed_lo; seed <= seed_hi; ++seed) {
   if (target.strategy.has_seeds) x = layout.init_for_seed(g.params, true, seed);
+  bool ok = false, spent = true;
   std::vector<double> r = residual(x);
   if (r.size() != m) throw std::runtime_error("via root: residual size mismatch");
   int it = 0;
   int rank = -1;
   for (it = 1; it <= max_iter; ++it) {
     std::vector<double> J = eval_eq_jacobian(runner, layout, x, m, 0);  // row-major [m x N]
+    spent = false;
     if (!all_finite(J)) break;
     std::vector<double> p, left;
     const int lrank = least_squares_step(J, r, p, left);
@@ -3158,15 +3194,17 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
     if (!stepped) break;
     x = cand;
     r = rn;
-    double rmax = 0.0;
-    for (double e : r) rmax = std::max(rmax, std::abs(e));
-    if (rmax <= 1e-13 || t * norm2(p) <= 1e-12 * (1.0 + norm2(x))) break;
+    if (at_rounding(x, r)) break;
+    spent = true;
   }
+  ok = at_rounding(x, r);
   it = std::min(it, max_iter);
   double seed_viol = 0.0;
   for (double e : r) seed_viol = std::max(seed_viol, std::abs(e));
-  if (best_x.empty() || seed_viol < best_viol) {
+  if (best_x.empty() || (ok && !best_ok) || (ok == best_ok && seed_viol < best_viol)) {
     best_viol = seed_viol;
+    best_ok = ok;
+    best_spent = spent;
     best_x = x;
     best_r = r;
     best_it = it;
@@ -3188,49 +3226,7 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
   const bool stationary = std::isfinite(slope) && slope <= 1e-6;
   double viol = 0.0;
   for (double e : r) viol = std::max(viol, std::abs(e));
-  // sel's PRECISION.viol_tol in float64. It alone passes a near miss: the
-  // residual of x^2 + 1e-6 is 1e-6 at x = 0, and nowhere less. So a residual
-  // above rounding must also be one a small step takes away.
-  bool converged = viol <= 1e-6;
-  if (converged && viol > 0.0) {
-    const double ulp = is_f32_backend(runner.resolved)
-                           ? static_cast<double>(std::numeric_limits<float>::epsilon())
-                       : is_df64_backend(runner.resolved) ? 0x1p-46
-                                                          : std::numeric_limits<double>::epsilon();
-    // Each equation is held to its own rounding: how far its residual moves when
-    // x does by a few units in the last place. One equation's must not excuse
-    // another's miss. The step is taken, not only estimated: at x = 1e-4 the
-    // slope of x^2 + 1e-7 promises a root that is not there.
-    std::vector<double> noise(m, 0.0);
-    std::mt19937_64 rng(0);
-    std::uniform_real_distribution<double> u(-1.0, 1.0);
-    for (int k = 0; k < 8; ++k) {
-      std::vector<double> near = x;
-      for (double& v : near) v += 4.0 * ulp * u(rng) * std::max(1.0, std::abs(v));
-      const std::vector<double> rn = residual(near);
-      for (size_t i = 0; i < m && i < rn.size(); ++i) {
-        noise[i] = std::max(noise[i], std::abs(rn[i] - r[i]));
-      }
-    }
-    const double units = is_f32_backend(runner.resolved) ? 8.0 : 64.0;
-    std::vector<size_t> above;
-    for (size_t i = 0; i < m; ++i) {
-      if (!(std::abs(r[i]) <= units * noise[i])) above.push_back(i);
-    }
-    if (!above.empty()) {
-      std::vector<double> p, left;
-      converged = all_finite(J) && least_squares_step(J, r, p, left) > 0 &&
-                  norm2(p) <= 1e-2 * (1.0 + norm2(x));
-      if (converged) {
-        std::vector<double> to = x;
-        for (size_t j = 0; j < N; ++j) to[j] += p[j];
-        const std::vector<double> rt = residual(to);
-        for (size_t i : above) {
-          converged = converged && std::abs(rt[i]) <= std::max(0.5 * std::abs(r[i]), units * noise[i]);
-        }
-      }
-    }
-  }
+  const bool converged = best_ok;
 
   TargetResult res;
   res.name = target.name;
@@ -3254,9 +3250,13 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
   } else {
     res.status = "not a root";
     std::ostringstream os;
-    if (stationary) {
+    if (stationary && !best_spent) {
       os << "not a root: the closest point, largest residual " << std::scientific
          << std::setprecision(1) << viol << "; " << size;
+    } else if (best_spent) {
+      os << "not a root: the residual was still going down after " << it << " steps, largest "
+         << std::scientific << std::setprecision(1) << viol << "; " << size
+         << "; via root(n) sets the number of steps";
     } else {
       os << "not a root: stopped early; " << size;
     }
@@ -3852,6 +3852,21 @@ void set_progress_observer(std::function<void(const Progress&)> observer) {
 
 namespace {
 #ifndef FORCE_GPU_COMPUTATION
+// Is a step not a number in float64 as well? Asked only of a graph small enough
+// to keep every step.
+bool has_undefined_step(const IRGraph& g, const ExecutionInputs& in) {
+  if (should_auto_use_metal(g, false)) return false;
+  IRGraph steps = g;
+  steps.outputs.clear();
+  for (size_t k = 0; k < g.nodes.size(); ++k) steps.outputs.push_back(static_cast<int>(k));
+  for (const auto& step : execute_ir_cpu(steps, in)) {
+    for (double v : step) {
+      if (std::isnan(v)) return true;
+    }
+  }
+  return false;
+}
+
 // A value that overflowed on the way can still end finite: relu, min and tanh
 // turn the infinity or the nan into a plain wrong number, and on float32
 // max(nan, 1) is 1 whatever made the nan. Where the graph is
@@ -3925,6 +3940,14 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
         const double got = res.value[i], want = ref.at(i);
         if (std::isfinite(got) || got == want || (std::isnan(got) && std::isnan(want))) continue;
         std::ostringstream why;
+        if (std::isnan(got) && has_undefined_step(target.forward_graph, in)) {
+          // max(1, nan) is nan on this backend and 1 on the CPU
+          why << "'" << target.name << "' uses a value that is not a number: it is " << got << " on "
+              << backend_name(runner.resolved) << " and " << want << " in float64, where an "
+              << "operation (min and max do) dropped that value; find the step that is undefined, "
+              << "such as 0/0 or the square root of a negative number";
+          throw RefuseError(why.str());
+        }
         why << "'" << target.name << "' overflowed: a value is " << got << " on "
             << backend_name(runner.resolved) << " and " << want << " in float64; "
             << range_advice(runner.resolved);

@@ -41,7 +41,7 @@ depends on:
 - a backend the build does not contain is a refusal, exit `2`
 - a tensor larger than the WebGPU adapter binds as one buffer is refused with both sizes
 - `stationary` uses sel's test on the gradient's 2-norm `g` at objective `f`: `g <= max(1e-9, min(1e-6 (1 + |f|), 1e-3))` on float64 and double-float backends, `g <= max(1e-7, min(1e-4 (1 + |f|), 1e-2))` on float32 ones; a non-finite `g` or `f` never passes, nor does a constraint violated by more than `1e-6`; an `lbfgs` answer with no bounds or constraints that fails the gradient test on a float64 or double-float backend may still pass by `sel`'s float64-resolution certificate
-- `root` needs every equation's residual within `1e-6`, and each one either at that equation's own rounding on the backend or taken to half or less by one small Newton step, which is tried; one equation's rounding never excuses another's miss. a point where a residual is small and cannot be reduced is `not a root`:
+- `root` needs every equation's residual within `1e-6`, and each one at that equation's own rounding on the backend: at most 64 times (8 on float32) what the residual moves when the unknowns move by 4 units in the last place. one equation's rounding never excuses another's miss. the solve steps on until it is there, until no step lowers the residual, or until its steps run out (100, or the `n` of `via root(n)`); in the last two cases the answer is `not a root`, and the note says when the residual was still going down. so a double root, which gains one bit a step, may need a larger `n`. an equation with no root is `not a root` however small its residual:
   ```math
   x^2 + 10^{-6} = 0
   ```
