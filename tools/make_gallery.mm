@@ -6053,8 +6053,47 @@ std::string sels_description_md(const std::string& nm, const std::string& story,
   return md.str();
 }
 
+// sel's gallery TeX for these examples is about another of the example's
+// programs, or differs from the one sel2metal runs. Their pages show the TeX of
+// the program that ran.
+const std::map<std::string, std::string> kProgramTex = {
+    {"circuit", R"TEX(\begin{aligned}
+\mathrm{tran}&=\arg\min_{h}\ \int_0^T\Big(C\,v'(t)-\mathrm{isat}\,\big(e^{(v_s(t)-v(t))/v_t}-1\big)+\frac{v(t)}{R}\Big)^2\,dt \\
+v(t)&=t\,h(t),\qquad v_s(t)=V_m\sin(2\pi t)
+\end{aligned})TEX"},
+    {"curves", R"TEX(\mathrm{time}=\arg\min_{v}\ \int_0^1\sqrt{\frac{1+y'(x)^2}{2\,g\,y(x)}}\,dx,\qquad y(x)=y_0\,(1-x)+\mathrm{depth}\;x+x(1-x)\,v(x))TEX"},
+    {"pll", R"TEX(\begin{aligned}
+\mathrm{tune}&=\arg\min_{k\in\mathbb R^2,\ k\ge0}\ \frac1T\sum_{t=0}^{T}e(k_0,k_1)_t^2,\qquad e(k_p,k_i)_t=\mathit{th}_t-\mathit{ph}_t \\
+\mathit{ph}_t&=\mathit{ph}_{t-1}+\mathit{om}_{t-1}+k_p\sin(\mathit{th}_{t-1}+\mathit{nz}_{t-1}-\mathit{ph}_{t-1}),\qquad \mathit{ph}_0=0 \\
+\mathit{om}_t&=\mathit{om}_{t-1}+k_i\sin(\mathit{th}_{t-1}+\mathit{nz}_{t-1}-\mathit{ph}_{t-1}),\qquad \mathit{om}_0=0
+\end{aligned})TEX"},
+    {"slowrl", R"TEX(\begin{aligned}
+\mathrm{fit}&=\arg\min\ \mathbb E_{(x,y)\sim D_{\mathrm{tr}}}\ \frac1L\sum_i\mathrm{xent}\big(\mathrm{net}(x)_i,\,y_i\big) \\
+\mathrm{net}&=\mathrm{out}(16,V)\circ\mathrm{ffn}(16,32)\circ\mathrm{mix}(16,8)\circ\mathrm{posenc}(L,16)\circ\mathrm{embed}(V,16) \\
+\mathrm{mix}(d_m,d_k)&:\ y_i=\mathit{xs}_i+\mathit{yf}_i+\mathrm{has\_c}_i\sum_b\mathit{PI}_{ib}\,\mathrm{pick}(i,b) \\
+\mathit{yf}_i&=\sum_j\frac{e^{(\mathit{qf}_i\cdot\mathit{kf}_j-\mathit{Mf}_{ij})/\sqrt{d_k}}}{\sum_{j'}e^{(\mathit{qf}_i\cdot\mathit{kf}_{j'}-\mathit{Mf}_{ij'})/\sqrt{d_k}}}\,\mathit{vf}_j \\
+\mathrm{pick}(i,b)&=\sum_j\frac{e^{(\mathit{qf}_i\cdot\mathit{kf}_j-M_{ij}-\mathit{Mw}_{bj})/\sqrt{d_k}}}{\sum_{j'}e^{(\mathit{qf}_i\cdot\mathit{kf}_{j'}-M_{ij'}-\mathit{Mw}_{bj'})/\sqrt{d_k}}}\,\mathit{vf}_j \\
+\mathit{qf}_i&=W_q\,\mathrm{rms}(\mathit{xs}_i),\qquad \mathit{kf}_j=W_k\,\mathrm{rms}(\mathit{xs}_j),\qquad \mathit{vf}_j=W_v\,\mathrm{rms}(\mathit{xs}_j)
+\end{aligned})TEX"},
+    {"stories", R"TEX(\begin{aligned}
+\mathrm{fit}&=\arg\min\ \mathbb E_{(x,y)\sim D_{\mathrm{tr}}}\ \frac1L\sum_i\mathrm{xent}\big(\mathrm{net}(x)_i,\,y_i\big) \\
+\mathrm{attn}&:\ y_i=\mathit{xs}_i+\sum_hW_{o,h}\sum_j\frac{e^{(q_{hi}\cdot k_{hj}-M_{ij})/\sqrt{d_k}}}{\sum_{j'}e^{(q_{hi}\cdot k_{hj'}-M_{ij'})/\sqrt{d_k}}}\,v_{hj},\qquad M_{ij}=10^9\,\big[\,\mathrm{pos}_j\gt\mathrm{pos}_i\,\big]
+\end{aligned})TEX"},
+    {"tline", R"TEX(\begin{aligned}
+\mathrm{line}=\arg\min_{v_r,\,v_i,\,i_r,\,i_i}\ &\int_0^{l}\Big(\big(v_r'+R\,i_r-\omega L\,i_i\big)^2+\big(v_i'+R\,i_i+\omega L\,i_r\big)^2 \\
+&\qquad+\big(i_r'+G\,v_r-\omega C\,v_i\big)^2+\big(i_i'+G\,v_i+\omega C\,v_r\big)^2\Big)\,dz \\
+\text{s.t.}\quad&v_r(0)=1,\quad v_i(0)=0,\quad v_r(l)=R_l\,i_r(l)-X_l\,i_i(l),\quad v_i(l)=R_l\,i_i(l)+X_l\,i_r(l)
+\end{aligned})TEX"},
+    {"xray", R"TEX(\begin{aligned}
+\mathrm{fit}=\arg\min_{p\in\mathbb R^K,\ b\in\mathbb R}\ &\frac1{23}\Big[\frac1{\mathit{sg}^2}\Big(\sum_m\Big(\frac{\mathit{pa}_m/\mathit{pa}_0-\mathit{mA}_m}{\mathit{mA}_m}\Big)^2+\sum_m\Big(\frac{\mathit{pc}_m/\mathit{pc}_0-\mathit{mC}_m}{\mathit{mC}_m}\Big)^2\Big)+\mathit{lam}\sum_i(D_2\,p)_i^2\Big] \\
+\text{s.t.}\quad&\sum_k\frac{\mathit{Ev}_k\,\mathit{sp}_k}{2000}=1 \\
+\text{where}\quad&\mathit{sp}_k=\mathit{kram}_k\,p_k^2+b^2\,\mathit{lines}_k,\qquad \mathit{pa}=\mathit{KA}\,\mathit{sp},\qquad \mathit{pc}=\mathit{KC}\,\mathit{sp}
+\end{aligned})TEX"},
+};
+
 // The program that ran, and how it differs from the one sel ships.
-std::string program_that_ran_md(const GalleryOutcome& it) {
+std::string program_that_ran_md(const GalleryOutcome& it,
+                                const std::vector<std::string>& math_blocks) {
   std::ostringstream md;
   md << "## The program that ran\n\n";
   if (!it.program_changed()) {
@@ -6088,6 +6127,10 @@ std::string program_that_ran_md(const GalleryOutcome& it) {
     md << "After the solve, these lines are evaluated to sample the answer for the figure. "
        << "They do not change the solve.\n\n```sel\n" << trim_str(it.drawing_lines) << "\n```\n\n";
   }
+  const auto own_tex = kProgramTex.find(it.spec.name);
+  const auto tex = own_tex == kProgramTex.end() ? math_blocks
+                                                : std::vector<std::string>{own_tex->second};
+  for (const auto& mb : tex) md << "```math\n" << mb << "\n```\n\n";
   md << "<details><summary>the program as it ran</summary>\n\n```sel\n" << trim_str(it.ran_src)
      << "\n```\n\n</details>\n";
   return md.str();
@@ -6310,12 +6353,8 @@ void write_gallery_reports(const fs::path& out_dir, const fs::path& sel_repo,
            "([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*\n"
         << "<!-- kpi:end -->\n\n";
 
-    for (const auto& mb : meta.math_blocks) {
-      pmd << "```math\n" << mb << "\n```\n\n";
-    }
-
     pmd << "<img src=\"" << nm << ".png\" width=\"760\" alt=\"" << nm << "\">\n\n"
-        << program_that_ran_md(it);
+        << program_that_ran_md(it, meta.math_blocks);
 
     write_text_file(out_dir / "files" / nm / "README.md", pmd.str());
   }

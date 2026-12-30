@@ -32,10 +32,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-E=\min_\psi\int\Big(\tfrac12\big[r_1r_2r_{12}(\Psi_1^2+\Psi_2^2+2\Psi_u^2)+r_2(r_1^2-r_2^2+r_{12}^2)\Psi_1\Psi_u+r_1(r_2^2-r_1^2+r_{12}^2)\Psi_2\Psi_u\big]+\big(r_1r_2-Z\,r_{12}(r_1+r_2)\big)\psi^2\Big)\ \ \text{st}\ \int r_1r_2r_{12}\,\psi^2=1
-```
-
 <img src="helium.png" width="760" alt="helium">
 
 ## The program that ran
@@ -59,6 +55,10 @@ pair_g[i: 0..40, j: 0..40] = pair_fn(v, al, 0.02 + 3.98 * j / 40, 0.02 + 3.98 * 
 pair_no[i: 0..40, j: 0..40] = pair_fn(w, al, 0.02 + 3.98 * j / 40, 0.02 + 3.98 * i / 40)
 pair_hm[i: 0..40, j: 0..40] = pair_fn(va, alb, 0.02 + 10.98 * j / 40, 0.02 + 10.98 * i / 40)
 pair_hew[i: 0..40, j: 0..40] = pair_fn(v, al, 0.02 + 10.98 * j / 40, 0.02 + 10.98 * i / 40)
+```
+
+```math
+E=\min_\psi\int\Big(\tfrac12\big[r_1r_2r_{12}(\Psi_1^2+\Psi_2^2+2\Psi_u^2)+r_2(r_1^2-r_2^2+r_{12}^2)\Psi_1\Psi_u+r_1(r_2^2-r_1^2+r_{12}^2)\Psi_2\Psi_u\big]+\big(r_1r_2-Z\,r_{12}(r_1+r_2)\big)\psi^2\Big)\ \ \text{st}\ \int r_1r_2r_{12}\,\psi^2=1
 ```
 
 <details><summary>the program as it ran</summary>

@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{v}\ \int_{-1}^{1} 2\pi\,r\,\sqrt{(H/2)^2 + r'^2}\,dt,\qquad r = e^{-\mathrm{softplus}(v)\,(1-t^2)}
-```
-
 <img src="catenoid.png" width="760" alt="catenoid">
 
 ## The program that ran
@@ -45,6 +41,10 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 ```sel
 gt[i: 0..200] = -1 + 2 * i / 200
 gr[i: 0..200] = r(-1 + 2 * i / 200)
+```
+
+```math
+\min_{v}\ \int_{-1}^{1} 2\pi\,r\,\sqrt{(H/2)^2 + r'^2}\,dt,\qquad r = e^{-\mathrm{softplus}(v)\,(1-t^2)}
 ```
 
 <details><summary>the program as it ran</summary>

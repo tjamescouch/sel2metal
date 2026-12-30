@@ -49,15 +49,15 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-R(\lambda, d) = \frac{F \sin^2\delta}{1 + F \sin^2\delta},\qquad \delta = \frac{2\pi\, n\, d}{\lambda}
-```
-
 <img src="thinfilm.png" width="760" alt="thinfilm">
 
 ## The program that ran
 
 sel's `thinfilm/thinfilm.sel`, unchanged.
+
+```math
+R(\lambda, d) = \frac{F \sin^2\delta}{1 + F \sin^2\delta},\qquad \delta = \frac{2\pi\, n\, d}{\lambda}
+```
 
 <details><summary>the program as it ran</summary>
 

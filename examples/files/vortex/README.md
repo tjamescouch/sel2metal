@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{\Gamma}\ \int_{r}\Big(\tfrac{\gamma}{2}\,r\,\Gamma'(r)+\nu\big(\Gamma''(r)-\tfrac{\Gamma'(r)}{r}\big)\Big)^2dr\qquad\text{(Burgers--Rott: strain against diffusion)}
-```
-
 <img src="vortex.png" width="760" alt="vortex">
 
 ## The program that ran
@@ -57,6 +53,10 @@ ux2[i: 0..40, j: 0..40] = wx(balanced, -0.9 + 1.8 * j / 40, -0.9 + 1.8 * i / 40)
 uy2[i: 0..40, j: 0..40] = wy(balanced, -0.9 + 1.8 * j / 40, -0.9 + 1.8 * i / 40)
 ux3[i: 0..40, j: 0..40] = wx(stretched, -0.9 + 1.8 * j / 40, -0.9 + 1.8 * i / 40)
 uy3[i: 0..40, j: 0..40] = wy(stretched, -0.9 + 1.8 * j / 40, -0.9 + 1.8 * i / 40)
+```
+
+```math
+\min_{\Gamma}\ \int_{r}\Big(\tfrac{\gamma}{2}\,r\,\Gamma'(r)+\nu\big(\Gamma''(r)-\tfrac{\Gamma'(r)}{r}\big)\Big)^2dr\qquad\text{(Burgers--Rott: strain against diffusion)}
 ```
 
 <details><summary>the program as it ran</summary>

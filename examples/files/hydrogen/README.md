@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-E_{1s}=\min_u \int_0^{R_m}\Big(\tfrac12 u'(r)^2-\frac{u(r)^2}{r}\Big)dr\quad\text{s.t.}\quad\int_0^{R_m}u^2=1,\qquad u(r)=r\,R(r)
-```
-
 <img src="hydrogen.png" width="760" alt="hydrogen">
 
 ## The program that ran
@@ -47,6 +43,10 @@ hr[i: 0..200] = 16.0 * i / 200
 hr1[i: 0..200] = rad(w1)(16.0 * i / 200)^2
 hr2[i: 0..200] = rad(w2)(16.0 * i / 200)^2
 tilt[i: 0..80, j: 0..80] = rad(w1)(sqrt((-6 + 12 * j / 80)^2 + (-6 + 12 * i / 80)^2) + 0.02) * pf(g)(sqrt((-6 + 12 * j / 80)^2 + (-6 + 12 * i / 80)^2) + 0.02) * (-6 + 12 * i / 80) / (sqrt((-6 + 12 * j / 80)^2 + (-6 + 12 * i / 80)^2) + 0.02)^3
+```
+
+```math
+E_{1s}=\min_u \int_0^{R_m}\Big(\tfrac12 u'(r)^2-\frac{u(r)^2}{r}\Big)dr\quad\text{s.t.}\quad\int_0^{R_m}u^2=1,\qquad u(r)=r\,R(r)
 ```
 
 <details><summary>the program as it ran</summary>

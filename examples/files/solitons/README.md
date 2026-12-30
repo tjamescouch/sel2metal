@@ -49,10 +49,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-E_{\text{vortex}}=\min_{f,a}\;2\pi\int_0^{\infty}\Big(\tfrac{a'^2}{2r^2}+\tfrac12f'^2+\tfrac{f^2(1-a)^2}{2r^2}+\tfrac18(f^2-1)^2\Big)\,r\,dr=\pi
-```
-
 <img src="solitons.png" width="760" alt="solitons">
 
 ## The program that ran
@@ -75,6 +71,10 @@ mh_g[i: 0..200] = (0.02 + 13.96 * i / 200) * p(0.02 + 13.96 * i / 200)
 mk_g[i: 0..200] = (1 - ((0.02 + 13.96 * i / 200) / Xm)^2) * (1 + (0.02 + 13.96 * i / 200)^2 * k(0.02 + 13.96 * i / 200))
 srx[i: 0..200] = 8.0 * i / 200
 sf_g[i: 0..200] = pi / (1 + (8.0 * i / 200)^2) + (8.0 * i / 200) * q(8.0 * i / 200)
+```
+
+```math
+E_{\text{vortex}}=\min_{f,a}\;2\pi\int_0^{\infty}\Big(\tfrac{a'^2}{2r^2}+\tfrac12f'^2+\tfrac{f^2(1-a)^2}{2r^2}+\tfrac18(f^2-1)^2\Big)\,r\,dr=\pi
 ```
 
 <details><summary>the program as it ran</summary>

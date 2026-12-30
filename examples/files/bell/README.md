@@ -49,10 +49,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{u_k}\ \int_0^1\tfrac12\,u_k'(x)^2\,dx\quad\text{s.t.}\quad\int_0^1\rho\,u_k^2=1,\ \ \int_0^1\rho\,u_k u_j=0\ (j<k),\qquad\rho(x)=1-\beta\cos 2\pi x,\ \ u_k(0)=u_k(1)=0
-```
-
 <img src="bell.png" width="760" alt="bell">
 
 ## The program that ran
@@ -66,6 +62,10 @@ brho[i: 0..200] = rho(i / 200)
 b1[i: 0..200] = bubble(v1)(i / 200)
 b2[i: 0..200] = bubble(v2)(i / 200)
 b3[i: 0..200] = bubble(v3)(i / 200)
+```
+
+```math
+\min_{u_k}\ \int_0^1\tfrac12\,u_k'(x)^2\,dx\quad\text{s.t.}\quad\int_0^1\rho\,u_k^2=1,\ \ \int_0^1\rho\,u_k u_j=0\ (j<k),\qquad\rho(x)=1-\beta\cos 2\pi x,\ \ u_k(0)=u_k(1)=0
 ```
 
 <details><summary>the program as it ran</summary>

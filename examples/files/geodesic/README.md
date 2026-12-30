@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{p}\ \sum_{k,t}v_{k,t}^{ \top}\,g(\bar p_{k,t})\,v_{k,t},\qquad v_{k,t}=p_{k,t+1}-p_{k,t},\quad g=I+\nabla h\,\nabla h^{ \top}\ \ \text{(the metric of the surface }z=h(x,y)\text{)}
-```
-
 <img src="geodesic.png" width="760" alt="geodesic">
 
 ## The program that ran
@@ -45,6 +41,10 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 ```sel
 hmap[i: 0..60, j: 0..60] = h(-1.6 + 3.2 * j / 60, -1.1 + 2.2 * i / 60)
 h3d[i: 0..44, j: 0..44] = h(-1.6 + 3.2 * j / 44, -1.1 + 2.2 * i / 44)
+```
+
+```math
+\min_{p}\ \sum_{k,t}v_{k,t}^{ \top}\,g(\bar p_{k,t})\,v_{k,t},\qquad v_{k,t}=p_{k,t+1}-p_{k,t},\quad g=I+\nabla h\,\nabla h^{ \top}\ \ \text{(the metric of the surface }z=h(x,y)\text{)}
 ```
 
 <details><summary>the program as it ran</summary>

@@ -49,10 +49,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-E_{nl}=\min_u\int_0^{R_m}\Big(\tfrac12u'^2+\frac{l(l+1)}{2r^2}u^2-\frac{Z(r)}{r}u^2\Big)dr\quad\text{s.t.}\quad\int u^2=1,\ u\perp\text{same-}l\text{ states below}
-```
-
 <img src="aufbau.png" width="760" alt="aufbau">
 
 ## The program that ran
@@ -64,6 +60,10 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 ```sel
 d3d[i: 0..100, j: 0..100] = (r2(dd3)(sqrt((-26 + 52 * j / 100)^2 + (-26 + 52 * i / 100)^2 + 1e-6)) / sqrt((-26 + 52 * j / 100)^2 + (-26 + 52 * i / 100)^2 + 1e-6))^2 * (3 * ((-26 + 52 * i / 100) / sqrt((-26 + 52 * j / 100)^2 + (-26 + 52 * i / 100)^2 + 1e-6))^2 - 1)^2
 d4f[i: 0..100, j: 0..100] = (r3(f4)(sqrt((-26 + 52 * j / 100)^2 + (-26 + 52 * i / 100)^2 + 1e-6)) / sqrt((-26 + 52 * j / 100)^2 + (-26 + 52 * i / 100)^2 + 1e-6))^2 * (5 * ((-26 + 52 * i / 100) / sqrt((-26 + 52 * j / 100)^2 + (-26 + 52 * i / 100)^2 + 1e-6))^3 - 3 * ((-26 + 52 * i / 100) / sqrt((-26 + 52 * j / 100)^2 + (-26 + 52 * i / 100)^2 + 1e-6)))^2
+```
+
+```math
+E_{nl}=\min_u\int_0^{R_m}\Big(\tfrac12u'^2+\frac{l(l+1)}{2r^2}u^2-\frac{Z(r)}{r}u^2\Big)dr\quad\text{s.t.}\quad\int u^2=1,\ u\perp\text{same-}l\text{ states below}
 ```
 
 <details><summary>the program as it ran</summary>

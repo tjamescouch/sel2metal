@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{h,\,c}\ \mathbb E\Big[\big((S_T-K)^+-\,c-\textstyle\sum_t h(t,S_t)\,(S_{t+1}-S_t)\big)^2\Big],\qquad S_{t+1}=S_t\,(1+\sigma\sqrt{\Delta t}\,z_t)
-```
-
 <img src="wiener.png" width="760" alt="wiener">
 
 ## The program that ran
@@ -47,6 +43,10 @@ ws[i: 0..120] = 0.78 + 0.50 * i / 120
 wh25[i: 0..120] = h(0.25, (log(0.78 + 0.50 * i / 120) + 1) / 2)
 wh50[i: 0..120] = h(0.50, (log(0.78 + 0.50 * i / 120) + 1) / 2)
 wh75[i: 0..120] = h(0.75, (log(0.78 + 0.50 * i / 120) + 1) / 2)
+```
+
+```math
+\min_{h,\,c}\ \mathbb E\Big[\big((S_T-K)^+-\,c-\textstyle\sum_t h(t,S_t)\,(S_{t+1}-S_t)\big)^2\Big],\qquad S_{t+1}=S_t\,(1+\sigma\sqrt{\Delta t}\,z_t)
 ```
 
 <details><summary>the program as it ran</summary>

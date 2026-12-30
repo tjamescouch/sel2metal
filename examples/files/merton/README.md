@@ -32,10 +32,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{h,p,q}\ \int_0^1\int_{-0.7}^{0.7}\Big(R_{\mathrm{HJB}}^2 + R_{\mathrm{FOC}}^2 + R_{\mathrm{env}}^2\Big)\,dx\,dt \;+\; 10\int_{-0.7}^{0.7}\big(h(1,x) - e^{-\rho}\big)^2\,dx
-```
-
 <img src="merton.png" width="760" alt="merton">
 
 ## The program that ran
@@ -50,6 +46,10 @@ mpc[i: 0..120] = pc(i / 120, 0.0)
 mqc[i: 0..120] = exp(qc(i / 120, 0.0))
 mw[i: 0..120] = 0.55 + 1.40 * i / 120
 mval[i: 0..120] = 0 - h(0.0, log(0.55 + 1.40 * i / 120)) / (0.55 + 1.40 * i / 120)
+```
+
+```math
+\min_{h,p,q}\ \int_0^1\int_{-0.7}^{0.7}\Big(R_{\mathrm{HJB}}^2 + R_{\mathrm{FOC}}^2 + R_{\mathrm{env}}^2\Big)\,dx\,dt \;+\; 10\int_{-0.7}^{0.7}\big(h(1,x) - e^{-\rho}\big)^2\,dx
 ```
 
 <details><summary>the program as it ran</summary>

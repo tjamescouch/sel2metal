@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{y,\,r_0}\ r_0^2+\int_0^1\frac{2\,r(s)\,(1-r_0)}{1+\big(y'(s)/(1-r_0)\big)^2}\,ds,\qquad r(s)=r_0+(1-r_0)\,s\quad\text{(Newton's least-resistance nose)}
-```
-
 <img src="nosecone.png" width="760" alt="nosecone">
 
 ## The program that ran
@@ -45,6 +41,10 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 ```sel
 gr[i: 0..200] = r0 + (1 - r0) * (i / 200)
 gy[i: 0..200] = y(i / 200)
+```
+
+```math
+\min_{y,\,r_0}\ r_0^2+\int_0^1\frac{2\,r(s)\,(1-r_0)}{1+\big(y'(s)/(1-r_0)\big)^2}\,ds,\qquad r(s)=r_0+(1-r_0)\,s\quad\text{(Newton's least-resistance nose)}
 ```
 
 <details><summary>the program as it ran</summary>

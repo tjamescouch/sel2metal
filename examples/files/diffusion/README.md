@@ -32,10 +32,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{\theta}\ \mathbb E_{(x_t,\,t),\,\varepsilon}\ \tfrac{1}{D}\big\|\varepsilon_\theta(x_t,t)-\varepsilon\big\|^2
-```
-
 <img src="diffusion.png" width="760" alt="diffusion">
 
 ## The program that ran
@@ -53,6 +49,10 @@ sp3[k: 0..39] = back(sp3[k-1], guess(sp3[k-1], 40 - k), 40 - k)
 sp3[0] = Yeps[8..11]
 s2 = sp2[39]
 s3 = sp3[39]
+```
+
+```math
+\min_{\theta}\ \mathbb E_{(x_t,\,t),\,\varepsilon}\ \tfrac{1}{D}\big\|\varepsilon_\theta(x_t,t)-\varepsilon\big\|^2
 ```
 
 <details><summary>the program as it ran</summary>

@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{R}\ \int_0^1 R'(t)^2\,dt\quad\text{s.t.}\quad \int \bar x R = X,\ \int \bar y R = Y,\ \int \bar z R = Z,\quad 0 \le R \le 1
-```
-
 <img src="color.png" width="760" alt="color">
 
 ## The program that ran
@@ -48,6 +44,10 @@ refl[i: 0..200] = R(i / 200)
 cx_l[i: 0..200] = cmf_x(i / 200)
 cy_l[i: 0..200] = cmf_y(i / 200)
 cz_l[i: 0..200] = cmf_z(i / 200)
+```
+
+```math
+\min_{R}\ \int_0^1 R'(t)^2\,dt\quad\text{s.t.}\quad \int \bar x R = X,\ \int \bar y R = Y,\ \int \bar z R = Z,\quad 0 \le R \le 1
 ```
 
 <details><summary>the program as it ran</summary>

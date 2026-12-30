@@ -50,10 +50,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{A_\mu}\ \int_0^{T}  \int_{[0,1]^2}\Big[\big(\nabla \cdot E-\rho\big)^2+\big(\partial_tE-\nabla \times B+j\big)^2+\big(\partial_tB+\nabla \times E\big)^2\Big]\,dA\,dt
-```
-
 <img src="maxwell.png" width="760" alt="maxwell">
 
 ## The program that ran
@@ -67,6 +63,10 @@ cone[i: 0..60, j: 0..60] = (0.5 * i / 60) * (j / 60) * (1 - j / 60) * p(0.5 * i 
 bz_f[i: 0..60, j: 0..60] = 0 - Tend * r(Tend, j / 60, i / 60)
 ex_q[i: 0..14, j: 0..14] = Tend * (0.05 + 0.9 * i / 14) * (1 - (0.05 + 0.9 * i / 14)) * p(Tend, 0.05 + 0.9 * j / 14, 0.05 + 0.9 * i / 14)
 ey_q[i: 0..14, j: 0..14] = Tend * (0.05 + 0.9 * j / 14) * (1 - (0.05 + 0.9 * j / 14)) * q(Tend, 0.05 + 0.9 * j / 14, 0.05 + 0.9 * i / 14)
+```
+
+```math
+\min_{A_\mu}\ \int_0^{T}  \int_{[0,1]^2}\Big[\big(\nabla \cdot E-\rho\big)^2+\big(\partial_tE-\nabla \times B+j\big)^2+\big(\partial_tB+\nabla \times E\big)^2\Big]\,dA\,dt
 ```
 
 <details><summary>the program as it ran</summary>

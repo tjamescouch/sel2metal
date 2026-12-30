@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-E_n=\min_u \int_0^{Z_m}\Big(\tfrac12u'(z)^2+z\,u(z)^2\Big)dz\quad\text{s.t.}\quad\int u^2=1\ \big(\perp\text{ the states below}\big),\qquad E_n=\frac{-a_n}{2^{1/3}}
-```
-
 <img src="qbounce.png" width="760" alt="qbounce">
 
 ## The program that ran
@@ -47,6 +43,10 @@ qz[i: 0..200] = 10.5 * i / 200
 qb1[i: 0..200] = bz(a1)(10.5 * i / 200)
 qb2[i: 0..200] = bz(a2)(10.5 * i / 200)
 qb3[i: 0..200] = bz(a3)(10.5 * i / 200)
+```
+
+```math
+E_n=\min_u \int_0^{Z_m}\Big(\tfrac12u'(z)^2+z\,u(z)^2\Big)dz\quad\text{s.t.}\quad\int u^2=1\ \big(\perp\text{ the states below}\big),\qquad E_n=\frac{-a_n}{2^{1/3}}
 ```
 
 <details><summary>the program as it ran</summary>

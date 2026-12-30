@@ -49,10 +49,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{v}\ \tfrac12\sum_e g_e\,(B^{\mathrm r}v+s^{\mathrm r})_e^2+\sum_d\Big(I_sV_T\big(e^{u_d/V_T}-1\big)-I_s\,u_d\Big),\qquad u=B^{\mathrm d}v+s^{\mathrm d}\quad\text{(the co-content; its stationarity is KCL)}
-```
-
 <img src="circuit.png" width="760" alt="circuit">
 
 ## The program that ran
@@ -67,6 +63,13 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 gt[i: 0..300] = T * i / 300
 gvs[i: 0..300] = vs(T * i / 300)
 gvo[i: 0..300] = v(T * i / 300)
+```
+
+```math
+\begin{aligned}
+\mathrm{tran}&=\arg\min_{h}\ \int_0^T\Big(C\,v'(t)-\mathrm{isat}\,\big(e^{(v_s(t)-v(t))/v_t}-1\big)+\frac{v(t)}{R}\Big)^2\,dt \\
+v(t)&=t\,h(t),\qquad v_s(t)=V_m\sin(2\pi t)
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

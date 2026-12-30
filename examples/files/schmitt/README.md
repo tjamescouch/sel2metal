@@ -52,10 +52,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{v}\ \int_0^1\big(\tau\,\dot v+v-V_{dd}\,\sigma(G\,(v_+-v_{\mathrm{in}}))\big)^2\,dt,\qquad v_+=(1-\beta)V_{\mathrm{ref}}+\beta v,\quad\sigma(x)=\tfrac12(1+\tanh x)
-```
-
 <img src="schmitt.png" width="760" alt="schmitt">
 
 ## The program that ran
@@ -74,6 +70,10 @@ gt[i: 0..400] = i / 400
 gin[i: 0..400] = vin(i / 400)
 gpl[i: 0..400] = Vdd + (i / 400) * plain(i / 400)
 gsc[i: 0..400] = Vdd + (i / 400) * schmitt(i / 400)
+```
+
+```math
+\min_{v}\ \int_0^1\big(\tau\,\dot v+v-V_{dd}\,\sigma(G\,(v_+-v_{\mathrm{in}}))\big)^2\,dt,\qquad v_+=(1-\beta)V_{\mathrm{ref}}+\beta v,\quad\sigma(x)=\tfrac12(1+\tanh x)
 ```
 
 <details><summary>the program as it ran</summary>
