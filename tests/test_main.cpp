@@ -2710,10 +2710,16 @@ void test_an_overflow_is_not_a_result() {
           CHECK(way.empty() && std::isnan(execute_sel_program(src, {}, target_opts("y"), ro).at(0).value[0]));
         }
       }
-      // and max(1, nan) is nan on float32 and 1 on the CPU: undefined, not an overflow
+      // max(1, nan) is nan on float32: undefined, not an overflow. It is refused as
+      // such while the CPU drops the nan, and is plainly nan once the CPU keeps it
       const std::string second = refusal("y = max(1, 0/0)\n", "y", ro);
       CHECK(second.find("overflow") == std::string::npos);
-      if (be == EvalBackend::MetalF32) CHECK(second.find("not a number") != std::string::npos);
+      if (!second.empty()) {
+        CHECK(second.find("not a number") != std::string::npos);
+      } else if (be == EvalBackend::MetalF32) {
+        CHECK(std::isnan(
+            execute_sel_program("y = max(1, 0/0)\n", {}, target_opts("y"), ro).at(0).value[0]));
+      }
       // a step past the range that changes nothing is no reason to refuse
       auto small = execute_sel_program("y = 1 + 1/exp(100)\n", {}, target_opts("y"), ro).at(0);
       CHECK(small.status == "evaluated" && std::abs(small.value[0] - 1.0) < 1e-6);
