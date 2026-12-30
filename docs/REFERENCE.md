@@ -91,7 +91,7 @@ Requires macOS with Xcode Command Line Tools (`clang++` with C++20, `Metal.frame
 
 ```sh
 make -j8
-SEL2METAL_REQUIRE_GPU=1 make -j8 test   # runs check-closed + 37 test suites + conformance
+SEL2METAL_REQUIRE_GPU=1 make -j8 test   # runs check-closed + 48 test suites + conformance
 ```
 
 ### Benchmarking the GPU Alone: `FORCE_GPU_COMPUTATION`
@@ -437,7 +437,8 @@ What the emitter does:
   module (`cargo install naga-cli`; CI pins 27.0.0). Given sel's example
   programs too (`sh scripts/check_wgsl_compile.sh <files>`), 97 of 98 emit
   and naga accepts all 97; the other, `xray.sel`, is refused before any
-  emitter sees it, on every target. The test suite checks
+  emitter sees it, on every target, because the `xray.npz` beside it has no
+  `Ev`; given data that has it, every target emits it. The test suite checks
   the structure without one: an entry point a step, bindings numbered from
   0 with one writable output, dispatch sizes within WebGPU's defaults.
 - **Where WGSL has no equivalent of the C**: a maximum starts from the first

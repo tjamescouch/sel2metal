@@ -4,7 +4,7 @@ lowers parsed `.sel` definitions, recurrences, Chebyshev function discretization
 
 ## state
 
-- 56-op ranked tensor SSA operator vocabulary (`Input`, `Param`, `Const`, 50 algebraic/shape/reduction/matmul/scan tensor ops, and 3 split 16-bit integer RNG ops `RngHi`/`RngLo`/`RngMod`)
+- 58-op ranked tensor SSA operator vocabulary: `Input`, `Param`, `Const`; 51 algebraic, shape, reduction, matmul and scan ops; `RngStep`, which never reaches a GPU emitter; and the 3 split 16-bit integer RNG ops that replace it (`RngHi`, `RngLo`, `RngMod`)
 - topologically ordered `CompiledTarget` records (`Evaluate`, `Selection`, `Eigen`, `Saddle`) carrying parameter bounds, Chebyshev domains, host inputs, and `via` solver plans
 - lazy constant-broadcast representation avoiding host materialization of constant fills above 4,096 elements
 
@@ -30,5 +30,7 @@ depends on:
 
 ## invariants
 
+- a construct is accepted or refused before a target is chosen, so every target accepts the same programs; targets differ only in the precisions and tensor sizes [shader-codegen](shader-codegen.md) names
+- a real-valued subscript is refused, never rounded: `v[2.5]` and `v[4 / 2]` are errors, `v[floor(k / 2)]` is not
 - every SSA value carries a statically known rank and shape; rank or extent mismatches fail at IR construction time
 - every unsupported construct, builtin, solver, or `via` option throws `RefuseError` naming the construct and never drops constraints silently
