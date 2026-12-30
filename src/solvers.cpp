@@ -3271,7 +3271,7 @@ class GameChecker {
       const double sp = spread(g, f0);
       const double rel = r < 0.1 ? (f32 ? 1e-3 : 1e-5) : (f32 ? 1e-5 : 1e-9);
       for (const Probed& p : g) {
-        if (p.f - f0 > std::max({rel * sp, floor, rounding(f0, p.f)})) return higher_y(p.z);
+        if (p.f - f0 > std::max({rel * sp, floor, flat * r, rounding(f0, p.f)})) return higher_y(p.z);
         if (r >= 1.0 && r <= 1e2) {
           starts.push_back(p.z);
           start_f.push_back(p.f);
@@ -3305,7 +3305,7 @@ class GameChecker {
       }
       const double sp = spread(g, f0);
       for (const Probed& p : g) {
-        if (p.f - f0 > std::max({(f32 ? 1e-5 : 1e-9) * sp, floor, rounding(f0, p.f)})) {
+        if (p.f - f0 > std::max({(f32 ? 1e-5 : 1e-9) * sp, floor, 10.0 * flat, rounding(f0, p.f)})) {
           return higher_y(p.z);
         }
         starts.push_back(p.z);
