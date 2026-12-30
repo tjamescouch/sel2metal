@@ -20,7 +20,7 @@ stack, single-emitter closure, refusal discipline, precision, and hygiene rules 
 - never fall back silently from an explicitly requested GPU backend (`metal-*`, `cuda-*`, `webgpu-f32`, or `FORCE_GPU=1`) to CPU execution
 - run on the backend named by `--backend` or refuse; never substitute another one [partial: a `FORCE_GPU=1` build answers a request for `cuda-*` or `webgpu-f32` with `metal-df64` on a Mac, and one for `metal-*` or `webgpu-f32` with a `cuda-*` backend on NVIDIA; the witness names what ran]
 - fail immediately when `SEL2METAL_REQUIRE_GPU=1` or `SEL2METAL_REQUIRE_WEBGPU=1` is set and no hardware GPU adapter is available [partial: only the test suite reads `SEL2METAL_REQUIRE_WEBGPU`; `sel2metal run` ignores it, and a software WebGPU adapter counts as hardware]
-- `--require-gpu` with `--backend cpu` runs on the cpu when a GPU is present [unclear: should asking for both be refused?]
+- refuse `--require-gpu` with `--backend cpu` by name, exit `2` [not-implemented: with a GPU present it runs on the cpu and exits `0`]
 
 ## numerical verification and falsifiability
 
@@ -47,7 +47,8 @@ the float64 cpu reference is the standard. a value agrees when it is within the 
   - `metal-df64` agrees with the reference on all 108 conformance cases, with values within `4e-14`, on 32 of 34 adversarial cases, and on 197 of 200 `certfuzz` programs, with objectives within `7e-10` where both certify [partial: measured by hand; `certfuzz` cannot name a backend, and the conformance runner takes only `cpu`, `metal-f32` and `webgpu-f32`]
   - `metal-f32` agrees on 105 of 108 conformance cases and 22 of 34 adversarial cases [partial: no adversarial manifest exists for a float32 backend, so `--suite adversarial --backend metal-f32` aborts and nothing holds these counts]
 - never certify on one backend what the reference rejects [partial: `metal-f32` reports `root` on the adversarial `root-no-solution-near`, `x^2 + 1e-6 = 0`, because the residual test is `1e-6` at every precision]
-- double-float carries float64's digits but float32's range: an intermediate above `3.4e38` is infinite on `*-df64`, so `lse-large-arguments` and `overflow-one-step-away` are refused there as undefined at the start, though the reference evaluates both [unclear: is that range acceptable, or must the refusal name it and point to `cpu` or `cuda-f64`?]
+- double-float carries float64's digits but float32's range: a magnitude above `3.4e38` overflows on `*-df64`
+- never report a value that overflowed double-float's range as a result: refuse the solve or report overflow, naming the range and pointing to `cpu` or `cuda-f64` [partial: a solve whose objective overflows at its start is refused, as `lse-large-arguments` and `overflow-one-step-away` are, but the message names neither the range nor another backend; an evaluated target is not checked, so `y = exp(100)` prints `nan` as `evaluated` on `metal-df64`, exit `0`]
 
 ## repository and license hygiene
 
