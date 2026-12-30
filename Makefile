@@ -56,6 +56,7 @@ CORE_CPP := \
 	src/cuda_codegen.cpp \
 	src/wgsl_codegen.cpp \
 	src/exec_cpu.cpp \
+	src/subscripts.cpp \
 	src/solvers.cpp
 
 ifeq ($(CUDA),1)

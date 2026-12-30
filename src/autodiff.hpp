@@ -22,8 +22,10 @@ std::optional<ValueId> build_jvp(IRGraph& g, ValueId wrt_id, ValueId tangent_id,
                                  ValueId target_id, double jvp_sign_scale = 1.0);
 
 // Eliminates unreachable SSA nodes (dead folded constants and unused cotangents w.r.t. constants)
-// while preserving all declared `params`, `inputs`, `outputs`, and optional `tracked_ids`.
-void prune_dead_nodes(IRGraph& g, std::vector<ValueId*> tracked_ids = {});
+// while preserving all declared `params`, `inputs`, `outputs`, and optional `tracked_ids`,
+// and with `keep_subscripts` (always so inside a recurrence's step) the subscripts not yet judged.
+void prune_dead_nodes(IRGraph& g, std::vector<ValueId*> tracked_ids = {},
+                      bool keep_subscripts = false);
 
 // Builds a scalar value+gradient graph from `forward_graph` and `obj_id`, then prunes dead nodes.
 void populate_selection_val_grad(CompiledTarget& target, double vjp_sign_scale = 1.0);

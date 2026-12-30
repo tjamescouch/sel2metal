@@ -1,3 +1,4 @@
+#include "subscripts.hpp"
 #include "ast.hpp"
 #include "cuda_codegen.hpp"
 #include "cuda_runtime.hpp"
@@ -344,6 +345,7 @@ int main(int argc, char** argv) {
       return 0;
     }
 
+    lopts.data_may_change = cmd == "emit";  // whoever runs the kernels supplies it
     CompiledProgram prog = compile_sel_source(src, data, lopts);
     if (prog.targets.empty()) {
       throw std::runtime_error("no runnable targets found in '" + sel_file + "'");
@@ -376,6 +378,12 @@ int main(int argc, char** argv) {
       std::vector<const IRGraph*> graphs;
       std::vector<std::string> names;
       for (const auto& t : prog.targets) {
+        if (!t.subscript_graph.nodes.empty()) {
+          throw RefuseError("'" + t.name + "': whether " + any_subscript(t.subscript_graph) +
+                            " stays inside its axis depends on its unknowns or its data, and an "
+                            "emitted program has no check of it; sel2metal run has. A subscript kept in "
+                            "range by max and min, v[floor(max(0, min(i, n - 1)))], needs none unless i can be nan");
+        }
         graphs.push_back(t.kind == TaskKind::Evaluate ? &t.forward_graph : &t.val_grad_graph);
         names.push_back(t.name);
       }
