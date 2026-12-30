@@ -1,3 +1,4 @@
+#include "subscripts.hpp"
 #include "solvers.hpp"
 
 #ifdef __APPLE__
@@ -4330,9 +4331,25 @@ bool resolution_certified(GraphRunner& runner, const FlatParamLayout& layout,
 namespace {
 TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions& opts);
 
+// A subscript that depends on the unknowns is asked about at the answer, as in
+// sel: on the way there a solver may leave the axis. This runs in float64 on
+// the CPU whatever the backend. A kernel's own index can differ from it only by
+// rounding across the end of the axis, and is then held at the entry meant.
+void require_subscripts_in_axis(const CompiledTarget& target, const TargetResult& res) {
+  if (target.subscript_graph.nodes.empty()) return;
+  ExecutionInputs in;
+  for (const auto& p : res.params) in.params.push_back(p.values);
+  if (in.params.size() != target.subscript_graph.params.size()) {
+    throw RefuseError("'" + target.name + "': " + any_subscript(target.subscript_graph) +
+                      " could not be checked against its axis at the answer");
+  }
+  check_subscripts(target.subscript_graph, in);
+}
+
 // ... and an answer that claims something is held to the selections inside it
 TargetResult run_target_checked(const CompiledTarget& target, const RunOptions& opts) {
   TargetResult res = run_target_unwatched(target, opts);
+  require_subscripts_in_axis(target, res);
   static const std::set<std::string> claims = {"evaluated", "stationary", "eigen", "root"};
   if (claims.count(res.status)) require_inner_selections_solved(target, res, opts);
   return res;

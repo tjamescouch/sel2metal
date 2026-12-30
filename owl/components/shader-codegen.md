@@ -34,5 +34,6 @@ depends on:
 
 - only `src/msl_codegen.cpp` emits Metal compute kernels, only `src/cuda_codegen.cpp` emits CUDA global kernels, and only `src/wgsl_codegen.cpp` emits WGSL compute entry points
 - every runnable `.sel` program, local or in `sel/examples/files/`, passes static validation on all six emitted forms: Metal `f32` and `df64`, CUDA `f64`, `df64` and `f32`, WGSL `f32` (100 of 101 today; `rosetta.sel` only declares)
+- an emitted program reads no entry in place of one outside its axis: `emit` refuses, naming the subscript, a program with one whose range depends on its unknowns or on named data, which whoever runs the kernels supplies. `v[mod(floor(x), 3)]` is accepted on an axis of 3 [partial: a target that reads an earlier selection's solution is emitted with the starting value in its place, subscripts included]
 - static validation bounds each kernel: at most 1,024 threads a threadgroup on Metal and CUDA; on WGSL at most 256 threads, 8 bindings and 65,535 workgroups a dimension
 - a vendor compiler accepts what is emitted: `nvcc` compiles 12 programs in `f64`, `f32` and `df64` to PTX in CI (36 modules), and `naga` compiles the 5 local programs' WGSL in CI [partial: the rest of the gallery is checked statically only; `naga` last accepted all 97 gallery modules emitted for it when run by hand]

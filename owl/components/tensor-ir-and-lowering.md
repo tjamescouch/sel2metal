@@ -32,7 +32,12 @@ depends on:
 
 ## invariants
 
-- a construct is accepted or refused before a target is chosen, so every target accepts the same programs; targets differ only in the precisions and tensor sizes [shader-codegen](shader-codegen.md) names
+- a construct is accepted or refused before a target is chosen, so every target accepts the same programs, but for a program emitted as source ([shader-codegen](shader-codegen.md)); targets differ only in the precisions and tensor sizes [shader-codegen](shader-codegen.md) names
 - a real-valued subscript is refused, never rounded: `v[2.5]` and `v[4 / 2]` are errors, `v[floor(k / 2)]` is not
+- a subscript outside `-n .. n - 1` on an axis of `n` entries is refused, computed or not, on every backend; the message names the subscript, the index, the axis and its length: `v[2 i]: index 4 is out of bounds for axis 0, which has 3 entries`. negative subscripts count from the end. it is judged
+  - before anything runs, where the range the subscript can take or its values settle it, also in each step of a recurrence and inside a selection
+  - otherwise in `float64` on the CPU beside the answer, or at the answer of a solve, over every row where it depends on a minibatch. a solver's own steps may leave the axis on the way, as in `sel`
+- a subscript that is not a number is refused, where `sel` reads entry 0 for a constant one
+- a negative constant to a fractional power, `(-8)^(1/3)`, is refused by name, since its value is complex
 - every SSA value carries a statically known rank and shape; rank or extent mismatches fail at IR construction time
 - every unsupported construct, builtin, solver, or `via` option throws `RefuseError` naming the construct and never drops constraints silently

@@ -376,6 +376,11 @@ drives them itself: each target's buffers (`input` for data the page supplies by
 name, `values` for a constant), its kernels with their bindings and dispatch
 sizes, and its outputs. A target with unknowns or a recurrence is refused.
 
+`emit`, for every `--target`, refuses a subscript it cannot keep inside its axis:
+one that follows the unknowns or the named data, such as `v[idx[i]]` with `idx`
+from `--data`, since the kernels carry no check. Keep it in range in the program,
+as `v[mod(idx[i], n)]` does.
+
 `make WEBGPU=1 DAWN=<dir>` adds a backend that runs them: `--backend
 webgpu-f32`, through [Dawn](https://github.com/google/dawn), the WebGPU
 implementation in Chrome. `DAWN` is an unpacked Dawn release (CI pins

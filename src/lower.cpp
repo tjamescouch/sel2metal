@@ -2,6 +2,7 @@
 #include "autodiff.hpp"
 #include "data_loader.hpp"
 #include "exec_cpu.hpp"
+#include "subscripts.hpp"
 #include "ir_ops.hpp"
 #include "rng_split.hpp"
 #include "parser.hpp"
@@ -849,6 +850,11 @@ class Lowerer {
       std::vector<ValueId> at = fixed;
       at[static_cast<size_t>(sub.carry_in)] = window;
       at[static_cast<size_t>(sub.seq_in[0])] = g->add_scalar(static_cast<double>(K + s));
+      for (const auto& n : sg.nodes) {   // a subscript that is itself read from outside the step
+        if (at[static_cast<size_t>(n.id)] < 0) continue;
+        auto& to = g->node(at[static_cast<size_t>(n.id)]).subscripts;
+        to.insert(to.end(), n.subscripts.begin(), n.subscripts.end());
+      }
       for (const auto& n : sg.nodes) {
         if (at[static_cast<size_t>(n.id)] >= 0) continue;
         IRNode copy = n;
@@ -979,6 +985,7 @@ class Lowerer {
     IRGraph tmp = *g;
     tmp.outputs = {bt.val};
     prune_dead_nodes(tmp, {});
+    settle_known_subscripts(tmp);
     ExecutionInputs in;
     auto outs = execute_ir_cpu(tmp, in);
     return outs[0];
@@ -3084,7 +3091,15 @@ class Lowerer {
       else if (op == "-") sc = va - vb;
       else if (op == "*") sc = va * vb;
       else if (op == "/") sc = va / vb;
-      else if (op == "^" || op == "**") sc = std::pow(va, vb);
+      else if (op == "^" || op == "**") {
+        if (va < 0.0 && std::isfinite(va) && std::isfinite(vb) && vb != std::floor(vb) &&
+            !discovery && probe_depth == 0) {
+          std::ostringstream os;
+          os << "(" << va << ")^" << vb << " is a complex number, and only real ones are supported";
+          throw RefuseError(os.str());
+        }
+        sc = std::pow(va, vb);
+      }
       else if (op == "=") sc = (va == vb) ? 1.0 : 0.0;
       else if (op == "!=") sc = (va != vb) ? 1.0 : 0.0;
       else if (op == "<") sc = (va < vb) ? 1.0 : 0.0;
@@ -4928,6 +4943,24 @@ class Lowerer {
     return Whole::unknown;
   }
 
+  std::string index_text(const EIndex& node) {
+    std::string s = to_ascii(node.base) + "[";
+    for (size_t k = 0; k < node.args.size(); ++k) s += (k ? ", " : "") + to_ascii(node.args[k]);
+    return s + "]";
+  }
+
+  // `idx` is about to pick entries of an axis of `length`: what it may be is
+  // written on the node, for judge_subscripts. A probe's index is a stand-in.
+  void bound_subscript(const EIndex& node, size_t axis, const BatchedTensor& idx, int64_t length) {
+    if (discovery || probe_depth > 0) return;
+    auto& on = g->node(idx.val).subscripts;
+    const std::string where = index_text(node);
+    for (const auto& b : on) {
+      if (b.where == where && b.axis == static_cast<int>(axis) && b.length == length) return;
+    }
+    on.push_back(SubscriptBound{where, static_cast<int>(axis), length});
+  }
+
   LVal eval_index(const EIndex& node, const LEnvPtr& env) {
     LVal base_raw = eval(node.base, env);
     if (auto* rv = std::get_if<RecViewVal>(&base_raw.v)) {
@@ -5016,8 +5049,11 @@ class Lowerer {
         int64_t lo = rng->lo < 0 ? rng->lo + axis_len : rng->lo;
         int64_t hi = rng->hi < 0 ? rng->hi + axis_len : rng->hi;
         if (lo < 0 || hi >= axis_len || hi < lo) {
-          throw RefuseError("slice " + std::to_string(rng->lo) + ".." + std::to_string(rng->hi) +
-                            " out of bounds for axis length " + std::to_string(axis_len));
+          throw RefuseError(index_text(node) + ": the slice " + std::to_string(rng->lo) + ".." +
+                            std::to_string(rng->hi) +
+                            (hi < lo ? " runs backwards on axis " : " runs past axis ") +
+                            std::to_string(k) + ", which has " + std::to_string(axis_len) +
+                            (axis_len == 1 ? " entry" : " entries"));
         }
         cur.val = ir_slice(*g, cur.val, ir_ax, lo, hi + 1);
         cur.scalar_const.reset();
@@ -5032,12 +5068,16 @@ class Lowerer {
 
       // Case 1: Constant integer scalar index
       if (ibt.batch_axes.empty() && ibt.item_shape(*g).empty() && ibt.scalar_const.has_value()) {
-        int64_t idx = static_cast<int64_t>(std::llround(*ibt.scalar_const));
-        if (idx < 0) idx += axis_len;
-        if (idx < 0 || idx >= axis_len) {
-          throw RefuseError("index " + std::to_string(idx) + " out of bounds for axis length " +
-                            std::to_string(axis_len));
+        const double at = *ibt.scalar_const;
+        const bool inside = at >= static_cast<double>(-axis_len) && at < static_cast<double>(axis_len);
+        int64_t idx = inside ? static_cast<int64_t>(std::llround(at)) : 0;
+        if (!inside) {
+          // an index being ranged stands at 0 here: v[3 - i] over i: 1..2 is in range
+          if (!discovery && probe_depth == 0) {
+            throw RefuseError(out_of_axis(index_text(node), at, static_cast<int>(k), axis_len));
+          }
         }
+        if (idx < 0) idx += axis_len;
         ValueId sl = ir_slice(*g, cur.val, ir_ax, idx, idx + 1);
         Shape ns = g->node(cur.val).shape;
         ns.erase(ns.begin() + ir_ax);
@@ -5063,6 +5103,8 @@ class Lowerer {
         cur.host_const.reset();
         continue;
       }
+
+      bound_subscript(node, k, ibt, axis_len);
 
       // Case 3a: Unbatched index `ibt` into (possibly batched!) tensor `cur` (e.g. `z[t-1]` in batched MC Scan!)
       if (ibt.batch_axes.empty()) {
@@ -6451,6 +6493,13 @@ class Lowerer {
         }
         sg.outputs.push_back(obt.val);
       }
+      IRGraph open;
+      judge_subscripts(sg, open);
+      if (!open.nodes.empty()) {
+        throw RefuseError("'" + target.name + "': " + any_subscript(open) +
+                          " inside its rule has a subscript that depends on the state, which "
+                          "cannot be checked against its axis");
+      }
       prune_dead_nodes(sg, {});
       target.rule_step_graphs.push_back(std::move(sg));
     }
@@ -6516,6 +6565,7 @@ class Lowerer {
     }
     inner_sink = nullptr;
     mc_draws = draws_after;
+    clear_subscripts(target.inner_check_graph);  // judged in the target's own graph
     fold_constants(target.inner_check_graph);
     prune_dead_nodes(target.inner_check_graph, {});
     split_rng_states(target.inner_check_graph, {});
@@ -7275,6 +7325,7 @@ class Lowerer {
     }
 
     target.non_smooth = non_smooth_seen;
+    judge_subscripts(target.forward_graph, target.subscript_graph, opts.data_may_change);
     populate_selection_val_grad(target, opts.vjp_sign_scale);
     split_rng_states(target);
 
@@ -7318,6 +7369,7 @@ class Lowerer {
     }
     target.primary_output = bt.val;
     target.forward_graph.outputs = {bt.val};
+    judge_subscripts(target.forward_graph, target.subscript_graph, opts.data_may_change);
     prune_dead_nodes(target.forward_graph, {&target.primary_output});
     split_rng_states(target);
     build_inner_checks(target, first_draw, {}, [&]() { (void)coerce_value(eval(expr, env)); });
@@ -7699,6 +7751,7 @@ CompiledProgram lower_program(const std::vector<StmtPtr>& stmts, const DataMap& 
       BatchedTensor bt = lw.require_tensor(fresh, nm);
       t.primary_output = bt.val;
       t.forward_graph.outputs = {bt.val};
+      judge_subscripts(t.forward_graph, t.subscript_graph, opts.data_may_change);
       prune_dead_nodes(t.forward_graph, {&t.primary_output});
       split_rng_states(t);
       lw.build_inner_checks(t, first_draw, {},
@@ -7840,6 +7893,7 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
     BatchedTensor bt = lw.require_tensor(fresh, nm);
     t.primary_output = bt.val;
     t.forward_graph.outputs = {bt.val};
+    judge_subscripts(t.forward_graph, t.subscript_graph);
     prune_dead_nodes(t.forward_graph, {&t.primary_output});
     split_rng_states(t);
     lw.build_inner_checks(t, first_draw, {},

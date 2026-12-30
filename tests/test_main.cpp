@@ -17,6 +17,7 @@
 #include "prelude.hpp"
 #include "printer.hpp"
 #include "solvers.hpp"
+#include "subscripts.hpp"
 
 #include <Accelerate/Accelerate.h>
 #include <algorithm>
@@ -3379,6 +3380,188 @@ void test_a_real_subscript_is_refused_as_in_sel() {
   CHECK(values("a[k: 0..4] = v[k + 1]\n") == (std::vector<double>{10, 20, 30, 40, 50}));
 }
 
+// Kernels hold an index inside its axis, so v[2 i] past the end gave the last
+// entry; sel raises (sel #66). The message is sel's.
+void test_a_subscript_outside_its_axis_is_refused() {
+  const std::string head = "v = [1.0, 2.0, 3.0]\nidx = [0, 1, 5]\nA = [[1.0, 2.0], [3.0, 4.0]]\n";
+  std::vector<EvalBackend> all = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) {
+    all.push_back(EvalBackend::MetalF32);
+    all.push_back(EvalBackend::MetalDF64);
+  }
+  if (cuda_gpu_available()) all.push_back(EvalBackend::CudaF64);
+  auto run = [&](const std::string& body, EvalBackend be) {
+    RunOptions ro = cpu_run_opts();
+    ro.backend = be;
+    return execute_sel_program(head + body + "\n", {}, target_opts("a"), ro).at(0);
+  };
+  auto says = [&](const std::string& body, EvalBackend be) -> std::string {
+    try {
+      (void)run(body, be);
+    } catch (const RefuseError& e) {
+      return e.what();
+    }
+    return "(accepted)";
+  };
+  auto outside = [](const std::string& where, const std::string& index, int axis, int n) {
+    return where + ": index " + index + " is out of bounds for axis " + std::to_string(axis) +
+           ", which has " + std::to_string(n) + " entries";
+  };
+  for (EvalBackend be : all) {
+    // known before anything runs
+    CHECK(says("a[i: 0..2] = v[2 i]", be) == outside("v[2 i]", "4", 0, 3));
+    CHECK(says("a[i: 0..2] = v[idx[i]]", be) == outside("v[idx[i]]", "5", 0, 3));
+    CHECK(says("a = v[idx]", be) == outside("v[idx]", "5", 0, 3));
+    CHECK(says("a[i] = v[i] v[3 - i]", be) == outside("v[3 - i]", "3", 0, 3));
+    CHECK(says("a[i: 0..2] = +[j: 0..2] v[i + j]", be) == outside("v[i + j]", "3", 0, 3));
+    CHECK(says("a[i: 0..1] = A[0, 2 i]", be) == outside("A[0, 2 i]", "2", 1, 2));
+    CHECK(says("a = +[i: 0..1] A[i, 2 i]", be) == outside("A[i, 2 i]", "2", 1, 2));
+    CHECK(says("a[i: 0..1] = v[0 - 4 (i + 1)]", be) == outside("v[0 - 4 (i + 1)]", "-4", 0, 3));
+    CHECK(says("a = v[5]", be) == outside("v[5]", "5", 0, 3));
+    CHECK(says("a = v[floor(0 / 0)]", be) == outside("v[floor(0 / 0)]", "nan", 0, 3));
+    CHECK(says("a = 0 * v[idx[2]]", be) == outside("v[idx[2]]", "5", 0, 3));
+    CHECK(says("b[i: 0..1] = v[2 i]\na = b[idx]", be) == outside("b[idx]", "5", 0, 2));
+    CHECK(says("a = E[p ~ data(v)] v[floor(p)]", be) == outside("v[floor(p)]", "3", 0, 3));
+    CHECK(says("a = v[1..3]", be) == "v[1..3]: the slice 1..3 runs past axis 0, which has 3 entries");
+    // in a recurrence, from the step's number and from what it carries
+    CHECK(says("a[0] = 0.0\na[t: 0..3] = a[t-1] + v[2 t]", be) == outside("v[2 t]", "4", 0, 3));
+    CHECK(says("a[0] = 0.0\na[t: 0..3] = a[t-1] + v[t - 5]", be) == outside("v[t - 5]", "-4", 0, 3));
+    CHECK(says("a[0] = 0.0\na[t: 0..3] = a[t-1] + v[floor(a[t-1])]", be) ==
+          outside("v[floor(a[t - 1])]", "3", 0, 3));
+    // inside a solve
+    CHECK(says("a = @[x: R] (x - 1)^2 + +[i: 0..2] v[2 i]", be) == outside("v[2 i]", "4", 0, 3));
+    CHECK(says("a = @[x: R] (x - 1)^2 st x >= +[i: 0..2] v[2 i]", be) ==
+          outside("v[2 i]", "4", 0, 3));
+    CHECK(says("g(x) = @[z: R] (z - x)^2 + +[i: 0..2] v[2 i]\na = @[x: R] (g(x) - 1)^2", be) ==
+          outside("v[2 i]", "4", 0, 3));
+    // and only at the answer, where it follows the unknown
+    CHECK(says("a = @[x: R] (x - 5)^2 + v[floor(x)]", be) == outside("v[floor(x)]", "5", 0, 3));
+    CHECK(says("a = @[x: R] (x - 1.5)^2 st x + 0 * v[floor(x) + 5] = 1.5", be) ==
+          outside("v[floor(x) + 5]", "6", 0, 3));
+    const std::string loop =
+        "cost(u) = x[3]^2 + 0.1 (u . u)\n  where x[t: 0..3] = 0.9 x[t-1] + u[t - 1] + "
+        "0 * v[floor(x[t-1] + K)]\n        x[0] = 1\na = @[u: [3]] cost(u)";
+    CHECK(says("K = 9\n" + loop, be) == outside("v[floor(x[t - 1] + K)]", "10", 0, 3));
+
+    // what is in range runs as before, counted from the end below zero
+    CHECK(run("a[i: 0..1] = v[2 i]", be).value == (std::vector<double>{1, 3}));
+    CHECK(run("a[i: 0..2] = v[0 - i]", be).value == (std::vector<double>{1, 3, 2}));
+    CHECK(run("a = +[i: 1..3] v[3 - i]", be).value == (std::vector<double>{6}));
+    CHECK(run("a[0] = 0.0\na[t: 0..3] = a[t-1] + v[t - 2]", be).value ==
+          (std::vector<double>{0, 3, 4, 6}));
+    CHECK_NEAR(run("a = @[x: R] (x - 1.5)^2 + v[floor(x)]", be).params[0].values[0], 1.5, 1e-4);
+    CHECK_NEAR(run("a = @[x: R] (x + 2.5)^2 + 0 * v[floor(x)]", be).params[0].values[0], -2.5, 1e-4);
+    CHECK(run("K = 0.5\n" + loop, be).status == "stationary");
+  }
+
+  // the graph keeps a check only where the range of the subscript does not settle it
+  auto left_open = [&](const std::string& body) {
+    const auto low = lower_program(parse_program(head + body + "\n"), {}, target_opts("a"));
+    return any_subscript(low.targets.at(0).subscript_graph);
+  };
+  CHECK(left_open("a[i: 0..1] = v[2 i]") == "");
+  CHECK(left_open("a = @[x: R] (x - 1)^2 + v[floor(x)]") == "v[floor(x)]");
+  CHECK(left_open("a = @[x: R] (x - 1)^2 + v[floor(max(0, min(x, 2)))]") == "");
+  CHECK(left_open("a = @[x: R] (x - 1)^2 + v[mod(floor(x), 3)]") == "");
+
+  // an emitted program is given its data later, so data settles nothing in it
+  auto left_open_on_data = [&](const std::string& body, bool emitted) {
+    DataMap data;
+    data["at"] = TensorData{{2}, {0.0, -3.0}};
+    LowerOptions lo = target_opts("a");
+    lo.data_may_change = emitted;
+    const auto low = lower_program(parse_program(head + body + "\n"), data, lo);
+    return any_subscript(low.targets.at(0).subscript_graph);
+  };
+  CHECK(left_open_on_data("a[i: 0..1] = v[at[i]]", false) == "");
+  CHECK(left_open_on_data("a[i: 0..1] = v[at[i]]", true) == "v[at[i]]");
+  CHECK(left_open_on_data("a[i: 0..1] = v[mod(floor(at[i]), 3)]", true) == "");
+  CHECK(left_open_on_data("a[i: 0..1] = v[idx[i]] at[i]", true) == "");
+
+  // a minibatch is asked about every row, not only those it starts with (nothing is fitted here)
+  const std::string batch = "a = @[x: R] E[p ~ data(v)] (x - v[floor(p) + floor(x)])^2\n"
+                            "a via adam(0.1, 1) batch 2";
+  const auto low = lower_program(parse_program(head + batch + "\n"), {}, target_opts("a"));
+  const IRGraph& open = low.targets.at(0).subscript_graph;
+  CHECK(any_subscript(open) == "v[floor(p) + floor(x)]");
+  auto judged = [&](double x) -> std::string {
+    ExecutionInputs in;
+    in.params = {{x}};
+    try {
+      check_subscripts(open, in);
+    } catch (const RefuseError& e) {
+      return e.what();
+    }
+    return "";
+  };
+  CHECK(judged(0.0) == outside("v[floor(p) + floor(x)]", "3", 0, 3));
+  CHECK(judged(-1.0) == "");
+}
+
+// v[a i + b j + c] and a recurrence reading v[a t + c], on random ranges: each
+// is worked out here entry by entry, and refused exactly where an entry is not there.
+void test_random_subscripts_agree_with_indexing() {
+  std::mt19937 rng(66);
+  auto pick = [&](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); };
+  std::vector<EvalBackend> all = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) all.push_back(EvalBackend::MetalF32);
+  int refused = 0, ran = 0;
+  for (int k = 0; k < 60; ++k) {
+    const int n = pick(2, 6), I = pick(2, 5), J = pick(2, 5);
+    const int a = pick(-2, 2), b = pick(-2, 2), c = pick(-2, 2);
+    const bool steps = k % 3 == 2;
+    std::ostringstream src;
+    src << "v[k: 0.." << n - 1 << "] = 1.0 k + 1\n";
+    std::vector<double> want;
+    bool inside = true;
+    auto at = [&](int i) {
+      if (i < -n || i >= n) inside = false;
+      return 1.0 + (i < 0 ? i + n : i);
+    };
+    if (steps) {
+      src << "y[0] = 0.0\ny[t: 0.." << I << "] = y[t-1] + v[(" << a << ") * t + (" << c << ")]\n";
+      want.push_back(0.0);
+      for (int t = 1; t <= I; ++t) want.push_back(want.back() + at(a * t + c));
+    } else {
+      src << "y[i: 0.." << I - 1 << ", j: 0.." << J - 1 << "] = v[(" << a << ") * i + (" << b
+          << ") * j + (" << c << ")]\n";
+      for (int i = 0; i < I; ++i) {
+        for (int j = 0; j < J; ++j) want.push_back(at(a * i + b * j + c));
+      }
+    }
+    for (EvalBackend be : all) {
+      RunOptions ro = cpu_run_opts();
+      ro.backend = be;
+      bool accepted = true;
+      std::vector<double> got;
+      try {
+        got = execute_sel_program(src.str(), {}, target_opts("y"), ro).at(0).value;
+      } catch (const RefuseError& e) {
+        accepted = false;
+        CHECK(std::string(e.what()).find("is out of bounds for axis 0") != std::string::npos);
+      }
+      CHECK(accepted == inside);
+      if (accepted && inside) CHECK(got == want);
+    }
+    ++(inside ? ran : refused);
+  }
+  CHECK(refused >= 10 && ran >= 10);
+}
+
+void test_a_complex_power_is_refused() {
+  for (const char* src : {"y = (-8)^(1/3)\n", "y = max(1, (-8)^(1/3))\n"}) {
+    bool refused = false;
+    try {
+      (void)execute_sel_program(src, {}, target_opts("y"), cpu_run_opts());
+    } catch (const RefuseError& e) {
+      refused = std::string(e.what()).find("complex") != std::string::npos;
+    }
+    CHECK(refused);
+  }
+  CHECK(execute_sel_program("y = (-8)^3\n", {}, target_opts("y"), cpu_run_opts()).at(0).value[0] ==
+        -512.0);
+}
+
 void test_metal_first_order_device_resident_parity() {
   const std::string mb_prog = R"(
 X = [[0.2, -0.5, 0.8],
@@ -4625,6 +4808,10 @@ int main() {
     run_test("A selection inside another is certified only where it was solved",
              test_a_selection_inside_another_is_certified_only_where_solved);
     run_test("A real subscript is refused, as in sel", test_a_real_subscript_is_refused_as_in_sel);
+    run_test("A subscript outside its axis is refused, as in sel",
+             test_a_subscript_outside_its_axis_is_refused);
+    run_test("Random subscripts agree with indexing", test_random_subscripts_agree_with_indexing);
+    run_test("A complex power is refused", test_a_complex_power_is_refused);
     run_test("Review findings agree with sel", test_review_findings_agree_with_sel);
     run_test("A status does not claim what was not found",
              test_a_status_does_not_claim_what_was_not_found);
