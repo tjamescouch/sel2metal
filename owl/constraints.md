@@ -43,7 +43,7 @@ the float64 cpu reference is the standard. a value agrees when it is within the 
 
 - hold the `cuda-*` rows on every change [partial: the checks exist but run only on a machine with an NVIDIA GPU; CI has none]
 - match non-finite values on `webgpu-f32` as on Metal and CUDA [not-implemented: the infinity, `logsumexp`, `tanh` and zero-base `pow` edge cases run on Metal and CUDA only]
-- give the same status on every backend for the same program:
+- give the same status on every backend for the same program [partial: the backends differ on the cases counted below]:
   - `metal-df64` agrees with the reference on all 108 conformance cases, with values within `4e-14`, on 32 of 34 adversarial cases, and on 197 of 200 `certfuzz` programs, with objectives within `7e-10` where both certify [partial: measured by hand; `certfuzz` cannot name a backend, and the conformance runner takes only `cpu`, `metal-f32` and `webgpu-f32`]
   - `metal-f32` agrees on 105 of 108 conformance cases and 22 of 34 adversarial cases [partial: no adversarial manifest exists for a float32 backend, so `--suite adversarial --backend metal-f32` aborts and nothing holds these counts]
 - never certify on one backend what the reference rejects [partial: `metal-f32` reports `root` on the adversarial `root-no-solution-near`, `x^2 + 1e-6 = 0`, because the residual test is `1e-6` at every precision]
