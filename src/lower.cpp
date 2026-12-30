@@ -1,6 +1,8 @@
 #include "lower.hpp"
 #include "autodiff.hpp"
 #include "data_loader.hpp"
+#include "exec_cpu.hpp"
+#include "subscripts.hpp"
 #include "ir_ops.hpp"
 #include "rng_split.hpp"
 #include "parser.hpp"
@@ -811,6 +813,10 @@ class Lowerer {
   // which draw this is, in the order the program makes them: the noise is
   // the same on every run, and does not depend on what else the process ran
   uint64_t mc_draws = 0;
+  // Selections met inside another expression. While `inner_sink` is set, each
+  // one also writes its check (InnerSelectionCheck) into that target's graph.
+  bool inner_selection_seen = false;
+  CompiledTarget* inner_sink = nullptr;
   int batch_override = 0;
   int samples_override = 64;
   uint64_t param_seed_counter = 1001;
@@ -851,6 +857,11 @@ class Lowerer {
       std::vector<ValueId> at = fixed;
       at[static_cast<size_t>(sub.carry_in)] = window;
       at[static_cast<size_t>(sub.seq_in[0])] = g->add_scalar(static_cast<double>(K + s));
+      for (const auto& n : sg.nodes) {   // a subscript that is itself read from outside the step
+        if (at[static_cast<size_t>(n.id)] < 0) continue;
+        auto& to = g->node(at[static_cast<size_t>(n.id)]).subscripts;
+        to.insert(to.end(), n.subscripts.begin(), n.subscripts.end());
+      }
       for (const auto& n : sg.nodes) {
         if (at[static_cast<size_t>(n.id)] >= 0) continue;
         IRNode copy = n;
@@ -1013,6 +1024,7 @@ class Lowerer {
     IRGraph tmp = *g;
     tmp.outputs = {bt.val};
     prune_dead_nodes(tmp, {});
+    settle_known_subscripts(tmp);
     ExecutionInputs in;
     auto outs = execute_ir_cpu(tmp, in);
     return outs[0];
@@ -2476,6 +2488,15 @@ class Lowerer {
 
   // Lowers an unconstrained quadratic / smooth inner selection directly into differentiable SSA IR!
   LVal eval_inner_bilevel_selection(const SelectionVal& sv) {
+    inner_selection_seen = true;
+    // the evaluations the rule itself makes are not the ones to check
+    CompiledTarget* const sink = inner_sink;
+    inner_sink = nullptr;
+    struct RestoreSink {
+      CompiledTarget*& at;
+      CompiledTarget* was;
+      ~RestoreSink() { at = was; }
+    } restore_sink{inner_sink, sink};
     if (!sv.binder.constraints.empty()) {
       throw RefuseError("constrained inner bilevel selection is not supported");
     }
@@ -2582,7 +2603,12 @@ class Lowerer {
 
     const bool maximize = (sv.binder.kind == "argmax" || sv.binder.kind == "max");
 
-    auto eval_f_at = [&](const BatchedTensor& p_bt, bool& has_scan) -> BatchedTensor {
+    // The steps to the answer evaluate the body at points that are not the
+    // answer: a direction, 0, 1 or -1. What a subscript is there says nothing,
+    // so it is judged only `at_answer`.
+    bool held = false;
+    auto eval_f_at = [&](const BatchedTensor& p_bt, bool& has_scan,
+                         bool at_answer = false) -> BatchedTensor {
       size_t start_n = g->nodes.size();
       auto cenv = sv.env->child();
       cenv->vars[slot->name] = p_bt;
@@ -2590,6 +2616,7 @@ class Lowerer {
       for (size_t idx = start_n; idx < g->nodes.size(); ++idx) {
         if (g->nodes[idx].op == OpKind::Scan) has_scan = true;
       }
+      if (!at_answer && clear_subscripts_that_follow(*g, p_bt.val, start_n)) held = true;
       BatchedTensor fbt = require_tensor(fv, "inner selection objective");
       if (!fbt.item_shape(*g).empty()) {
         throw RefuseError("inner selection objective must be scalar");
@@ -2603,14 +2630,76 @@ class Lowerer {
 
     // Probe at p = 0 to discover enclosing batch axes (e.g. `E[T ~ tasks]` -> `[task_ax]`) and Scan presence!
     bool body_has_scan = false;
+    // For an answer that is a point, nothing else evaluates the body there. The
+    // nodes this adds are read by judge_subscripts only, and pruned after it.
+    auto judge_at_answer = [&](const BatchedTensor& p_star) {
+      if (!held || discovery || probe_depth > 0) return;
+      const auto draws = mc_draws;
+      const auto params = param_seed_counter, seeds = draw_seed_counter;
+      bool dummy_s = false;
+      (void)eval_f_at(p_star, dummy_s, /*at_answer=*/true);
+      mc_draws = draws;
+      param_seed_counter = params;
+      draw_seed_counter = seeds;
+    };
     BatchedTensor z0;
     z0.val = ir_zeros(*g, item_s);
+    // the first look at the body: whatever it keeps for later is kept here
+    inner_sink = (!discovery && probe_depth == 0) ? sink : nullptr;
     BatchedTensor f0 = eval_f_at(z0, body_has_scan);
+    inner_sink = nullptr;
     std::vector<int> b_axes = f0.batch_axes;
 
     Shape full_p_shape;
     for (int ax : b_axes) full_p_shape.push_back(axes.size(ax));
     for (int64_t d : item_s) full_p_shape.push_back(d);
+
+    // The graph that says whether `p_star` is an optimum at all: the objective a
+    // step `delta` away from it, and its gradient there.
+    auto record_check = [&](const BatchedTensor& p_star, bool with_grad) {
+      if (!sink || discovery || probe_depth > 0) return;
+      const std::string label = sv.binder.kind + "[" + slot->name + "]";
+      if (g != &sink->inner_check_graph) {
+        sink->inner_uncheckable = label;
+        return;
+      }
+      InnerSelectionCheck chk;
+      chk.label = label;
+      chk.item = item_s;
+      chk.delta_name = "__inner_delta" + std::to_string(sink->inner_checks.size());
+      IRNode dn;
+      dn.op = OpKind::Input;
+      dn.name = chk.delta_name;
+      dn.shape = item_s;
+      const ValueId delta = g->add_node(std::move(dn));
+      InputSpec is;
+      is.name = chk.delta_name;
+      is.value_id = delta;
+      is.shape = item_s;
+      is.default_values.assign(static_cast<size_t>(D), 0.0);
+      g->inputs.push_back(std::move(is));
+
+      BatchedTensor at;
+      at.val = ir_binary(*g, OpKind::Add, p_star.val, ir_broadcast(*g, delta, full_p_shape));
+      at.batch_axes = b_axes;
+      sink->inner_checks.push_back(chk);
+      const size_t mine = sink->inner_checks.size() - 1;
+      inner_sink = sink;  // a selection inside this one is checked here, at this one's answer
+      bool dummy_s = false;
+      BatchedTensor f_bt = align_batch_axes(*g, eval_f_at(at, dummy_s), b_axes, axes);
+      inner_sink = nullptr;
+      auto add_out = [&](ValueId v) {
+        g->outputs.push_back(v);
+        return static_cast<int>(g->outputs.size()) - 1;
+      };
+      sink->inner_checks[mine].value_out = add_out(f_bt.val);
+      sink->inner_checks[mine].point_out = add_out(p_star.val);
+      if (with_grad) {
+        ValueId seed = ir_ones(*g, g->node(f_bt.val).shape);
+        sink->inner_checks[mine].grad_out =
+            add_out(build_vjp(*g, f_bt.val, seed, {at.val}, 1.0)[0]);
+      }
+    };
 
     // Fast exact 3-point parabola vertex formula for 1D scalar inner selection (`D == 1`)!
     // Uses ZERO `ScanBwd` nodes in the forward graph, so outer BPTT (`bilevel/oscillator.sel`)
@@ -2639,11 +2728,13 @@ class Lowerer {
       BatchedTensor p_star;
       p_star.val = ir_reshape(*g, p_star_scalar, full_p_shape);
       p_star.batch_axes = b_axes;
+      record_check(p_star, /*with_grad=*/false);
       if (sv.binder.kind == "min" || sv.binder.kind == "max") {
-        BatchedTensor f_opt = eval_f_at(p_star, dummy_s);
+        BatchedTensor f_opt = eval_f_at(p_star, dummy_s, /*at_answer=*/true);
         if (maximize) f_opt.val = ir_unary(*g, OpKind::Neg, f_opt.val);
         return f_opt;
       }
+      judge_at_answer(p_star);
       return p_star;
     }
 
@@ -2711,12 +2802,14 @@ class Lowerer {
     BatchedTensor p_star;
     p_star.val = p_cur;
     p_star.batch_axes = b_axes;
+    record_check(p_star, /*with_grad=*/true);
     if (sv.binder.kind == "min" || sv.binder.kind == "max") {
       bool dummy_s = false;
-      BatchedTensor f_opt = eval_f_at(p_star, dummy_s);
+      BatchedTensor f_opt = eval_f_at(p_star, dummy_s, /*at_answer=*/true);
       if (maximize) f_opt.val = ir_unary(*g, OpKind::Neg, f_opt.val);
       return f_opt;
     }
+    judge_at_answer(p_star);
     return p_star;
   }
 
@@ -3065,7 +3158,15 @@ class Lowerer {
       else if (op == "-") sc = va - vb;
       else if (op == "*") sc = va * vb;
       else if (op == "/") sc = va / vb;
-      else if (op == "^" || op == "**") sc = std::pow(va, vb);
+      else if (op == "^" || op == "**") {
+        if (va < 0.0 && std::isfinite(va) && std::isfinite(vb) && vb != std::floor(vb) &&
+            !discovery && probe_depth == 0) {
+          std::ostringstream os;
+          os << "(" << va << ")^" << vb << " is a complex number, and only real ones are supported";
+          throw RefuseError(os.str());
+        }
+        sc = std::pow(va, vb);
+      }
       else if (op == "=") sc = (va == vb) ? 1.0 : 0.0;
       else if (op == "!=") sc = (va != vb) ? 1.0 : 0.0;
       else if (op == "<") sc = (va < vb) ? 1.0 : 0.0;
@@ -4952,6 +5053,11 @@ class Lowerer {
       return n->text.find_first_not_of("0123456789") == std::string::npos ? Whole::yes : Whole::no;
     }
     if (auto* n = std::get_if<ENeg>(&e->v)) return wholeness(n->expr, env, depth + 1);
+    if (auto* n = std::get_if<EVec>(&e->v)) {               // one real entry makes them all real
+      Whole all = Whole::yes;
+      for (const auto& item : n->items) all = both_whole(all, wholeness(item, env, depth + 1));
+      return all;
+    }
     if (auto* b = std::get_if<EBinOp>(&e->v)) {
       if (b->op == "/") return Whole::no;
       if (b->op == "+" || b->op == "-" || b->op == "*" || b->op == "^") {
@@ -4988,6 +5094,24 @@ class Lowerer {
       }
     }
     return Whole::unknown;
+  }
+
+  std::string index_text(const EIndex& node) {
+    std::string s = to_ascii(node.base) + "[";
+    for (size_t k = 0; k < node.args.size(); ++k) s += (k ? ", " : "") + to_ascii(node.args[k]);
+    return s + "]";
+  }
+
+  // `idx` is about to pick entries of an axis of `length`: what it may be is
+  // written on the node, for judge_subscripts. A probe's index is a stand-in.
+  void bound_subscript(const EIndex& node, size_t axis, const BatchedTensor& idx, int64_t length) {
+    if (discovery || probe_depth > 0) return;
+    auto& on = g->node(idx.val).subscripts;
+    const std::string where = index_text(node);
+    for (const auto& b : on) {
+      if (b.where == where && b.axis == static_cast<int>(axis) && b.length == length) return;
+    }
+    on.push_back(SubscriptBound{where, static_cast<int>(axis), length});
   }
 
   LVal eval_index(const EIndex& node, const LEnvPtr& env) {
@@ -5078,8 +5202,11 @@ class Lowerer {
         int64_t lo = rng->lo < 0 ? rng->lo + axis_len : rng->lo;
         int64_t hi = rng->hi < 0 ? rng->hi + axis_len : rng->hi;
         if (lo < 0 || hi >= axis_len || hi < lo) {
-          throw RefuseError("slice " + std::to_string(rng->lo) + ".." + std::to_string(rng->hi) +
-                            " out of bounds for axis length " + std::to_string(axis_len));
+          throw RefuseError(index_text(node) + ": the slice " + std::to_string(rng->lo) + ".." +
+                            std::to_string(rng->hi) +
+                            (hi < lo ? " runs backwards on axis " : " runs past axis ") +
+                            std::to_string(k) + ", which has " + std::to_string(axis_len) +
+                            (axis_len == 1 ? " entry" : " entries"));
         }
         cur.val = ir_slice(*g, cur.val, ir_ax, lo, hi + 1);
         cur.scalar_const.reset();
@@ -5094,12 +5221,19 @@ class Lowerer {
 
       // Case 1: Constant integer scalar index
       if (ibt.batch_axes.empty() && ibt.item_shape(*g).empty() && ibt.scalar_const.has_value()) {
-        int64_t idx = static_cast<int64_t>(std::llround(*ibt.scalar_const));
-        if (idx < 0) idx += axis_len;
-        if (idx < 0 || idx >= axis_len) {
-          throw RefuseError("index " + std::to_string(idx) + " out of bounds for axis length " +
-                            std::to_string(axis_len));
+        const double at = *ibt.scalar_const;
+        const bool inside = at >= static_cast<double>(-axis_len) && at < static_cast<double>(axis_len);
+        int64_t idx = inside ? static_cast<int64_t>(std::llround(at)) : 0;
+        if (!inside) {
+          // an index being ranged stands at 0 here: v[3 - i] over i: 1..2 is in range
+          if (!discovery && probe_depth == 0) {
+            throw RefuseError(out_of_axis(index_text(node), at, static_cast<int>(k), axis_len));
+          }
         }
+        if (inside && at != std::floor(at) && !discovery && probe_depth == 0) {
+          throw RefuseError(not_whole(index_text(node), at));
+        }
+        if (idx < 0) idx += axis_len;
         ValueId sl = ir_slice(*g, cur.val, ir_ax, idx, idx + 1);
         Shape ns = g->node(cur.val).shape;
         ns.erase(ns.begin() + ir_ax);
@@ -5125,6 +5259,8 @@ class Lowerer {
         cur.host_const.reset();
         continue;
       }
+
+      bound_subscript(node, k, ibt, axis_len);
 
       // Case 3a: Unbatched index `ibt` into (possibly batched!) tensor `cur` (e.g. `z[t-1]` in batched MC Scan!)
       if (ibt.batch_axes.empty()) {
@@ -6513,6 +6649,13 @@ class Lowerer {
         }
         sg.outputs.push_back(obt.val);
       }
+      IRGraph open;
+      judge_subscripts(sg, open);
+      if (!open.nodes.empty()) {
+        throw RefuseError("'" + target.name + "': " + any_subscript(open) +
+                          " inside its rule has a subscript that depends on the state, which "
+                          "cannot be checked against its axis");
+      }
       prune_dead_nodes(sg, {});
       target.rule_step_graphs.push_back(std::move(sg));
     }
@@ -6556,6 +6699,32 @@ class Lowerer {
       }
     }
     return false;
+  }
+
+  // Lowers a target a second time, into the graph that checks the selections
+  // inside it. `lower_again` must evaluate what the target evaluates. Nothing
+  // is done for a target with no selection inside, which is nearly all of them.
+  void build_inner_checks(CompiledTarget& target, uint64_t first_draw,
+                          const std::vector<std::shared_ptr<SlotDef>>& slots,
+                          const std::function<void()>& lower_again) {
+    if (!inner_selection_seen) return;
+    const uint64_t draws_after = mc_draws;
+    mc_draws = first_draw;  // the same noise as the target's own
+    reset_graph_context(&target.inner_check_graph);
+    for (const auto& s : slots) materialize_slot(s);
+    inner_sink = &target;
+    try {
+      lower_again();
+    } catch (...) {
+      inner_sink = nullptr;
+      throw;
+    }
+    inner_sink = nullptr;
+    mc_draws = draws_after;
+    clear_subscripts(target.inner_check_graph);  // judged in the target's own graph
+    fold_constants(target.inner_check_graph);
+    prune_dead_nodes(target.inner_check_graph, {});
+    split_rng_states(target.inner_check_graph, {});
   }
 
   CompiledTarget compile_selection(
@@ -6748,7 +6917,20 @@ class Lowerer {
                   sel_env->vars[bn.name] = SlotRefVal{slot};
                 }
               } else if constexpr (std::is_same_v<BT, BindRel>) {
+                // `y >= x` beside an unknown x is not a bound by whatever else
+                // the program calls x
+                for (const auto& used : expr_free_names(bn.expr)) {
+                  if (named_var_slots.count(used)) {
+                    throw RefuseError("'" + name + "': the bound " + bn.name + " " + bn.op + " " +
+                                      to_ascii(bn.expr) + " is not a constant: '" + used +
+                                      "' is an unknown here");
+                  }
+                }
                 double cval = eval_float_const(bn.expr, sv.env);
+                if (std::isnan(cval)) {
+                  throw RefuseError("'" + name + "': the bound " + bn.name + " " + bn.op + " " +
+                                    to_ascii(bn.expr) + " is not a number");
+                }
                 double lo = -std::numeric_limits<double>::infinity();
                 double hi = std::numeric_limits<double>::infinity();
                 if (bn.op == ">=" || bn.op == ">") {
@@ -6792,7 +6974,28 @@ class Lowerer {
     ExprPtr objective_expr = sv.binder.body;
     if (is_saddle) {
       target.num_outer_params = decision_slots.size();
+      if (decision_slots.empty()) {
+        throw RefuseError("'" + name + "': both players of a min-max game need variables to choose");
+      }
       const auto& inner_b = std::get<EBinder>(sv.binder.body->v);
+      for (const auto& nm : binder_bound_names(inner_b)) {
+        if (named_var_slots.count(nm)) {
+          throw RefuseError("'" + name + "': both players of the min-max game call their variable '" +
+                            nm + "'; rename one");
+        }
+      }
+      // An `st` written inside the inner selection belongs to the inner player.
+      const std::set<std::string> outer_names(outer_var_names.begin(), outer_var_names.end());
+      for (const auto& c : inner_b.constraints) {
+        for (const auto& used : expr_free_names(c)) {
+          if (outer_names.count(used)) {
+            throw RefuseError("'" + name + "': the inner player's constraint '" + to_ascii(c) +
+                              "' depends on '" + used + "', the other player's variable; a min-max "
+                              "game takes only bounds that are constants");
+          }
+        }
+        all_constraints.push_back(c);
+      }
       declare_binds(inner_b.binds, /*is_outer=*/false);
       objective_expr = inner_b.body;
     }
@@ -6814,6 +7017,10 @@ class Lowerer {
       }
       if (auto* ep = std::get_if<EParam>(&sub->v)) {
         if (!seen_params.count(ep->name)) {
+          if (is_saddle) {
+            throw RefuseError("'" + name + "': ?" + ep->name + " in a min-max game belongs to "
+                              "neither player; name it in the binder of the one who chooses it");
+          }
           seen_params.insert(ep->name);
           auto slot = std::make_shared<SlotDef>();
           slot->name = ep->name;
@@ -6863,6 +7070,8 @@ class Lowerer {
 
     // Separate simple whole-variable box bounds (`w >= c`, `w <= c`, `c <= w`) from general residuals!
     std::vector<ExprPtr> general_constraints;
+    std::set<std::string> where_bound;  // read by the `where`, not by an outer definition
+    for (const auto& wd : sv.where_defs) where_bound.insert(wd.name);
     for (const auto& c : all_constraints) {
       auto* bo = std::get_if<EBinOp>(&c->v);
       if (bo && (bo->op == ">=" || bo->op == ">" || bo->op == "<=" || bo->op == "<")) {
@@ -6870,7 +7079,7 @@ class Lowerer {
           bool m = false;
           walk_expr(e, [&](const ExprPtr& sub) {
             if (auto* nm = std::get_if<EName>(&sub->v)) {
-              if (named_var_slots.count(nm->id)) m = true;
+              if (named_var_slots.count(nm->id) || where_bound.count(nm->id)) m = true;
             } else if (auto* ep = std::get_if<EParam>(&sub->v)) {
               if (named_var_slots.count(ep->name)) m = true;
             }
@@ -6899,17 +7108,30 @@ class Lowerer {
           }
         }
         if (!vname.empty()) {
+          double bval = 0.0;
+          bool constant = true;
           try {
             IRGraph cg;
             reset_graph_context(&cg);
-            double bval = eval_float_const(rhs, sv.env);
+            bval = eval_float_const(rhs, sv.env);
+          } catch (...) {
+            constant = false;
+          }
+          if (constant && std::isnan(bval)) {
+            throw RefuseError("'" + name + "': the bound '" + to_ascii(c) + "' is not a number");
+          }
+          if (constant) {
             auto& slot = named_var_slots[vname];
             if (op == ">=" || op == ">") slot->lo = std::max(slot->lo, bval);
             else slot->hi = std::min(slot->hi, bval);
             continue;
-          } catch (...) {
           }
         }
+      }
+      if (is_saddle) {
+        throw RefuseError("'" + name + "': the constraint '" + to_ascii(c) +
+                          "' on a min-max game is not supported; only constant bounds on one "
+                          "player's variable are");
       }
       general_constraints.push_back(c);
     }
@@ -7218,6 +7440,8 @@ class Lowerer {
     }
 
     // Final concrete lowering into target.forward_graph!
+    const uint64_t first_draw = mc_draws;
+    inner_selection_seen = false;
     reset_graph_context(&target.forward_graph);
     discovery = false;
     for (const auto& s : decision_slots) {
@@ -7257,12 +7481,20 @@ class Lowerer {
     }
 
     target.non_smooth = non_smooth_seen;
+    judge_subscripts(target.forward_graph, target.subscript_graph, opts.data_may_change);
     populate_selection_val_grad(target, opts.vjp_sign_scale);
     split_rng_states(target);
 
     if (extras.rule_fn) {
       compile_rule_step_graphs(target, extras.rule_fn);
     }
+    build_inner_checks(target, first_draw, decision_slots, [&]() {
+      auto cenv = make_body_env();
+      (void)require_tensor(coerce_value(eval(objective_expr, cenv)), "selection objective");
+      for (const auto& c : general_constraints) {
+        (void)lower_constraint_residual(c, cenv, primary_cheb);
+      }
+    });
 
     if (out_meta) {
       out_meta->decision_slots = decision_slots;
@@ -7283,6 +7515,8 @@ class Lowerer {
     CompiledTarget target;
     target.name = name;
     target.kind = TaskKind::Evaluate;
+    const uint64_t first_draw = mc_draws;
+    inner_selection_seen = false;
     reset_graph_context(&target.forward_graph);
     LVal v = coerce_value(eval(expr, env));
     BatchedTensor bt = require_tensor(v, "target '" + name + "'");
@@ -7291,8 +7525,10 @@ class Lowerer {
     }
     target.primary_output = bt.val;
     target.forward_graph.outputs = {bt.val};
+    judge_subscripts(target.forward_graph, target.subscript_graph, opts.data_may_change);
     prune_dead_nodes(target.forward_graph, {&target.primary_output});
     split_rng_states(target);
+    build_inner_checks(target, first_draw, {}, [&]() { (void)coerce_value(eval(expr, env)); });
     return target;
   }
 
@@ -7664,13 +7900,18 @@ CompiledProgram lower_program(const std::vector<StmtPtr>& stmts, const DataMap& 
       CompiledTarget t;
       t.name = nm;
       t.kind = TaskKind::Evaluate;
+      const uint64_t first_draw = lw.mc_draws;
+      lw.inner_selection_seen = false;
       lw.reset_graph_context(&t.forward_graph);
       LVal fresh = lw.coerce_value(lw.lookup(env, nm));
       BatchedTensor bt = lw.require_tensor(fresh, nm);
       t.primary_output = bt.val;
       t.forward_graph.outputs = {bt.val};
+      judge_subscripts(t.forward_graph, t.subscript_graph, opts.data_may_change);
       prune_dead_nodes(t.forward_graph, {&t.primary_output});
       split_rng_states(t);
+      lw.build_inner_checks(t, first_draw, {},
+                            [&]() { (void)lw.coerce_value(lw.lookup(env, nm)); });
       prog.targets.push_back(std::move(t));
     }
   };
@@ -7801,13 +8042,18 @@ std::vector<TargetResult> execute_sel_program(const std::string& src, const Data
     CompiledTarget t;
     t.name = nm;
     t.kind = TaskKind::Evaluate;
+    const uint64_t first_draw = lw.mc_draws;
+    lw.inner_selection_seen = false;
     lw.reset_graph_context(&t.forward_graph);
     LVal fresh = lw.coerce_value(lw.lookup(env, nm));
     BatchedTensor bt = lw.require_tensor(fresh, nm);
     t.primary_output = bt.val;
     t.forward_graph.outputs = {bt.val};
+    judge_subscripts(t.forward_graph, t.subscript_graph);
     prune_dead_nodes(t.forward_graph, {&t.primary_output});
     split_rng_states(t);
+    lw.build_inner_checks(t, first_draw, {},
+                          [&]() { (void)lw.coerce_value(lw.lookup(env, nm)); });
     return run_target(t, ropts);
   };
 

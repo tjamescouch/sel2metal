@@ -37,7 +37,7 @@ Every backend is emitted from a single closed emitter (`msl_codegen.cpp`, `cuda_
 ## Quickstart
 
 ```sh
-# Build native macOS compiler + verify closed emitters, 48 unit suites, and sel conformance
+# Build native macOS compiler + verify closed emitters, the native unit suites, and sel conformance
 make -j8 && SEL2METAL_REQUIRE_GPU=1 make -j8 test
 
 # Solve optimization targets & print certified stationarity witnesses

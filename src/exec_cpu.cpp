@@ -1,5 +1,7 @@
 #include "exec_cpu.hpp"
+#include "ast.hpp"
 #include "rng_split.hpp"
+#include "subscripts.hpp"
 #include <Accelerate/Accelerate.h>
 #include <dispatch/dispatch.h>
 #include <algorithm>
@@ -30,6 +32,27 @@ constexpr size_t kParallelChunks = 8;
 
 bool g_cpu_parallel = true;
 bool g_cpu_free_early = true;
+
+// On while a graph is evaluated for its subscripts, not for its answer: a
+// solver's own steps may leave an axis on the way, as in sel.
+thread_local bool g_check_subscripts = false;
+
+struct CheckSubscripts {
+  bool was;
+  explicit CheckSubscripts(bool on) : was(g_check_subscripts) { g_check_subscripts = on; }
+  ~CheckSubscripts() { g_check_subscripts = was; }
+};
+
+void require_in_axis(const IRNode& n, const std::vector<double>& values) {
+  for (const auto& b : n.subscripts) {
+    for (double v : values) {
+      if (!(v >= static_cast<double>(-b.length) && v < static_cast<double>(b.length))) {
+        throw RefuseError(out_of_axis(b.where, v, b.axis, b.length));
+      }
+      if (v != std::floor(v)) throw RefuseError(not_whole(b.where, v));
+    }
+  }
+}
 
 template <class F>
 void for_chunks(size_t n, size_t work, F&& f) {
@@ -1077,6 +1100,7 @@ std::vector<std::vector<double>> eval_graph_internal(
       // what the node wrote, as against what it only renamed
       if (!scratch[idx].empty()) row.elements += static_cast<double>(scratch[idx].size());
     }
+    if (g_check_subscripts && !n.subscripts.empty()) require_in_axis(n, *ptrs[idx]);
     if (!g_cpu_free_early) continue;
     auto drop = [&](size_t h) {
       if (scratch[h].empty()) return;
@@ -1101,15 +1125,18 @@ std::vector<std::vector<double>> eval_graph_internal(
 
 }  // namespace
 
+bool is_known_input(const InputSpec& in) {
+  return !in.is_minibatch_index && in.name.rfind("__", 0) != 0 &&
+         static_cast<int64_t>(in.default_values.size()) == shape_numel(in.shape);
+}
+
 void fold_constants(IRGraph& g) {
   const size_t N = g.nodes.size();
   if (N == 0) return;
 
   std::unordered_map<ValueId, const std::vector<double>*> static_bind;
   for (const auto& inp : g.inputs) {
-    if (!inp.is_minibatch_index && inp.name.rfind("__", 0) != 0 &&
-        inp.value_id >= 0 && static_cast<size_t>(inp.value_id) < N &&
-        static_cast<int64_t>(inp.default_values.size()) == shape_numel(inp.shape)) {
+    if (inp.value_id >= 0 && static_cast<size_t>(inp.value_id) < N && is_known_input(inp)) {
       static_bind[inp.value_id] = &inp.default_values;
     }
   }
@@ -1251,6 +1278,119 @@ void fold_constants(IRGraph& g) {
     fn.op = OpKind::Const;
     fn.inputs.clear();
     fn.const_data = std::move(frontier_vals[i]);
+  }
+}
+
+namespace {
+
+struct ScanChecks {
+  std::map<size_t, ScanChecks> inside;   // by the node that is the recurrence
+  std::vector<size_t> settled;           // nodes whose subscripts were checked
+};
+
+// Evaluates what can be known of `g` from `bindings`, as far as its subscripts
+// need it, checks those and returns which nodes they are on. What a recurrence
+// carries may not be known; what each step computes from its number is.
+ScanChecks check_known(const IRGraph& g,
+                       const std::unordered_map<ValueId, const std::vector<double>*>& bindings) {
+  ScanChecks out;
+  const size_t N = g.nodes.size();
+  std::vector<char> needed(N, 0);
+  for (size_t i = N; i-- > 0;) {
+    const IRNode& n = g.nodes[i];
+    if (computes_subscript(n)) needed[i] = 1;
+    if (!needed[i]) continue;
+    for (ValueId in : n.inputs) needed[static_cast<size_t>(in)] = 1;
+  }
+  std::vector<std::vector<double>> scratch(N);
+  std::vector<const std::vector<double>*> ptrs(N, nullptr);
+  for (size_t i = 0; i < N; ++i) {
+    if (!needed[i]) continue;
+    const IRNode& n = g.nodes[i];
+    if (n.op == OpKind::Input || n.op == OpKind::Param) {
+      auto it = bindings.find(static_cast<ValueId>(i));
+      if (it != bindings.end()) ptrs[i] = it->second;
+    } else {
+      bool known = true;
+      for (ValueId in : n.inputs) known = known && ptrs[static_cast<size_t>(in)];
+      if (known) {
+        if (writes_every_element(n.op)) scratch[i].resize(static_cast<size_t>(shape_numel(n.shape)));
+        CheckSubscripts off(false);
+        eval_single_node(g, n, ptrs, bindings, scratch[i], ptrs[i]);
+      }
+      if (n.op == OpKind::Scan && computes_subscript(n)) {
+        const ScanSubgraph& sub = *n.scan_sub;
+        std::vector<ValueId> ids = sub.seq_in;
+        ids.insert(ids.end(), sub.cap_in.begin(), sub.cap_in.end());
+        const size_t M = sub.seq_in.size();
+        std::vector<double> window;            // what the step reads, once the run is known
+        if (known) window = *ptrs[static_cast<size_t>(n.inputs[0])];
+        for (int64_t s = 0; s < n.scan_steps; ++s) {
+          std::vector<std::vector<double>> rows(M);
+          std::unordered_map<ValueId, const std::vector<double>*> step;
+          if (known) step[sub.carry_in] = &window;
+          for (size_t k = 0; k < ids.size(); ++k) {
+            const std::vector<double>* v = ptrs[static_cast<size_t>(n.inputs[1 + k])];
+            if (!v) continue;
+            if (k < M) {
+              const auto len = static_cast<ptrdiff_t>(shape_numel(sub.graph->node(ids[k]).shape));
+              rows[k].assign(v->begin() + s * len, v->begin() + (s + 1) * len);
+              v = &rows[k];
+            }
+            step[ids[k]] = v;
+          }
+          out.inside[i] = check_known(*sub.graph, step);
+          if (known) {
+            const auto D = static_cast<ptrdiff_t>(n.scan_carry_dim);
+            window.erase(window.begin(), window.begin() + D);
+            window.insert(window.end(), ptrs[i]->begin() + s * D, ptrs[i]->begin() + (s + 1) * D);
+          }
+        }
+      }
+    }
+    if (ptrs[i] && !n.subscripts.empty()) {
+      require_in_axis(n, *ptrs[i]);
+      out.settled.push_back(i);
+    }
+  }
+  return out;
+}
+
+void clear_settled(IRGraph& g, const ScanChecks& done) {
+  for (size_t i : done.settled) g.nodes[i].subscripts.clear();
+  for (const auto& [i, inner] : done.inside) clear_settled(*g.nodes[i].scan_sub->graph, inner);
+}
+
+}  // namespace
+
+void settle_known_subscripts(IRGraph& g, bool data_may_change) {
+  std::unordered_map<ValueId, const std::vector<double>*> known;
+  for (const auto& in : g.inputs) {
+    if (!data_may_change && is_known_input(in)) known[in.value_id] = &in.default_values;
+  }
+  clear_settled(g, check_known(g, known));
+}
+
+void check_subscripts(const IRGraph& g, const ExecutionInputs& in) {
+  CheckSubscripts on(true);
+  // a minibatch is asked about whole passes, not only the rows it starts with
+  int64_t passes = 1;
+  for (const auto& s : g.inputs) {
+    const int64_t B = shape_numel(s.shape);
+    if (s.is_minibatch_index && B > 0) passes = std::max(passes, (s.dataset_rows + B - 1) / B);
+  }
+  ExecutionInputs at = in;
+  for (int64_t k = 0; k < passes; ++k) {
+    for (const auto& s : g.inputs) {
+      if (!s.is_minibatch_index) continue;
+      std::vector<double> rows(s.default_values.size());
+      for (size_t j = 0; j < rows.size(); ++j) {
+        rows[j] = static_cast<double>((k * static_cast<int64_t>(rows.size()) +
+                                       static_cast<int64_t>(j)) % s.dataset_rows);
+      }
+      at.inputs[s.name] = std::move(rows);
+    }
+    (void)execute_ir_cpu(g, at);
   }
 }
 

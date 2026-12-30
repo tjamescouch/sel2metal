@@ -134,6 +134,13 @@ struct ScanSubgraph {
   std::vector<ValueId> d_cap_out;
 };
 
+// A subscript of the program: the node's values must lie in -length .. length - 1.
+struct SubscriptBound {
+  std::string where;       // as the program writes it: `v[2 i]`
+  int axis = 0;            // of the indexed tensor, counted from 0
+  int64_t length = 0;
+};
+
 struct IRNode {
   ValueId id = -1;
   OpKind op = OpKind::Const;
@@ -157,6 +164,8 @@ struct IRNode {
   int scan_num_seqs = 0;          // M
   int scan_num_caps = 0;          // C
   std::shared_ptr<ScanSubgraph> scan_sub;
+
+  std::vector<SubscriptBound> subscripts;  // until judge_subscripts has settled them
 };
 
 struct ChebFuncMeta {
@@ -262,6 +271,19 @@ enum class TaskKind {
   Saddle,     // Two-player min-max saddle problem (`@[x] ^[y] f(x, y)`)
 };
 
+// A selection inside this target (`x^2 + (max[y: R] ...)`). It is solved inside
+// the graph by a rule that is exact only where its objective is quadratic and
+// has an optimum. The graph below evaluates that objective around the answer
+// the rule gave, so that the solver can check both before it claims anything.
+struct InnerSelectionCheck {
+  std::string label;       // as the program writes it
+  std::string delta_name;  // Input: the step away from the inner answer, of `item` shape
+  Shape item;
+  int value_out = -1;      // graph outputs: the inner objective, minimised, one a batch row,
+  int point_out = -1;      // the inner answer, [batch, item],
+  int grad_out = -1;       // and d(sum of values)/d(point); -1 where the body has a recurrence
+};
+
 struct CompiledTarget {
   std::string name;
   TaskKind kind = TaskKind::Evaluate;
@@ -288,6 +310,17 @@ struct CompiledTarget {
 
   // For TaskKind::Saddle: params[0..num_outer_params-1] belong to outer player, rest to inner player
   size_t num_outer_params = 0;
+
+  // Selections inside this one, with the graph that checks them; its params are
+  // val_grad_graph's, in the same order. `inner_uncheckable` names one that
+  // cannot be reached from outside (it sits inside a recurrence's step).
+  IRGraph inner_check_graph;
+  std::vector<InnerSelectionCheck> inner_checks;
+  std::string inner_uncheckable;
+
+  // The subscripts whose values depend on the unknowns, evaluated at the answer
+  // (subscripts.hpp); its params are val_grad_graph's. Empty for nearly all targets.
+  IRGraph subscript_graph;
 
   // For `via rule(step)`: one compiled step IRGraph per decision parameter + number of state tensors
   int rule_num_states = 0;
