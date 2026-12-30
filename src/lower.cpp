@@ -1332,6 +1332,7 @@ class Lowerer {
 
   // Published tensors stored as host TensorData so they materialize fresh in any target IRGraph!
   std::unordered_map<std::string, TensorData> published_tensors;
+  std::unordered_map<std::string, std::vector<std::string>> solved_unknowns;  // by selection name
 
   LVal lookup_with_published(const LEnvPtr& env, const std::string& name) {
     if (env->has(name)) return lookup(env, name);
@@ -4667,7 +4668,39 @@ class Lowerer {
         expr->v);
   }
 
+  // After h = @[w: R] ..., `h.w` reads like the w of h, but '.' is the dot
+  // product and h already is w: the answer would be w^2.
+  void refuse_member_access(const EBinOp& node, const LEnvPtr& env) {
+    const Expr* l = node.left.get();
+    const Expr* r = node.right.get();
+    while (true) {  // the name just before the dot: 2 h.w, x*h.w
+      if (auto* a = std::get_if<EApp>(&l->v)) l = a->arg.get();
+      else if (auto* n = std::get_if<ENeg>(&l->v)) l = n->expr.get();
+      else if (auto* b = std::get_if<EBinOp>(&l->v); b && b->op != "^" && b->op != "**") l = b->right.get();
+      else break;
+    }
+    while (true) {  // and just after it: h.w^2, h.w[0]
+      if (auto* a = std::get_if<EApp>(&r->v)) r = a->fn.get();
+      else if (auto* i = std::get_if<EIndex>(&r->v)) r = i->base.get();
+      else if (auto* c = std::get_if<ECall>(&r->v)) r = c->fn.get();
+      else if (auto* b = std::get_if<EBinOp>(&r->v)) r = b->left.get();
+      else break;
+    }
+    auto* h = std::get_if<EName>(&l->v);
+    auto* w = std::get_if<EName>(&r->v);
+    if (!h || !w || env->has(w->id)) return;
+    auto it = solved_unknowns.find(h->id);
+    if (it == solved_unknowns.end() ||
+        std::find(it->second.begin(), it->second.end(), w->id) == it->second.end()) {
+      return;
+    }
+    throw RefuseError("'" + h->id + "." + w->id + "' is the dot product of '" + h->id + "' and '" +
+                      w->id + "', not the '" + w->id + "' that '" + h->id + "' solved for: write '" +
+                      w->id + "' for that");
+  }
+
   LVal eval_binop(const EBinOp& node, const LEnvPtr& env) {
+    if (node.op == ".") refuse_member_access(node, env);
     if ((node.op == "^" || node.op == "**")) {
       if (auto* nm = std::get_if<ENorm>(&node.left->v)) {
         if (!nm->sub.has_value()) {
@@ -6430,7 +6463,31 @@ class Lowerer {
     auto sel_env = sv.env->child();
 
     auto declare_binds = [&](const std::vector<BindPtr>& binds, bool is_outer) {
+      std::set<std::string> declared;
       for (const auto& b : binds) {
+        // @[w: R, w >= 1]: a relation on an unknown already declared here bounds
+        // it; anything else that names it again would be a second unknown
+        bool again = false;
+        std::visit(
+            [&](const auto& bn) {
+              if constexpr (requires { bn.name; }) {
+                again = !declared.insert(bn.name).second;
+                using BT = std::decay_t<decltype(bn)>;
+                if (again && !(std::is_same_v<BT, BindRel> && named_var_slots.count(bn.name) &&
+                               !cheb_fns.count(bn.name))) {
+                  throw RefuseError("'" + bn.name + "' is named twice in the binder of '" + name +
+                                    "': only a bound on it, such as " + bn.name +
+                                    " >= 1, can follow its declaration, and only if it is a number or a tensor");
+                }
+                if constexpr (std::is_same_v<BT, BindRel>) {
+                  if (again && bn.type) {
+                    throw RefuseError("'" + bn.name + "' is given a type twice in the binder of '" +
+                                      name + "'");
+                  }
+                }
+              }
+            },
+            b->v);
         std::visit(
             [&](const auto& bn) {
               using BT = std::decay_t<decltype(bn)>;
@@ -6573,6 +6630,12 @@ class Lowerer {
                   hi = cval;
                 } else {
                   throw RefuseError("unsupported binder relation '" + bn.op + "'");
+                }
+                if (again) {
+                  SlotDef& slot = *named_var_slots.at(bn.name);
+                  slot.lo = std::max(slot.lo, lo);
+                  slot.hi = std::min(slot.hi, hi);
+                  return;
                 }
                 auto slot = std::make_shared<SlotDef>();
                 slot->name = bn.name;
@@ -7117,6 +7180,7 @@ class Lowerer {
           TensorData{solved_params[i].shape, solved_params[i].values};
     }
 
+    solved_unknowns[sel_name] = meta.outer_var_names;
     // Publish each outer named variable/Chebyshev function into `published_*` fallback scope!
     std::vector<LVal> outer_vals;
     for (const auto& vname : meta.outer_var_names) {
