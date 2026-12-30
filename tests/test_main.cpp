@@ -3785,7 +3785,7 @@ void test_emit_refuses_a_subscript_it_cannot_check() {
       CHECK(cli("emit", body, to).first == 0);
     }
   }
-  CHECK(cli("run", "a[i: 0..1] = v[at[i]]", "--backend cpu").first == 0);
+  CHECK(cli("run", "a[i: 0..1] = v[at[i]]", "").first == 0);
   std::filesystem::remove_all(dir);
 }
 
