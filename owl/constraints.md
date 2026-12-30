@@ -16,7 +16,7 @@ stack, single-emitter closure, refusal discipline, precision, and hygiene rules 
 
 ## explicit refusals and no silent fallbacks
 
-- throw `RefuseError` naming the exact construct whenever a builtin, type, constraint, discretization basis, solver, `via` option, precision, or hardware backend is unsupported; never drop a constraint or option silently [partial: an `st` on the inner player of a min-max game is dropped, see [runtimes-and-solvers](components/runtimes-and-solvers.md)]
+- throw `RefuseError` naming the exact construct whenever a builtin, type, constraint, discretization basis, solver, `via` option, precision, or hardware backend is unsupported; never drop a constraint or option silently
 - never fall back silently from an explicitly requested GPU backend (`metal-*`, `cuda-*`, `webgpu-f32`, or `FORCE_GPU=1`) to CPU execution
 - run on the backend named by `--backend` or refuse; never substitute another one
 - fail immediately when `SEL2METAL_REQUIRE_GPU=1` or `SEL2METAL_REQUIRE_WEBGPU=1` is set and no hardware GPU adapter is available [partial: only the test suite reads `SEL2METAL_REQUIRE_WEBGPU`; `sel2metal run` ignores it, and a software WebGPU adapter counts as hardware]

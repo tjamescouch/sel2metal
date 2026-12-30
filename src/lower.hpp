@@ -28,6 +28,9 @@ struct LowerOptions {
   // memory on multi-GiB runs. Only for a caller that will not use the DataMap again
   // (the CLI). Off by default: a library caller keeps its data intact.
   bool release_input_data = false;
+  // The compiled program is handed out and given its named data when it runs
+  // (`sel2metal emit`): a subscript may not rely on the values given here.
+  bool data_may_change = false;
   // Planted-bug hooks for THESIS.md T4 falsifiability tests (defaults are 1.0 / 0 = exact):
   double vjp_sign_scale = 1.0;
   double softmax_temp_scale = 1.0;

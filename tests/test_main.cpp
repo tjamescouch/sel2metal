@@ -17,6 +17,7 @@
 #include "prelude.hpp"
 #include "printer.hpp"
 #include "solvers.hpp"
+#include "subscripts.hpp"
 
 #include <Accelerate/Accelerate.h>
 #include <algorithm>
@@ -34,6 +35,8 @@
 #else
 #include <unistd.h>
 #endif
+#include <sys/wait.h>
+#include <unistd.h>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -3230,6 +3233,284 @@ void test_review_findings_agree_with_sel() {
                 "min-max game"));
 }
 
+// What a one-line program reports: its status, or "refused" with the reason.
+struct Verdict {
+  std::string status, why;
+  TargetResult result;
+  bool certified() const {
+    return status == "stationary" || status == "evaluated" || status == "eigen" || status == "root";
+  }
+};
+
+Verdict verdict_of(const std::string& src, const std::string& name, EvalBackend be) {
+  LowerOptions lo;
+  lo.target_name = name;
+  RunOptions ro;
+  ro.backend = be;
+  Verdict v;
+  try {
+    v.result = execute_sel_program(src, {}, lo, ro).at(0);
+    v.status = v.result.status;
+  } catch (const RefuseError& e) {
+    v.status = "refused";
+    v.why = e.what();
+  }
+  return v;
+}
+
+std::vector<EvalBackend> cpu_and_metal() {
+  std::vector<EvalBackend> all = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) {
+    all.push_back(EvalBackend::MetalDF64);
+    all.push_back(EvalBackend::MetalF32);
+  }
+  return all;
+}
+
+// A quadratic a x^2 + b y^2 + c x y + d x + e y, and in closed form its maximum
+// over y in [lo, hi]: the referee for the games and inner selections below. It
+// shares nothing with the compiler.
+struct QuadGame {
+  double a, b, c, d, e;
+  double lo = -HUGE_VAL, hi = HUGE_VAL;
+  double f(double x, double y) const { return a * x * x + b * y * y + c * x * y + d * x + e * y; }
+  // false where there is no maximum
+  bool best_reply(double x, double& y) const {
+    const double slope = c * x + e;
+    if (b < 0.0) {
+      y = std::min(hi, std::max(lo, -slope / (2.0 * b)));
+      return true;
+    }
+    const bool lo_ok = std::isfinite(lo), hi_ok = std::isfinite(hi);
+    if (b == 0.0 && std::abs(slope) < 1e-6) {
+      y = lo_ok ? lo : (hi_ok ? hi : 0.0);
+      return true;
+    }
+    if (b > 0.0 && !(lo_ok && hi_ok)) return false;
+    if (b == 0.0 && !(slope > 0.0 ? hi_ok : lo_ok)) return false;
+    if (!lo_ok) y = hi;
+    else if (!hi_ok) y = lo;
+    else y = f(x, lo) > f(x, hi) ? lo : hi;
+    return true;
+  }
+  bool phi(double x, double& v) const {
+    double y = 0.0;
+    if (!best_reply(x, y)) return false;
+    v = f(x, y);
+    return true;
+  }
+  // empty when (x, value) is an answer of min over x of max over y
+  std::string fault(double x, double value, double tol) const {
+    double at = 0.0;
+    if (!phi(x, at)) return "the inner problem has no maximum";
+    if (std::abs(value - at) > tol * (1.0 + std::abs(at))) return "not the inner maximum";
+    for (double dx : {-0.05, 0.05}) {
+      double v = 0.0;
+      if (phi(x + dx, v) && v < at - tol * (1.0 + std::abs(at))) return "x is not a minimum";
+    }
+    return "";
+  }
+};
+
+std::string coef(double v) {
+  std::ostringstream o;
+  o << "(" << v << ")";
+  return o.str();
+}
+std::string quad_src(const QuadGame& q) {
+  return coef(q.a) + "*x^2 + " + coef(q.b) + "*y^2 + " + coef(q.c) + "*x*y + " + coef(q.d) +
+         "*x + " + coef(q.e) + "*y";
+}
+
+// A min-max answer is `stationary` only when the inner player has no better
+// reply and the outer one no better move. The gradient alone said so for the
+// x-maximum of 0 - x^2 - y^2, and an `st` written inside the inner selection
+// was not read at all.
+void test_a_min_max_answer_is_certified_only_where_it_is_one() {
+  for (EvalBackend be : cpu_and_metal()) {
+    const bool f32 = be == EvalBackend::MetalF32;
+    const double tol = f32 ? 1e-3 : 1e-6;
+    auto run = [&](const std::string& body) { return verdict_of("f = " + body + "\n", "f", be); };
+    auto not_certified = [&](const std::string& body) {
+      const Verdict v = run(body);
+      if (v.certified()) std::cout << "    certified wrongly: " << body << "\n";
+      return !v.certified();
+    };
+
+    // the bound of an inner `st` holds
+    auto inner = run("@[x: R] ^[y: R] (x + 1)^2 - (y - 1)^2 st y <= 0");
+    CHECK(inner.status == "stationary");
+    CHECK_NEAR(inner.result.params[0].values[0], -1.0, tol);
+    CHECK_NEAR(inner.result.params[1].values[0], 0.0, tol);
+    // started on the minimum of its own problem, the inner player goes to the far bound
+    auto far = run("@[x: R] (^[y >= -1] x^2 + y^2) st y <= 2");
+    CHECK(far.status == "stationary");
+    CHECK_NEAR(far.result.params[1].values[0], 2.0, tol);
+    CHECK_NEAR(far.result.objective, 4.0, 5.0 * tol);
+    // bounds that leave nothing, and an inner player with no best reply
+    CHECK(not_certified("@[x: R] (^[y >= 2] x^2 - y^2 + x*y) st y <= 1"));
+    CHECK(not_certified("@[x: R] ^[y: R] 0 - x^2 - y^2"));
+    CHECK(not_certified("@[x: R] ^[y: R] x^2 + y^2"));
+    CHECK(not_certified("@[x: R] ^[y: R] exp(0 - x) - y^2"));
+    CHECK(not_certified("max[x: R] min[y: R] 0 - x^2 - y^2"));
+    // a best reply that moves with x: phi(x) = x^2, though f(., 0) has a maximum there
+    auto moves = run("@[x: R] ^[y: R] 4*x*y - x^2 - 2*y^2");
+    CHECK(moves.status == "stationary");
+    CHECK_NEAR(moves.result.params[0].values[0], 0.0, tol);
+    auto turned = run("max[x: R] min[y: R] 2*x*y - x^2 + y^2 + 2*x");
+    CHECK(turned.status == "stationary");
+    CHECK_NEAR(turned.result.objective, 0.5, tol);
+  }
+
+  // A better reply far from the answer, in a box much wider than the answer is
+  // large. Only the scan can find these: the probes around y = 0 step over them.
+  auto best_reply = [&](const std::string& body, double want, EvalBackend be) {
+    const Verdict v = verdict_of("f = " + body + "\n", "f", be);
+    const bool ok = !v.certified() ||
+                    std::abs(v.result.objective - want) <= (be == EvalBackend::MetalF32 ? 1e-3 : 1e-6) * (1.0 + want);
+    if (!ok) std::cout << "    " << body << "    certified at " << v.result.objective << ", best " << want << "\n";
+    return ok;
+  };
+  for (EvalBackend be : cpu_and_metal()) {
+    CHECK(best_reply("@[x: R] (^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-500)/30)^2)) st y >= 0, y <= 1000", 2.0, be));
+    CHECK(best_reply("@[x: R] (^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-50)/10)^2)) st y >= 0, y <= 100", 2.0, be));
+    // no bounds: the scan near the answer
+    CHECK(best_reply("@[x: R] ^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-5)/0.3)^2)", 2.0, be));
+  }
+  // 0.45: no point of the scan is above the answer there, but a climb from one is
+  for (const char* w : {"0.45", "1", "3", "10", "100", "300"}) {
+    const double at0 = std::exp(-std::pow(500.0 / std::stod(w), 2));
+    CHECK(at0 < 0.07);
+    CHECK(best_reply(std::string("@[x: R] (^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-500)/") + w +
+                     ")^2)) st y >= 0, y <= 1000", 2.0, EvalBackend::CpuRef));
+  }
+  {
+    double best = 0.0;  // max over [0, 200] of 0.01 y sin y + exp(-y)
+    for (int k = 0; k <= 2000000; ++k) {
+      const double y = 1e-4 * k;
+      best = std::max(best, 0.01 * y * std::sin(y) + std::exp(-y));
+    }
+    CHECK(best_reply("@[x: R] (^[y: R] x^2 + 0.01*y*sin(y) + exp(0-y)) st y >= 0, y <= 200", best,
+                     EvalBackend::CpuRef));
+  }
+  // two inner unknowns: random points of the whole box
+  CHECK(best_reply("@[x: R] (^[y: [2]] x^2 + exp(0-(y . y)) + 2*exp(0-((y[0]-50)^2 + (y[1]-50)^2)/900)) "
+                   "st y >= 0, y <= 100", 2.0, EvalBackend::CpuRef));
+
+  // what a game cannot take is refused by name
+  auto refused = [&](const std::string& src, const std::string& saying) {
+    const Verdict v = verdict_of(src, "f", EvalBackend::CpuRef);
+    const bool ok = v.status == "refused" && v.why.find(saying) != std::string::npos;
+    if (!ok) std::cout << "    " << src << "    gave " << v.status << " " << v.why << "\n";
+    return ok;
+  };
+  CHECK(refused("f = @[x: R] ^[y: R] x^2 - y^2 + x*y st y <= x\n", "y <= x"));
+  CHECK(refused("f = @[x: R] ^[y: R] x^2 - y^2 st x >= 2\n", "x >= 2"));
+  CHECK(refused("f = @[x: R] ^[y: [2]] x^2 - y . y st y[0] >= 1\n", "y[0] >= 1"));
+  CHECK(refused("f = @[x: R] ^[y: R] x^2 - y^2 st y >= 2, y <= 1\n", "leave it no value"));
+  CHECK(refused("f = @[x: R] ^[y: R] x*y + ?w^2\n", "?w"));
+  CHECK(refused("f = @[x: R] ^[x: R] (x - 1)^2\n", "rename one"));
+  CHECK(refused("f = @[x: R] ^[y: R] x^2 - y^2\nf via gda(0.05, 50) >> eg(0.05, 50)\n", "not a chain"));
+  CHECK(refused("f = @[x: R] ^[y: R] x^2 - y^2\nf via eg(0.05, 50) seeds 0..2\n", "one seed"));
+  // a bound that is no number, or that is another unknown
+  CHECK(refused("z = 0/0\nf = @[x: R] (x - 1)^2 st x >= z\n", "not a number"));
+  CHECK(refused("x = 5\nf = @[x: R, y >= x] x^2 + y^2\n", "'x' is an unknown here"));
+
+  // Generated games against the referee.
+  std::mt19937_64 rng(20261229);
+  std::uniform_real_distribution<double> u(-3.0, 3.0);
+  auto tenth = [&]() { return std::round(10.0 * u(rng)) / 10.0; };
+  int certified = 0;
+  for (int k = 0; k < 150; ++k) {
+    QuadGame q{tenth(), tenth(), tenth(), tenth(), tenth()};
+    if (k % 5 == 0) q.b = 0.0;
+    std::string st;
+    const int shape = k % 4;
+    if (shape == 1 || shape == 3) {
+      q.hi = tenth();
+      st = "y <= " + coef(q.hi);
+    }
+    if (shape == 2 || shape == 3) {
+      q.lo = (shape == 3 ? q.hi : tenth()) - 1.5;
+      st += (st.empty() ? "" : ", ") + ("y >= " + coef(q.lo));
+    }
+    const bool inside = k % 3 != 0;
+    std::string src = "f = @[x: R] (^[y: R] " + quad_src(q);
+    if (st.empty()) src += ")\n";
+    else src += inside ? " st " + st + ")\n" : ") st " + st + "\n";
+    const Verdict v = verdict_of(src, "f", EvalBackend::CpuRef);
+    if (!v.certified()) continue;
+    ++certified;
+    const double x = v.result.params[0].values[0], y = v.result.params[1].values[0];
+    std::string fault = q.fault(x, v.result.objective, 1e-6);
+    if (y < q.lo - 1e-9 || y > q.hi + 1e-9) fault = "y is out of its bounds";
+    if (!fault.empty()) std::cout << "    " << src << "    at x = " << x << ", y = " << y << ": " << fault << "\n";
+    CHECK(fault.empty());
+  }
+  std::cout << "    " << certified << " of 150 generated games certified, all of them right\n";
+  CHECK(certified >= 30);
+}
+
+// A selection inside an expression is solved by a rule that is exact for a
+// quadratic with an optimum. Elsewhere it is refused; it used to give a number.
+void test_a_selection_inside_another_is_certified_only_where_solved() {
+  for (EvalBackend be : cpu_and_metal()) {
+    const double tol = be == EvalBackend::MetalF32 ? 1e-3 : 1e-7;
+    auto refused = [&](const std::string& src, const char* saying) {
+      const Verdict v = verdict_of(src, "f", be);
+      const bool ok = v.status == "refused" && v.why.find(saying) != std::string::npos;
+      if (!ok) std::cout << "    " << src << "    gave " << v.status << " " << v.why << "\n";
+      return ok;
+    };
+    CHECK(refused("f = 1 + (max[y: R] y^2)\n", "max[y]"));
+    CHECK(refused("f = 3 + (min[y: R] y^4 - y)\n", "min[y]"));
+    CHECK(refused("f = @[x: R] x^2 + (max[y: R] x*y + y^2)\n", "max[y]"));
+    CHECK(refused("f = @[x: R] (x - 1)^2 + (min[y: R] (y - 2)^4 + x*y)\n", "min[y]"));
+    CHECK(refused("f = @[x: R] (x - 1)^2 + (min[y: R] y)\n", "min[y]"));
+    // quadratic on one side of the answer, or near it, and not further out
+    for (const char* inner : {"0 - y^2 + 6*relu(y - 1.2)", "0 - y^2 + 6*relu(0 - y - 1.2)",
+                              "max(0 - y^2, 3 - (y - 4)^2)", "max(0 - y^2, 3 - (y + 4)^2)",
+                              "0 - y^2 + 20*exp(0 - 2*(y - 3)^2)", "0 - y^2 + 20*exp(0 - 2*(y + 3)^2)",
+                              "0 - y^2 + 3*relu(y - 200)^2", "0 - y^2 + 3*relu(0 - y - 200)^2"}) {
+      CHECK(refused(std::string("f = 1 + (max[y: R] ") + inner + ")\n", "max[y]"));
+      CHECK(refused(std::string("f = @[x: R] (x - 1)^2 + (max[y: R] ") + inner + ")\n", "max[y]"));
+    }
+    CHECK(refused("f = 1 + (min[y: R] 1.27*y^2 - 1.71*relu(y - 1.48)^2)\n", "min[y]"));
+    for (const char* side : {"y[0] - 1.2", "0 - y[0] - 1.2", "y[1] - 1.2", "0 - y[1] - 1.2",
+                             "y[0] + y[1] - 1.2", "0 - y[0] - y[1] - 1.2"}) {
+      CHECK(refused(std::string("f = 1 + (max[y: [2]] 0 - y[0]^2 - y[1]^2 + 6*relu(") + side + "))\n",
+                    "max[y]"));
+    }
+    CHECK(refused("f = @[x: R] ((@[y: [2]] y[0]*y[1] + x*y[0]) . [1, 1]) + x^2\n", "argmin[y]"));
+
+    auto ok = verdict_of("f = @[x: R] (x - 1)^2 + (min[y: [2]] (y[0] - x)^2 + 3 y[1]^2 + y[1])\n", "f", be);
+    CHECK(ok.status == "stationary");
+    CHECK_NEAR(ok.result.params[0].values[0], 1.0, tol);
+    CHECK_NEAR(ok.result.objective, -1.0 / 12.0, tol);
+    auto value = verdict_of("f = 1 + (max[y: R] 3 y - y^2)\n", "f", be);
+    CHECK(value.status == "evaluated");
+    CHECK_NEAR(value.result.value[0], 3.25, tol);
+  }
+
+  std::mt19937_64 rng(7);
+  std::uniform_real_distribution<double> u(-3.0, 3.0);
+  auto tenth = [&]() { return std::round(10.0 * u(rng)) / 10.0; };
+  int certified = 0;
+  for (int k = 0; k < 80; ++k) {
+    QuadGame q{tenth(), tenth(), tenth(), tenth(), tenth()};
+    // `0 +` keeps it an expression with a selection inside, not a game
+    const std::string src = "f = @[x: R] 0 + (max[y: R] " + quad_src(q) + ")\n";
+    const Verdict v = verdict_of(src, "f", EvalBackend::CpuRef);
+    if (!v.certified()) continue;
+    ++certified;
+    const std::string fault = q.fault(v.result.params[0].values[0], v.result.objective, 1e-6);
+    if (!fault.empty()) std::cout << "    " << src << "    " << fault << "\n";
+    CHECK(fault.empty());
+  }
+  std::cout << "    " << certified << " of 80 generated inner selections certified, all of them right\n";
+  CHECK(certified >= 15);
+}
+
 void test_a_real_subscript_is_refused_as_in_sel() {
   auto run = [](const std::string& body, const char* name) {
     LowerOptions lo;
@@ -3249,7 +3530,24 @@ void test_a_real_subscript_is_refused_as_in_sel() {
   CHECK(refused("a = v[4 / 2]\n", "a"));
   CHECK(refused("a[k: 0..4] = v[floor(k / 2) + 0.5]\n", "a"));
   CHECK(refused("f = @[x: R] (x - 2.2)^2 + v[x]\n", "f"));
+  // the entries of an array decide too, and one real entry makes the array real
+  CHECK(refused("ix = [0.0, -2.6, 1.0]\na = v[ix]\n", "a"));
+  CHECK(refused("ix = [0, 1.5]\na = v[ix[0]]\n", "a"));
+  CHECK(refused("ix = [0.0, 1.0]\na[i: 0..1] = v[ix[i]]\n", "a"));
+  // data is float64 whatever it holds: there the values decide
+  DataMap data;
+  data["at"] = TensorData{{3}, {0.0, -2.6, 1.0}};
+  auto on_data = [&](const std::string& body) {
+    LowerOptions lo;
+    lo.target_name = "a";
+    return execute_sel_program("v[i: 0..40] = 10 i\n" + body, data, lo, cpu_run_opts()).at(0).value;
+  };
+  CHECK_THROWS(RefuseError, on_data("a = v[at]\n"));
+  CHECK_THROWS(RefuseError, on_data("a[i: 0..1] = v[at[i]]\n"));
+  CHECK_THROWS(RefuseError, on_data("a = v[at[1]]\n"));
+  CHECK(on_data("a = v[floor(at)]\n") == (std::vector<double>{0, 380, 10}));
   // whole subscripts, and ones the program rounded itself, are as before
+  CHECK(run("ix = [0, -2, 1]\na = v[ix]\n", "a").value == (std::vector<double>{0, 390, 10}));
   auto values = [&](const std::string& body) { return run(body, "a").value; };
   CHECK(values("a[k: 0..4] = v[floor(k / 2)]\n") == (std::vector<double>{0, 0, 10, 10, 20}));
   CHECK(values("a[k: 0..4] = v[2 floor(k / 2)]\n") == (std::vector<double>{0, 0, 20, 20, 40}));
@@ -3257,6 +3555,302 @@ void test_a_real_subscript_is_refused_as_in_sel() {
   CHECK(values("a[k: 0..4] = v[2^k]\n") == (std::vector<double>{10, 20, 40, 80, 160}));
   CHECK(values("a[k: 0..4] = v[mod(k, 3)]\n") == (std::vector<double>{0, 10, 20, 0, 10}));
   CHECK(values("a[k: 0..4] = v[k + 1]\n") == (std::vector<double>{10, 20, 30, 40, 50}));
+}
+
+// Kernels hold an index inside its axis, so v[2 i] past the end gave the last
+// entry; sel raises (sel #66). The message is sel's.
+void test_a_subscript_outside_its_axis_is_refused() {
+  const std::string head = "v = [1.0, 2.0, 3.0]\nidx = [0, 1, 5]\nA = [[1.0, 2.0], [3.0, 4.0]]\n";
+  std::vector<EvalBackend> all = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) {
+    all.push_back(EvalBackend::MetalF32);
+    all.push_back(EvalBackend::MetalDF64);
+  }
+  if (cuda_gpu_available()) all.push_back(EvalBackend::CudaF64);
+  auto run = [&](const std::string& body, EvalBackend be) {
+    RunOptions ro = cpu_run_opts();
+    ro.backend = be;
+    return execute_sel_program(head + body + "\n", {}, target_opts("a"), ro).at(0);
+  };
+  auto says = [&](const std::string& body, EvalBackend be) -> std::string {
+    try {
+      (void)run(body, be);
+    } catch (const RefuseError& e) {
+      return e.what();
+    }
+    return "(accepted)";
+  };
+  auto outside = [](const std::string& where, const std::string& index, int axis, int n) {
+    return where + ": index " + index + " is out of bounds for axis " + std::to_string(axis) +
+           ", which has " + std::to_string(n) + " entries";
+  };
+  for (EvalBackend be : all) {
+    // known before anything runs
+    CHECK(says("a[i: 0..2] = v[2 i]", be) == outside("v[2 i]", "4", 0, 3));
+    CHECK(says("a[i: 0..2] = v[idx[i]]", be) == outside("v[idx[i]]", "5", 0, 3));
+    CHECK(says("a = v[idx]", be) == outside("v[idx]", "5", 0, 3));
+    CHECK(says("a[i] = v[i] v[3 - i]", be) == outside("v[3 - i]", "3", 0, 3));
+    CHECK(says("a[i: 0..2] = +[j: 0..2] v[i + j]", be) == outside("v[i + j]", "3", 0, 3));
+    CHECK(says("a[i: 0..1] = A[0, 2 i]", be) == outside("A[0, 2 i]", "2", 1, 2));
+    CHECK(says("a = +[i: 0..1] A[i, 2 i]", be) == outside("A[i, 2 i]", "2", 1, 2));
+    CHECK(says("a[i: 0..1] = v[0 - 4 (i + 1)]", be) == outside("v[0 - 4 (i + 1)]", "-4", 0, 3));
+    CHECK(says("a = v[5]", be) == outside("v[5]", "5", 0, 3));
+    CHECK(says("a = v[floor(0 / 0)]", be) == outside("v[floor(0 / 0)]", "nan", 0, 3));
+    CHECK(says("a = 0 * v[idx[2]]", be) == outside("v[idx[2]]", "5", 0, 3));
+    CHECK(says("b[i: 0..1] = v[2 i]\na = b[idx]", be) == outside("b[idx]", "5", 0, 2));
+    CHECK(says("a = E[p ~ data(v)] v[floor(p)]", be) == outside("v[floor(p)]", "3", 0, 3));
+    // k - 3 floor(k / 3) is 4 at 1e17 in float64
+    CHECK(says("k = [1e17]\na[i: 0..0] = v[floor(mod(k[i], 3))]", be) ==
+          outside("v[floor(mod(k[i], 3))]", "4", 0, 3));
+    CHECK(run("k = [100000.0]\na[i: 0..0] = v[floor(mod(k[i], 3))]", be).value == (std::vector<double>{2}));
+    CHECK(says("a = v[1..3]", be) == "v[1..3]: the slice 1..3 runs past axis 0, which has 3 entries");
+    // in a recurrence, from the step's number and from what it carries
+    CHECK(says("a[0] = 0.0\na[t: 0..3] = a[t-1] + v[2 t]", be) == outside("v[2 t]", "4", 0, 3));
+    CHECK(says("a[0] = 0.0\na[t: 0..3] = a[t-1] + v[t - 5]", be) == outside("v[t - 5]", "-4", 0, 3));
+    CHECK(says("a[0] = 0.0\na[t: 0..3] = a[t-1] + v[floor(a[t-1])]", be) ==
+          outside("v[floor(a[t - 1])]", "3", 0, 3));
+    // in a recurrence written out for a derivative: read from outside the step, and in a
+    // recurrence inside it, where the first step is in range and the second is not
+    const std::string outer = "h(u, y) = x[2] where\n  x[0] = y\n  x[t: 0..2] = x[t-1]*y + v[u]\n"
+                              "f(y) = h(floor(y), y)\n";
+    CHECK(says(outer + "a = f'(4.0)", be) == outside("v[u]", "4", 0, 3));
+    CHECK_NEAR(run(outer + "a = f'(2.0)", be).value[0], 15.0, 1e-4);
+    auto nested = [](const std::string& stride) {
+      return "t100[k: 0..100] = 1.0 k\ng(p, y) = w[70] where\n  w[0] = y\n"
+             "  w[s: 0..70] = w[s-1]*0.5 + t100[" + stride + "*p + s]\n"
+             "f(y) = x[2] where\n  x[0] = y\n  x[t: 0..2] = x[t-1]*y + g(t, y)\na = f'(2.0)";
+    };
+    CHECK(says(nested("16"), be) == outside("t100[16 * p + s]", "101", 0, 101));
+    CHECK_NEAR(run(nested("15"), be).value[0], 180.0, 1e-3);
+    // inside a solve
+    CHECK(says("a = @[x: R] (x - 1)^2 + +[i: 0..2] v[2 i]", be) == outside("v[2 i]", "4", 0, 3));
+    CHECK(says("a = @[x: R] (x - 1)^2 st x >= +[i: 0..2] v[2 i]", be) ==
+          outside("v[2 i]", "4", 0, 3));
+    CHECK(says("g(x) = @[z: R] (z - x)^2 + +[i: 0..2] v[2 i]\na = @[x: R] (g(x) - 1)^2", be) ==
+          outside("v[2 i]", "4", 0, 3));
+    // and only at the answer, where it follows the unknown
+    CHECK(says("a = @[x: R] (x - 5)^2 + v[floor(x)]", be) == outside("v[floor(x)]", "5", 0, 3));
+    CHECK(says("a = @[x: R] (x - 1.5)^2 st x + 0 * v[floor(x) + 5] = 1.5", be) ==
+          outside("v[floor(x) + 5]", "6", 0, 3));
+    const std::string loop =
+        "cost(u) = x[3]^2 + 0.1 (u . u)\n  where x[t: 0..3] = 0.9 x[t-1] + u[t - 1] + "
+        "0 * v[floor(x[t-1] + K)]\n        x[0] = 1\na = @[u: [3]] cost(u)";
+    CHECK(says("K = 9\n" + loop, be) == outside("v[floor(x[t - 1] + K)]", "10", 0, 3));
+
+    // what is in range runs as before, counted from the end below zero
+    CHECK(run("a[i: 0..1] = v[2 i]", be).value == (std::vector<double>{1, 3}));
+    CHECK(run("a[i: 0..2] = v[0 - i]", be).value == (std::vector<double>{1, 3, 2}));
+    CHECK(run("a = +[i: 1..3] v[3 - i]", be).value == (std::vector<double>{6}));
+    CHECK(run("a[0] = 0.0\na[t: 0..3] = a[t-1] + v[t - 2]", be).value ==
+          (std::vector<double>{0, 3, 4, 6}));
+    CHECK_NEAR(run("a = @[x: R] (x - 1.5)^2 + v[floor(x)]", be).params[0].values[0], 1.5, 1e-4);
+    CHECK_NEAR(run("a = @[x: R] (x + 2.5)^2 + 0 * v[floor(x)]", be).params[0].values[0], -2.5, 1e-4);
+    CHECK(run("K = 0.5\n" + loop, be).status == "stationary");
+  }
+
+  // the graph keeps a check only where the range of the subscript does not settle it
+  auto left_open = [&](const std::string& body) {
+    const auto low = lower_program(parse_program(head + body + "\n"), {}, target_opts("a"));
+    return any_subscript(low.targets.at(0).subscript_graph);
+  };
+  CHECK(left_open("a[i: 0..1] = v[2 i]") == "");
+  CHECK(left_open("a = @[x: R] (x - 1)^2 + v[floor(x)]") == "v[floor(x)]");
+  CHECK(left_open("a = @[x: R] (x - 1)^2 + v[floor(max(0, min(x, 2)))]") == "");
+  // mod(k, 3) as computed is in 0 .. 2 only for k of a moderate size
+  CHECK(left_open("a = @[x: R] (x - 1)^2 + v[mod(floor(x), 3)]") == "v[mod(floor(x), 3)]");
+  CHECK(left_open("a = @[x: R, x >= 0, x <= 1000] (x - 1)^2 + v[mod(floor(x), 3)]") == "");
+
+  // an emitted program is given its data later, so data settles nothing in it
+  auto left_open_on_data = [&](const std::string& body, bool emitted) {
+    DataMap data;
+    data["at"] = TensorData{{2}, {0.0, -3.0}};
+    LowerOptions lo = target_opts("a");
+    lo.data_may_change = emitted;
+    const auto low = lower_program(parse_program(head + body + "\n"), data, lo);
+    return any_subscript(low.targets.at(0).subscript_graph);
+  };
+  CHECK(left_open_on_data("a[i: 0..1] = v[at[i]]", false) == "");
+  CHECK(left_open_on_data("a[i: 0..1] = v[at[i]]", true) == "v[at[i]]");
+  CHECK(left_open_on_data("a[i: 0..1] = v[mod(floor(at[i]), 3)]", true) == "v[mod(floor(at[i]), 3)]");
+  CHECK(left_open_on_data("a[i: 0..1] = v[max(0, min(at[i], 2))]", true) != "");  // may be 0.5
+  CHECK(left_open_on_data("a[i: 0..1] = v[max(0, min(floor(at[i]), 2))]", true) == "");
+  CHECK(left_open_on_data("a[i: 0..1] = v[idx[i]] at[i]", true) == "");
+
+  // a minibatch is asked about every row, not only those it starts with (nothing is fitted here)
+  const std::string batch = "a = @[x: R] E[p ~ data(v)] (x - v[floor(p) + floor(x)])^2\n"
+                            "a via adam(0.1, 1) batch 2";
+  const auto low = lower_program(parse_program(head + batch + "\n"), {}, target_opts("a"));
+  const IRGraph& open = low.targets.at(0).subscript_graph;
+  CHECK(any_subscript(open) == "v[floor(p) + floor(x)]");
+  auto judged = [&](double x) -> std::string {
+    ExecutionInputs in;
+    in.params = {{x}};
+    try {
+      check_subscripts(open, in);
+    } catch (const RefuseError& e) {
+      return e.what();
+    }
+    return "";
+  };
+  CHECK(judged(0.0) == outside("v[floor(p) + floor(x)]", "3", 0, 3));
+  CHECK(judged(-1.0) == "");
+}
+
+// A selection inside an expression is solved by steps that evaluate its body at
+// a direction, at 0 and at 1. A subscript in it is judged at its answer, as in
+// sel, and not at those.
+void test_a_subscript_in_an_inner_selection_is_judged_at_its_answer() {
+  std::vector<EvalBackend> all = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) all.push_back(EvalBackend::MetalF32);
+  for (EvalBackend be : all) {
+    RunOptions ro = cpu_run_opts();
+    ro.backend = be;
+    auto run = [&](const std::string& body) {
+      return execute_sel_program("v = [10.0, 20.0, 30.0]\n" + body + "\n", {}, target_opts("h"), ro).at(0);
+    };
+    // the index it is refused for, "" if it is accepted
+    auto index = [&](const std::string& body) -> std::string {
+      try {
+        (void)run(body);
+      } catch (const RefuseError& e) {
+        const std::string s = e.what();
+        const size_t at = s.find(": index ");
+        return at == std::string::npos ? s : s.substr(at + 8, s.find(" is out") - at - 8);
+      }
+      return "";
+    };
+    struct Centre { std::string at, refused; };
+    for (const Centre& c : {Centre{"1.5", ""}, Centre{"2.5", ""}, Centre{"-1.5", ""}, Centre{"5.5", "5"},
+                            Centre{"3.5", "3"}, Centre{"-4.5", "-5"}}) {
+      const std::string a = "(" + c.at + ")";
+      for (const std::string scale : {"", "0.1*"}) {
+        const std::string q = scale + "(z - " + a + ")^2", V = "0*v[floor(z)]";
+        CHECK(index("h = 1 + (min[z: R] " + q + " + " + V + ")") == c.refused);
+        CHECK(index("h = 1 + (max[z: R] " + V + " - " + q + ")") == c.refused);
+        CHECK(index("h = 1 + (@[z: R] " + q + " + " + V + ")") == c.refused);
+        CHECK(index("h = 1 + (^[z: R] " + V + " - " + q + ")") == c.refused);
+      }
+      // through a function, and inside a solve
+      const std::string g = "g(a) = @[z: R] 0.1*(z - a)^2 + 0*v[floor(z)]\n";
+      CHECK(index(g + "h = 1 + g(" + c.at + ")") == c.refused);
+      CHECK(index(g + "h = @[x: R] (x - g(" + c.at + "))^2") == c.refused);
+      const std::string m = "g(a) = min[z: R] (z - a)^2 + 0*v[floor(z)]\n";
+      CHECK(index(m + "h = @[x: R] (x - " + a + ")^2 + g(x)") == c.refused);
+      // one inside another: k(z) is judged at k's answer for g's answer
+      CHECK(index("k(b) = @[y: R] (y - b)^2 + 0*v[floor(y)]\ng(a) = min[z: R] (z - a)^2 + 0*k(z)\n"
+                  "h = 1 + g(" + c.at + ")") == c.refused);
+      // two unknowns
+      CHECK(index("h = 1 + (min[z: [2]] (z[0] - " + a + ")^2 + 2*(z[1] - 0.5)^2 + 0*v[floor(z[0])])") == c.refused);
+      CHECK(index("h = 1 + (@[z: [2]] (z[0] - 0.25)^2 + 2*(z[1] - " + a + ")^2 + 0*v[floor(z[1])])") == c.refused);
+    }
+    // a subscript that the unknown does not move is judged wherever it is first read
+    CHECK(index("u = v[floor(5.5)]\nh = 1 + (min[z: R] (z - 7)^2 + u)") == "5");
+    CHECK(index("b[i: 0..1] = v[4 i]\nh = 1 + (@[z: R] (z - 7)^2 + 0*b[0])") == "4");
+    // and what is in range has its value
+    CHECK_NEAR(run("h = 1 + (@[z: R] 0.1*(z - 1.5)^2 + 0*v[floor(z)])").value[0], 2.5, 1e-4);
+    CHECK_NEAR(run("h = 1 + (min[z: R] (z - 1.5)^2 + v[floor(max(1, min(z, 1)))])").value[0], 21.0, 1e-4);
+    CHECK_NEAR(run("g(a) = @[z: R] (z - a)^2 + 0*v[floor(z)]\nh = @[x: R] (x - g(1.5))^2").params[0].values[0],
+               1.5, 1e-3);
+  }
+}
+
+std::string g_cli;  // the sel2metal built beside this program
+
+// `sel2metal emit` itself: kernels carry no check, so a subscript that follows
+// the unknowns or the data is refused, whatever the data given to it is.
+void test_emit_refuses_a_subscript_it_cannot_check() {
+  const auto dir = std::filesystem::temp_directory_path() /
+                   ("sel2metal_emit_" + std::to_string(static_cast<long>(getpid())));
+  std::filesystem::create_directories(dir);
+  DataMap data;
+  data["at"] = TensorData{{2}, {0.0, 1.0}};
+  write_npz_uncompressed((dir / "d.npz").string(), data);
+  auto cli = [&](const std::string& cmd, const std::string& body, const std::string& more) {
+    std::ofstream(dir / "p.sel") << "v = [1.0, 2.0, 3.0]\n" << body << "\n";
+    const std::string line = "'" + g_cli + "' " + cmd + " '" + (dir / "p.sel").string() + "' a --data '" +
+                             (dir / "d.npz").string() + "' " + more + " > '" + (dir / "out").string() + "' 2>&1";
+    const int rc = std::system(line.c_str());
+    std::ifstream in(dir / "out");
+    return std::make_pair(WIFEXITED(rc) ? WEXITSTATUS(rc) : -1,
+                          std::string(std::istreambuf_iterator<char>(in), {}));
+  };
+  for (const char* target : {"metal", "cuda", "wgsl"}) {
+    const std::string to = std::string("--target ") + target;
+    for (const char* body : {"a[i: 0..1] = v[at[i]]", "a = @[x: R] (x - 1)^2 + v[floor(x)]"}) {
+      const auto [rc, out] = cli("emit", body, to);
+      CHECK(rc == 2);
+      CHECK(out.find("an emitted program has no check of it") != std::string::npos);
+    }
+    for (const char* body : {"a[i: 0..1] = v[max(0, min(floor(at[i]), 2))]", "a[i: 0..1] = v[2 i] + at[i]"}) {
+      CHECK(cli("emit", body, to).first == 0);
+    }
+  }
+  CHECK(cli("run", "a[i: 0..1] = v[at[i]]", "--backend cpu").first == 0);
+  std::filesystem::remove_all(dir);
+}
+
+// v[a i + b j + c] and a recurrence reading v[a t + c], on random ranges: each
+// is worked out here entry by entry, and refused exactly where an entry is not there.
+void test_random_subscripts_agree_with_indexing() {
+  std::mt19937 rng(66);
+  auto pick = [&](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); };
+  std::vector<EvalBackend> all = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) all.push_back(EvalBackend::MetalF32);
+  int refused = 0, ran = 0;
+  for (int k = 0; k < 60; ++k) {
+    const int n = pick(2, 6), I = pick(2, 5), J = pick(2, 5);
+    const int a = pick(-2, 2), b = pick(-2, 2), c = pick(-2, 2);
+    const bool steps = k % 3 == 2;
+    std::ostringstream src;
+    src << "v[k: 0.." << n - 1 << "] = 1.0 k + 1\n";
+    std::vector<double> want;
+    bool inside = true;
+    auto at = [&](int i) {
+      if (i < -n || i >= n) inside = false;
+      return 1.0 + (i < 0 ? i + n : i);
+    };
+    if (steps) {
+      src << "y[0] = 0.0\ny[t: 0.." << I << "] = y[t-1] + v[(" << a << ") * t + (" << c << ")]\n";
+      want.push_back(0.0);
+      for (int t = 1; t <= I; ++t) want.push_back(want.back() + at(a * t + c));
+    } else {
+      src << "y[i: 0.." << I - 1 << ", j: 0.." << J - 1 << "] = v[(" << a << ") * i + (" << b
+          << ") * j + (" << c << ")]\n";
+      for (int i = 0; i < I; ++i) {
+        for (int j = 0; j < J; ++j) want.push_back(at(a * i + b * j + c));
+      }
+    }
+    for (EvalBackend be : all) {
+      RunOptions ro = cpu_run_opts();
+      ro.backend = be;
+      bool accepted = true;
+      std::vector<double> got;
+      try {
+        got = execute_sel_program(src.str(), {}, target_opts("y"), ro).at(0).value;
+      } catch (const RefuseError& e) {
+        accepted = false;
+        CHECK(std::string(e.what()).find("is out of bounds for axis 0") != std::string::npos);
+      }
+      CHECK(accepted == inside);
+      if (accepted && inside) CHECK(got == want);
+    }
+    ++(inside ? ran : refused);
+  }
+  CHECK(refused >= 10 && ran >= 10);
+}
+
+void test_a_complex_power_is_refused() {
+  for (const char* src : {"y = (-8)^(1/3)\n", "y = max(1, (-8)^(1/3))\n"}) {
+    bool refused = false;
+    try {
+      (void)execute_sel_program(src, {}, target_opts("y"), cpu_run_opts());
+    } catch (const RefuseError& e) {
+      refused = std::string(e.what()).find("complex") != std::string::npos;
+    }
+    CHECK(refused);
+  }
+  CHECK(execute_sel_program("y = (-8)^3\n", {}, target_opts("y"), cpu_run_opts()).at(0).value[0] ==
+        -512.0);
 }
 
 void test_metal_first_order_device_resident_parity() {
@@ -4214,6 +4808,151 @@ sad = @[x: [2]] ^[y: [2]] (x . y + 0.5 * ||x - [1.0, -2.0]||^2 - 0.5 * ||y - [3.
   CHECK(executed_files >= 5);
 }
 
+// sel2metal read @[w: R, w >= 4] as two unknowns called w, the first one
+// unused and left at 0; and h.w, which reads like the w of h, as h times w.
+void test_a_bound_beside_its_unknown_holds_and_h_dot_w_is_refused() {
+  auto run = [](const std::string& src, const std::string& target, EvalBackend be) {
+    RunOptions ro;
+    ro.backend = be;
+    return execute_sel_program(src, {}, target_opts(target), ro).at(0);
+  };
+  auto refusal = [&](const std::string& src, const std::string& target) -> std::string {
+    try {
+      run(src, target, EvalBackend::CpuRef);
+    } catch (const RefuseError& e) {
+      return e.what();
+    }
+    return "";
+  };
+  std::vector<EvalBackend> backends = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) {
+    backends.push_back(EvalBackend::MetalF32);
+    backends.push_back(EvalBackend::MetalDF64);
+  }
+  for (EvalBackend be : backends) {
+    for (const auto& [binder, want] : std::vector<std::pair<std::string, double>>{
+             {"w: R, w >= 1", 3}, {"w: R, w >= 4", 4}, {"w: R, w <= 2", 2}, {"w: R, w >= 4, w <= 9", 4},
+             {"w >= 4, w <= 9", 4}, {"w: R >= 0, w <= 2", 2}, {"w: R, w >= 4, w >= 5", 5}}) {
+      TargetResult r = run("h = @[" + binder + "] (w - 3)^2\n", "h", be);
+      CHECK(r.params.size() == 1);  // one unknown, not two
+      CHECK(std::abs(r.params.at(0).values.at(0) - want) < 1e-5);
+    }
+    TargetResult v = run("h = @[w: [2], w >= 4] (w - 3) . (w - 3)\n", "h", be);
+    CHECK(v.params.size() == 1 && v.params[0].values.size() == 2);
+    for (double x : v.params[0].values) CHECK(std::abs(x - 4) < 1e-5);
+  }
+  for (const char* binder : {"w: R, w", "w: R, w: [2]", "w: R, w: R >= 1", "w >= 1, w: R", "w: R, w = 4"}) {
+    CHECK(!refusal(std::string("h = @[") + binder + "] (w - 3)^2\n", "h").empty());
+  }
+  CHECK(refusal("h = @[u: 0..1 -> R, u >= 0] int[x: 0..1] (u(x) - 1)^2\n", "h").find("'u'") !=
+        std::string::npos);
+
+  const std::string h = "h = @[w: R] (w - 3)^2\n";
+  for (const char* body : {"h.w", "h . w", "h.w + 1", "2 h.w", "1 + 2*h.w", "h.w^2", "0 - h.w"}) {
+    CHECK(refusal(h + "y = " + body + "\n", "y").find("'h.w' is the dot product") != std::string::npos);
+  }
+  CHECK(refusal("h = @[w: R, v: R] (w - 3)^2 + (v - 5)^2\ny = h.v\n", "y").find("'h.v'") !=
+        std::string::npos);
+  // and through other names for h
+  for (const char* y : {"k = h\ny = k.w\n", "k = h\nm = k\ny = 2 m.w\n"}) {
+    CHECK(refusal(h + y, "y").find(".w' is the dot product") != std::string::npos);
+  }
+  CHECK(std::abs(run(h + "k = h\ny = k . 2\n", "y", EvalBackend::CpuRef).value.at(0) - 6) < 1e-6);
+  // still products: a w the program defines, or a parameter called w
+  CHECK(std::abs(run(h + "w = 5\ny = h.w\n", "y", EvalBackend::CpuRef).value.at(0) - 15) < 1e-6);
+  CHECK(std::abs(run(h + "f(w) = h.w\ny = f(2)\n", "y", EvalBackend::CpuRef).value.at(0) - 6) < 1e-6);
+  CHECK(std::abs(run(h + "y = w + 1\n", "y", EvalBackend::CpuRef).value.at(0) - 4) < 1e-6);
+}
+
+// g(a) = @[w: R] (w - a)^2 followed by h = g(3) gave w = 0: the argument was
+// kept as a node number, and in the next graph that number was w itself. Every
+// value here is what sel gives.
+void test_a_selection_keeps_its_arguments() {
+  const std::string g = "g(a) = @[w: R] (w - a)^2\n";
+  const std::string s = "s(a) = \\x. a*x + 1\n";
+  struct Case {
+    std::string src, target;
+    std::vector<double> want;
+  };
+  const std::vector<Case> cases = {
+      {g + "h = g(3)\n", "h", {3}},
+      {g + "h = g 3\n", "h", {3}},
+      {"g = \\a. @[w: R] (w - a)^2\nh = g(3)\n", "h", {3}},
+      {"g(a) = argmax[w: R] 0 - (w - a)^2\nh = g(3)\n", "h", {3}},
+      {"g(a, b) = @[w: R] (w - a)^2 + (w - b)^2\nh = g(3, 5)\n", "h", {4}},
+      // an expression, a definition, a sum
+      {g + "h = g(1 + 2*2)\n", "h", {5}},
+      {g + "b = 4\nh = g(b + 1)\n", "h", {5}},
+      {g + "h = g(sum[i: 0..3] i)\n", "h", {6}},
+      {g + "x[0] = 1\nx[t: 0..5] = 2 x[t-1]\nh = g(x[4])\n", "h", {16}},
+      // arrays
+      {"g(a) = @[w: [2]] (w - a) . (w - a)\nh = g([3, 4])\n", "h", {3, 4}},
+      {"v = [1, 2, 3]\ng(a) = @[w: [3]] (w - 2 a) . (w - 2 a)\nh = g(v)\n", "h", {2, 4, 6}},
+      {"g(a) = @[w: R] (w - a[1])^2\nh = g([3, 4])\n", "h", {4}},
+      // another unknown
+      {g + "m = @[v: R] (v - 7)^2\nh = g(m)\n", "h", {7}},
+      {g + "m = @[v: R] (v - 7)^2\nh = g(m + 1)\n", "h", {8}},
+      {g + "h = g(g(2) + 1)\n", "h", {3}},
+      {g + "h = @[x: R] (x - 1)^2 + (g(x) - 3)^2\n", "h", {2}},
+      // more than one call
+      {g + "h = g(3) + g(5)\n", "h", {8}},
+      {g + "p = g(3)\nq = g(5)\nh = p + q\n", "h", {8}},
+      {g + "h = @[x: R] (x - g(4) - g(6))^2\n", "h", {10}},
+      // functions inside functions, and in a chain
+      {g + "f(b) = g(b + 1)\nk(c) = f(2*c)\nh = k(2)\n", "h", {5}},
+      {"k(b) = \\x. @[w: R] (w - b*x)^2\np = k(2)\nh = p(3)\n", "h", {6}},
+      {"g(f) = @[w: R] (w - f(2))^2\nk(b) = g(\\x. x*b)\nh = k(5)\n", "h", {10}},
+      {g + "d(x) = x*2\nh = (d >> d >> g)(3)\n", "h", {12}},
+      {"f(a) = b where b = @[w: R] (w - a)^2\nh = f(4)\n", "h", {4}},
+      {"g(a) = @[w: R] (w - a - c)^2 where c = 2 a\nh = g(3)\n", "h", {9}},
+      // sums around and inside
+      {g + "h = +[i: 0..3] g(2)\n", "h", {8}},
+      {g + "h = +[i: 0..3] i * g(i + 1)\n", "h", {20}},  // 0*1 + 1*2 + 2*3 + 3*4
+      {"g(a) = @[w: R] +[i: 0..3] (w - a*i)^2\nh = g(2)\n", "h", {3}},
+      // a bound, and both players of a game
+      {"g(a) = @[w: R] (w - 1)^2 st w >= a\nh = g(3)\n", "h", {3}},
+      {"g(a) = @[w: R] ^[y: R] (w - a)^2 - (y - a)^2\nh = g(3)\n", "h", {3, 3}},
+      // a function a call returned holds its argument the same way
+      {s + "p = s(2)\nh = @[w: R] (p(w) - 5)^2\n", "h", {2}},
+      {"c = 0.5\n" + s + "f = s(c)\nu[0] = 1\nu[t: 0..60] = f(u[t-1])\ny = u[59]\n", "y", {2}},
+  };
+  std::vector<EvalBackend> backends = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) backends.push_back(EvalBackend::MetalF32);
+  for (EvalBackend be : backends) {
+    for (size_t k = 0; k < cases.size(); ++k) {
+      if (be != EvalBackend::CpuRef && k % 6 != 0) continue;  // a few on the GPU
+      const Case& c = cases[k];
+      RunOptions ro;
+      ro.backend = be;
+      TargetResult r = execute_sel_program(c.src, {}, target_opts(c.target), ro).at(0);
+      std::vector<double> got = r.value;
+      if (!r.params.empty()) {
+        got.clear();
+        for (const auto& p : r.params) got.insert(got.end(), p.values.begin(), p.values.end());
+      }
+      bool same = got.size() == c.want.size();
+      for (size_t i = 0; same && i < got.size(); ++i) same = std::abs(got[i] - c.want[i]) < 1e-4;
+      if (!same) std::cerr << "    " << c.src;
+      CHECK(same);
+    }
+  }
+}
+
+// relu(nan) was 0, and max(1, nan) was 1 where max(nan, 1) was nan.
+void test_nan_passes_through_relu_min_and_max_on_the_cpu() {
+  auto value = [](const std::string& body) {
+    return execute_sel_program("y" + body + "\n", {}, target_opts("y"), cpu_run_opts()).at(0).value;
+  };
+  for (const char* body : {" = relu(sqrt(0-1))", " = max(1, 0/0)", " = max(0/0, 1)", " = min(1, 0/0)",
+                           " = min(0/0, 1)", " = clip(0/0, 0, 1)", " = max[i: 0..2] sqrt(i - 1)",
+                           " = min[i: 0..2] sqrt(i - 1)", " = max([1, 0/0, 2])"}) {
+    CHECK(std::isnan(value(body).at(0)));
+  }
+  std::vector<double> v = value("[i: 0..2] = relu(sqrt(i - 1))");
+  CHECK(v.size() == 3 && std::isnan(v[0]) && v[1] == 0 && v[2] == 1);
+  CHECK(value(" = max(1, 2) + relu(0-3) + min(4, 0-1) + relu(2)").at(0) == 3);
+}
+
 void test_native_diloco_solver() {
   const int N = 64;
   const int P = 4;
@@ -4343,7 +5082,8 @@ void test_native_diloco_solver() {
   CHECK(refused_orphan_workers);
 }
 
-int main() {
+int main(int, char** argv) {
+  g_cli = (std::filesystem::absolute(argv[0]).parent_path() / "sel2metal").string();
 #ifdef FORCE_GPU_COMPUTATION
   // The rest of the suite asks for the CPU reference by name throughout, which
   // this build refuses; it is run by the ordinary build.
@@ -4449,7 +5189,18 @@ int main() {
     run_test("L-BFGS finishes sel's kan in its budget", test_lbfgs_finishes_sels_kan_in_its_budget);
     run_test("Running a program leaves the caller's data as it was",
              test_execute_keeps_the_callers_data);
+    run_test("A min-max answer is certified only where it is one",
+             test_a_min_max_answer_is_certified_only_where_it_is_one);
+    run_test("A selection inside another is certified only where it was solved",
+             test_a_selection_inside_another_is_certified_only_where_solved);
     run_test("A real subscript is refused, as in sel", test_a_real_subscript_is_refused_as_in_sel);
+    run_test("A subscript outside its axis is refused, as in sel",
+             test_a_subscript_outside_its_axis_is_refused);
+    run_test("A subscript in an inner selection is judged at its answer",
+             test_a_subscript_in_an_inner_selection_is_judged_at_its_answer);
+    run_test("emit refuses a subscript it cannot check", test_emit_refuses_a_subscript_it_cannot_check);
+    run_test("Random subscripts agree with indexing", test_random_subscripts_agree_with_indexing);
+    run_test("A complex power is refused", test_a_complex_power_is_refused);
     run_test("Review findings agree with sel", test_review_findings_agree_with_sel);
     run_test("A near miss is not a root", test_a_near_miss_is_not_a_root);
     run_test("An overflow is not a result, and a required GPU is not the CPU",
@@ -4466,6 +5217,12 @@ int main() {
              test_metal_buffer_arena_and_simdgroup_matmul);
     run_test("CUDA live NVRTC + GPU execution: buffer arena, AdamW/clip, solvers & full .sel corpus",
              test_cuda_live_gpu_arena_solvers_and_corpus);
+    run_test("A bound beside its unknown holds, and h.w is refused",
+             test_a_bound_beside_its_unknown_holds_and_h_dot_w_is_refused);
+    run_test("A selection keeps the arguments of the call that made it",
+             test_a_selection_keeps_its_arguments);
+    run_test("nan passes through relu, min and max on the CPU",
+             test_nan_passes_through_relu_min_and_max_on_the_cpu);
     run_test("Native DiLoCo solver (`via adam >> diloco workers K` & heterogeneous folder sync)",
              test_native_diloco_solver);
     run_test("Constrained answers are minima, not saddles (qbounce's three lowest states)",

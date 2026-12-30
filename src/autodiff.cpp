@@ -1,3 +1,4 @@
+#include "subscripts.hpp"
 #include "autodiff.hpp"
 #include "ast.hpp"
 #include "exec_cpu.hpp"
@@ -1118,7 +1119,7 @@ std::optional<ValueId> build_jvp(IRGraph& g, ValueId wrt_id, ValueId tangent_id,
   return ir_zeros(g, g.node(target_id).shape);
 }
 
-void prune_dead_nodes(IRGraph& g, std::vector<ValueId*> tracked_ids) {
+void prune_dead_nodes(IRGraph& g, std::vector<ValueId*> tracked_ids, bool keep_subscripts) {
   const size_t n_nodes = g.nodes.size();
   std::vector<bool> live(n_nodes, false);
   std::vector<ValueId> stack;
@@ -1135,6 +1136,12 @@ void prune_dead_nodes(IRGraph& g, std::vector<ValueId*> tracked_ids) {
   for (ValueId oid : g.outputs) mark(oid);
   for (ValueId* tp : tracked_ids) {
     if (tp && *tp >= 0) mark(*tp);
+  }
+
+  if (keep_subscripts) {
+    for (const auto& n : g.nodes) {
+      if (computes_subscript(n)) mark(n.id);
+    }
   }
 
   while (!stack.empty()) {
@@ -1168,7 +1175,7 @@ void prune_dead_nodes(IRGraph& g, std::vector<ValueId*> tracked_ids) {
       for (ValueId& v : sub_copy->cap_in) sub_refs.push_back(&v);
       for (ValueId& v : sub_copy->d_seq_out) sub_refs.push_back(&v);
       for (ValueId& v : sub_copy->d_cap_out) sub_refs.push_back(&v);
-      prune_dead_nodes(*sub_copy->graph, std::move(sub_refs));
+      prune_dead_nodes(*sub_copy->graph, std::move(sub_refs), /*keep_subscripts=*/true);
       node.scan_sub = std::move(sub_copy);
     }
     compact.push_back(std::move(node));

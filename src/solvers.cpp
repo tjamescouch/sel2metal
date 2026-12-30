@@ -1,3 +1,4 @@
+#include "subscripts.hpp"
 #include "solvers.hpp"
 
 #ifdef __APPLE__
@@ -19,6 +20,7 @@
 #include <memory>
 #include <numeric>
 #include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #ifndef __EMSCRIPTEN__
@@ -3340,6 +3342,547 @@ TargetResult solve_root_target(const CompiledTarget& target, const RunOptions& o
   return res;
 }
 
+// ------------------------------------------------------------------ Min-max: the last check
+
+// The answer (x, y) of `@[x] ^[y] f` claims two things: y maximises f(x, .),
+// and x minimises phi(x) = max over y of f(x, y). A vanishing gradient says
+// neither (0 - x^2 - y^2 has one at its x-maximum, x^2 + y^2 at its
+// y-minimum), so both are searched for a counterexample:
+//  - a y' with f(x, y') above f(x, y). Near and far: the outer player's
+//    problem is stated on the maximum, so a second-best peak is a wrong answer.
+//  - an x' next to x with phi(x') below f(x, y). f(x', y) alone does not say:
+//    the maximiser answers a move of x, so y is raised again at each x' that
+//    looks lower. In 4 x y - x^2 - 2 y^2, x = 0 is a maximum of f(., 0) and is
+//    the right answer, because phi(x) = x^2.
+// Like probe_around, this is a falsifier. For x it is a local one, as it is for
+// a plain minimum. Where y could not be raised to a maximum, nothing is claimed.
+struct GameCheck {
+  bool ok = false;
+  std::string status;       // what to report when it is not
+  std::string note;
+  std::vector<double> y_better;  // whole point, with a y that beats the answer's
+};
+
+class GameChecker {
+ public:
+  // `maximize`: max over x of min over y, checked as the same game on -f, whose
+  // gradient is the one the graph gives.
+  GameChecker(GraphRunner& r, const FlatParamLayout& l, size_t outer, int rows, bool maximize)
+      : runner(r), layout(l), nx(outer), n(l.total_dim), measure_rows(rows),
+        sign(maximize ? -1.0 : 1.0), f32(is_f32_backend(r.resolved)) {}
+
+  GameCheck check(const std::vector<double>& z, const ValGrad& at) {
+    GameCheck out;
+    const double f0 = sign * at.raw_obj;
+    const double base_y = scale_of(z, nx, n), base_x = scale_of(z, 0, nx);
+    std::mt19937_64 rng(0);
+
+    // ---- the maximiser
+    std::vector<std::vector<double>> starts;
+    std::vector<double> start_f;
+    double floor = 0.0;
+    auto higher_y = [&](const std::vector<double>& zp) {
+      out.status = "refuted";
+      out.note = "the inner player is not at an optimum: a better point was found";
+      out.y_better = zp;
+      return out;
+    };
+    const auto dirs_y = directions(nx, n, rng);
+    const auto dirs_x = directions(0, nx, rng);
+    const double sp_y = spread(ring(z, dirs_y, base_y), f0);
+    const double sp_x = spread(ring(z, dirs_x, base_x), f0);
+    floor = (f32 ? 1e-6 : 1e-12) * sp_y;
+    // what rounding leaves of a gradient, times a step: at the answer of a game
+    // linear in y, the objective does not depend on y at all
+    const double flat = 1.5 * rounding(spread(ring(z, dirs_y, 0.1 * base_y), f0),
+                                       spread(ring(z, dirs_x, 0.1 * base_x), f0));
+    const std::vector<double> radii = f32 ? std::vector<double>{3e-2, 1e-1, 1.0, 10.0, 1e2, 1e4, 1e6}
+                                          : std::vector<double>{1e-3, 1e-2, 1e-1, 1.0, 10.0, 1e2, 1e4, 1e6};
+    for (double r : radii) {
+      overflowed = false;
+      const std::vector<Probed> g = ring(z, dirs_y, r * base_y);
+      if (overflowed) {
+        out.status = "refuted";
+        out.note = "the inner player's objective grows without bound";
+        return out;
+      }
+      const double sp = spread(g, f0);
+      const double rel = r < 0.1 ? (f32 ? 1e-3 : 1e-5) : (f32 ? 1e-5 : 1e-9);
+      for (const Probed& p : g) {
+        if (p.f - f0 > std::max({rel * sp, floor, flat * r, rounding(f0, p.f)})) return higher_y(p.z);
+        if (r >= 1.0 && r <= 1e2) {
+          starts.push_back(p.z);
+          start_f.push_back(p.f);
+        }
+      }
+      if (r == radii.front() || r == 1e-2) {
+        const double pg = layout_part_inf(z, at.grad, nx, n);
+        if (pg * r * base_y > std::max((f32 ? 1e-1 : 1e-2) * sp, flat * r)) {
+          out.status = "not converged";
+          out.note = "the inner player's gradient is not small beside the objective's own change";
+          return out;
+        }
+      }
+    }
+    // A scan near the answer, ten times its size each way, and one of the whole
+    // box: along each unknown with both bounds, from the one to the other.
+    {
+      const size_t ny = n - nx;
+      bool wider = false;  // the box reaches past the near scan
+      std::vector<double> near_lo(n), near_hi(n), box_lo(n), box_hi(n);
+      for (size_t i = nx; i < n; ++i) {
+        near_lo[i] = std::max(lower(i), std::min(z[i], upper(i)) - 10.0 * base_y);
+        near_hi[i] = std::min(upper(i), std::max(z[i], lower(i)) + 10.0 * base_y);
+        const bool boxed = std::isfinite(lower(i)) && std::isfinite(upper(i));
+        box_lo[i] = boxed ? lower(i) : near_lo[i];
+        box_hi[i] = boxed ? upper(i) : near_hi[i];
+        wider = wider || box_lo[i] < near_lo[i] || box_hi[i] > near_hi[i];
+      }
+      std::uniform_real_distribution<double> u(0.0, 1.0);
+      std::vector<std::vector<double>> peaks;  // where a scan along one unknown turns down
+      std::vector<double> peak_f;
+      for (int whole = 0; whole < (wider ? 2 : 1); ++whole) {
+        const auto& lo = whole ? box_lo : near_lo;
+        const auto& hi = whole ? box_hi : near_hi;
+        const int count = ny == 1 ? (whole ? 1000 : 400) : (ny <= 8 ? 256 : 32);
+        std::vector<Probed> g;
+        for (int k = 0; k < count; ++k) {
+          std::vector<double> zp = z;
+          for (size_t i = nx; i < n; ++i) {
+            const double t = ny == 1 ? static_cast<double>(k) / (count - 1) : u(rng);
+            zp[i] = lo[i] + t * (hi[i] - lo[i]);
+          }
+          const double f = value(zp);
+          if (std::isfinite(f)) g.push_back({std::move(zp), f});
+          else if (f > 0.0) return higher_y(zp);
+        }
+        const double sp = spread(g, f0);
+        for (size_t k = 0; k < g.size(); ++k) {
+          const Probed& p = g[k];
+          if (p.f - f0 > std::max({(f32 ? 1e-5 : 1e-9) * sp, floor, 10.0 * flat, rounding(f0, p.f)})) {
+            return higher_y(p.z);
+          }
+          starts.push_back(p.z);
+          start_f.push_back(p.f);
+          if (ny == 1 && k > 0 && k + 1 < g.size() && p.f > g[k - 1].f && p.f >= g[k + 1].f) {
+            peaks.push_back(p.z);
+            peak_f.push_back(p.f);
+          }
+        }
+      }
+      // and uphill from the best of what was seen, for a narrow peak
+      std::vector<size_t> order(starts.size());
+      std::iota(order.begin(), order.end(), size_t{0});
+      std::sort(order.begin(), order.end(),
+                [&](size_t a, size_t b) { return start_f[a] > start_f[b]; });
+      const double goal = f0 + std::max({(f32 ? 1e-5 : 1e-7) * (1.0 + std::abs(f0)), floor});
+      for (size_t k = 0; k < order.size() && k < 24; k += 4) {
+        std::vector<double> zp = starts[order[k]];
+        if (raise_y(zp, goal) == Raise::reached) return higher_y(zp);
+      }
+      // the best starts can all sit on the answer's own hill, so the highest of
+      // the scan's other peaks are climbed too
+      order.resize(peaks.size());
+      std::iota(order.begin(), order.end(), size_t{0});
+      std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return peak_f[a] > peak_f[b]; });
+      for (size_t k = 0; k < order.size() && k < 8; ++k) {
+        std::vector<double> zp = peaks[order[k]];
+        if (raise_y(zp, goal) == Raise::reached) return higher_y(zp);
+      }
+    }
+
+    // ---- the minimiser, against the maximiser's best reply
+    const double floor_x = (f32 ? 1e-6 : 1e-12) * sp_x;
+    bool unresolved = false;
+    for (double r : f32 ? std::vector<double>{3e-2, 1e-1} : std::vector<double>{1e-4, 1e-3, 1e-2}) {
+      const std::vector<Probed> g = ring(z, dirs_x, r * base_x);
+      const double sp = spread(g, f0);
+      const double pg = layout_part_inf(z, at.grad, 0, nx);
+      if (pg * r * base_x > std::max((f32 ? 1e-1 : 1e-2) * sp, flat * r)) {
+        out.status = "not converged";
+        out.note = "the outer player's gradient is not small beside the objective's own change";
+        return out;
+      }
+      for (const Probed& p : g) {
+        const double thr = std::max({(f32 ? 1e-3 : 1e-5) * sp, floor_x, rounding(f0, p.f)});
+        if (p.f >= f0 - thr) continue;
+        std::vector<double> zp = p.z;
+        const Raise got = raise_y(zp, f0 - thr);
+        if (got == Raise::reached) continue;
+        if (got == Raise::at_maximum) {
+          out.status = "refuted";
+          out.note = "the outer player is not at an optimum against the inner player's best reply: "
+                     "a better point was found";
+          return out;
+        }
+        unresolved = true;
+      }
+    }
+    if (unresolved) {
+      out.status = "not converged";
+      out.note = "not certified: the inner player's best reply next to the answer was not found";
+      return out;
+    }
+    out.ok = true;
+    return out;
+  }
+
+ private:
+  struct Probed {
+    std::vector<double> z;
+    double f;
+  };
+  enum class Raise { reached, at_maximum, stopped };
+
+  GraphRunner& runner;
+  const FlatParamLayout& layout;
+  size_t nx, n;
+  int measure_rows;
+  double sign;
+  bool f32;
+  bool overflowed = false;  // a value of +infinity was met in the last ring
+
+  double lower(size_t i) const { return layout.any_bounds ? layout.lo[i] : -HUGE_VAL; }
+  double upper(size_t i) const { return layout.any_bounds ? layout.hi[i] : HUGE_VAL; }
+
+  ValGrad eval(const std::vector<double>& z) {
+    ValGrad v = eval_full_dataset_val_grad(runner, layout, z, nullptr, false, false, measure_rows);
+    v.raw_obj *= sign;
+    return v;
+  }
+  double value(const std::vector<double>& z) { return eval(z).raw_obj; }
+
+  double rounding(double a, double b) const {
+    return 450.0 * (f32 ? static_cast<double>(std::numeric_limits<float>::epsilon())
+                        : std::numeric_limits<double>::epsilon()) *
+           std::max(std::abs(a), std::abs(b));
+  }
+  static double scale_of(const std::vector<double>& z, size_t from, size_t to) {
+    double b = 1.0;
+    for (size_t i = from; i < to; ++i) b = std::max(b, std::abs(z[i]));
+    return b;
+  }
+  static double spread(const std::vector<Probed>& g, double f0) {
+    double lo = f0, hi = f0;
+    for (const Probed& p : g) {
+      lo = std::min(lo, p.f);
+      hi = std::max(hi, p.f);
+    }
+    return hi - lo;
+  }
+  // the projected gradient of one player's own problem, in its largest entry
+  double layout_part_inf(const std::vector<double>& z, const std::vector<double>& grad, size_t from,
+                         size_t to) const {
+    const double way = from == 0 ? 1.0 : -1.0;
+    double mx = 0.0;
+    for (size_t i = from; i < to; ++i) {
+      if (!layout.is_active_bound(i, z[i], way * grad[i])) mx = std::max(mx, std::abs(grad[i]));
+    }
+    return mx;
+  }
+
+  std::vector<std::vector<double>> directions(size_t from, size_t to, std::mt19937_64& rng) const {
+    std::vector<std::vector<double>> dirs;
+    std::vector<size_t> axes(to - from);
+    std::iota(axes.begin(), axes.end(), from);
+    if (axes.size() > 32) {
+      std::shuffle(axes.begin(), axes.end(), rng);
+      axes.resize(32);
+    }
+    for (size_t a : axes) {
+      std::vector<double> d(n, 0.0);
+      d[a] = 1.0;
+      dirs.push_back(std::move(d));
+    }
+    std::normal_distribution<double> normal(0.0, 1.0);
+    for (int k = 0; k < 16 && to - from > 1; ++k) {
+      std::vector<double> d(n, 0.0);
+      double nn = 0.0;
+      for (size_t i = from; i < to; ++i) {
+        d[i] = normal(rng);
+        nn += d[i] * d[i];
+      }
+      for (size_t i = from; i < to; ++i) d[i] /= std::sqrt(nn);
+      dirs.push_back(std::move(d));
+    }
+    return dirs;
+  }
+  // the objective a step r away in each direction, both ways, kept in the box
+  std::vector<Probed> ring(const std::vector<double>& z, const std::vector<std::vector<double>>& dirs,
+                           double r) {
+    std::vector<Probed> out;
+    for (const auto& d : dirs) {
+      for (double way : {1.0, -1.0}) {
+        std::vector<double> zp(n);
+        for (size_t i = 0; i < n; ++i) zp[i] = z[i] + way * r * d[i];
+        layout.project(zp);
+        if (zp == z) continue;
+        const double f = value(zp);
+        if (std::isfinite(f)) out.push_back({std::move(zp), f});
+        else if (f > 0.0) overflowed = true;
+      }
+    }
+    return out;
+  }
+
+  // Raises f over y from z, x held: Newton steps on |H|, which go uphill
+  // whatever the curvature, inside the box. Stops as soon as f reaches `goal`.
+  Raise raise_y(std::vector<double>& z, double goal) {
+    const size_t ny = n - nx;
+    double step0 = 1.0;
+    ValGrad v = eval(z);
+    for (int it = 0; it < 60; ++it) {
+      if (!std::isfinite(v.raw_obj)) return Raise::stopped;
+      if (v.raw_obj >= goal) return Raise::reached;
+      std::vector<size_t> free;
+      double pg = 0.0;
+      for (size_t i = nx; i < n; ++i) {
+        if (layout.is_active_bound(i, z[i], -v.grad[i])) continue;
+        free.push_back(i);
+        pg = std::max(pg, std::abs(v.grad[i]));
+      }
+      const double small = f32 ? 1e-4 : 1e-9;
+      if (free.empty() || pg <= small * std::min(1.0, goal - v.raw_obj)) return Raise::at_maximum;
+      std::vector<double> p(n, 0.0);
+      if (ny <= 64) {
+        const size_t m = free.size();
+        std::vector<double> H(m * m, 0.0), w, V;
+        for (size_t j = 0; j < m; ++j) {
+          const double h = runner.fd_step_for_hessian() * std::max(1.0, std::abs(z[free[j]]));
+          std::vector<double> zp = z;
+          zp[free[j]] += h;
+          const ValGrad a = eval(zp);
+          zp[free[j]] = z[free[j]] - h;
+          const ValGrad b = eval(zp);
+          for (size_t i = 0; i < m; ++i) {
+            const double e = (a.grad[free[i]] - b.grad[free[i]]) / (2.0 * h);
+            if (!std::isfinite(e)) return Raise::stopped;
+            H[i * m + j] += 0.5 * e;
+            H[j * m + i] += 0.5 * e;
+          }
+        }
+        sym_eigh(m, H, w, V);
+        double wmax = 0.0;
+        for (double e : w) wmax = std::max(wmax, std::abs(e));
+        for (size_t k = 0; k < m; ++k) {
+          double proj = 0.0;
+          for (size_t i = 0; i < m; ++i) proj += V[k * m + i] * v.grad[free[i]];
+          const double lam = std::max({std::abs(w[k]), 1e-7 * wmax, 1e-10});
+          for (size_t i = 0; i < m; ++i) p[free[i]] += V[k * m + i] * proj / lam;
+        }
+      } else {
+        for (size_t i : free) p[i] = v.grad[i];
+      }
+      bool moved = false;
+      double t = step0;
+      for (int ls = 0; ls < 50; ++ls, t *= 0.5) {
+        std::vector<double> zp(n);
+        for (size_t i = 0; i < n; ++i) zp[i] = z[i] + t * p[i];
+        layout.project(zp);
+        double gain = 0.0;
+        for (size_t i = nx; i < n; ++i) gain += v.grad[i] * (zp[i] - z[i]);
+        ValGrad vp = eval(zp);
+        if (std::isfinite(vp.raw_obj) && vp.raw_obj > v.raw_obj &&
+            vp.raw_obj >= v.raw_obj + 1e-4 * gain) {
+          z = std::move(zp);
+          v = std::move(vp);
+          moved = true;
+          break;
+        }
+      }
+      if (ny > 64) step0 = std::min(1e6, 4.0 * t);
+      if (!moved) {
+        // no step rises any more: a maximum to rounding, if the gradient agrees
+        return pg <= (f32 ? 1e-2 : 1e-5) * (1.0 + std::abs(v.raw_obj)) ? Raise::at_maximum
+                                                                       : Raise::stopped;
+      }
+    }
+    return Raise::stopped;
+  }
+};
+
+// ------------------------------------------------------------------ Selections inside a target
+
+// A selection inside another expression is solved by conjugate gradients or a
+// three-point parabola, written into the graph. Both are exact where its
+// objective is quadratic with an optimum, and give a plain wrong number where
+// it is not: min[y] (y - 2)^4, or max[y] x y + y^2, which has no maximum. This
+// evaluates the inner objective around the inner answer, at the target's own
+// answer, and refuses the target unless the rule was exact there.
+void require_inner_selections_solved(const CompiledTarget& target, const TargetResult& res,
+                                     const RunOptions& opts) {
+  auto refuse = [&](const std::string& label, const std::string& why) {
+    throw RefuseError("'" + target.name + "': the selection " + label + " inside it " + why +
+                      ", so the answer cannot be certified; a selection inside another expression "
+                      "is supported where its objective is quadratic and has an optimum");
+  };
+  if (!target.inner_uncheckable.empty()) {
+    refuse(target.inner_uncheckable, "sits inside a recurrence, where its answer cannot be checked");
+  }
+  if (target.inner_checks.empty()) return;
+  RunOptions plain = opts;
+  GraphRunner runner(target.inner_check_graph, plain);
+  const bool f32 = is_f32_backend(runner.resolved);
+  const double kRel = f32 ? 2e-3 : 1e-6;     // departure from a quadratic, and of the answer
+  const double kNoise = f32 ? 2e-5 : 1e-11;  // rounding, against the largest value in play
+
+  ExecutionInputs in;
+  for (const auto& p : res.params) in.params.push_back(p.values);
+  if (in.params.size() != target.inner_check_graph.params.size()) {
+    refuse(target.inner_checks[0].label, "could not be evaluated again");
+  }
+
+  for (const auto& chk : target.inner_checks) {
+    const size_t D = static_cast<size_t>(shape_numel(chk.item));
+    if (D > 512) refuse(chk.label, "has more than 512 unknowns, too many to check");
+    auto eval_at = [&](const std::vector<double>& delta) {
+      in.inputs[chk.delta_name] = delta;
+      auto outs = runner.eval(in);
+      in.inputs.erase(chk.delta_name);
+      for (int o : {chk.value_out, chk.grad_out}) {
+        if (o < 0) continue;
+        for (double v : outs[static_cast<size_t>(o)]) {
+          if (!std::isfinite(v)) refuse(chk.label, "is not finite around its answer");
+        }
+      }
+      return outs;
+    };
+    const auto at0 = eval_at(std::vector<double>(D, 0.0));
+    const std::vector<double>& point = at0[static_cast<size_t>(chk.point_out)];
+    const size_t B = at0[static_cast<size_t>(chk.value_out)].size();
+    double base = 1.0;
+    for (double v : point) {
+      if (!std::isfinite(v)) refuse(chk.label, "has no finite answer");
+      base = std::max(base, std::abs(v));
+    }
+
+    if (chk.grad_out < 0) {
+      // one unknown and a recurrence in the body: values only
+      if (D != 1) refuse(chk.label, "has a recurrence and several unknowns");
+      for (double r : {0.1 * base, 0.3 * base, base, 3.0 * base, 10.0 * base, 100.0 * base}) {
+        std::vector<std::vector<double>> f;
+        for (double t : {-2.0, -1.0, 0.0, 1.0, 2.0}) {
+          f.push_back(eval_at({t * r})[static_cast<size_t>(chk.value_out)]);
+        }
+        for (size_t b = 0; b < B; ++b) {
+          double big = 0.0;
+          for (const auto& row : f) big = std::max(big, std::abs(row[b]));
+          const double curv = f[3][b] + f[1][b] - 2.0 * f[2][b];
+          const double slope = 0.5 * (f[3][b] - f[1][b]);
+          const double third = f[4][b] - f[0][b] - 2.0 * (f[3][b] - f[1][b]);
+          const double fourth = f[4][b] + f[0][b] - 2.0 * f[2][b] - 4.0 * curv;
+          const double tol = kRel * std::abs(curv) + kNoise * big;
+          if (std::abs(third) > tol || std::abs(fourth) > tol) refuse(chk.label, "is not quadratic");
+          if (curv < -kNoise * big || (curv <= kNoise * big && std::abs(slope) > kNoise * big)) {
+            refuse(chk.label, "has no optimum");
+          }
+          if (std::abs(slope) > kRel * curv + kNoise * big) refuse(chk.label, "was not solved");
+        }
+      }
+      continue;
+    }
+
+    const std::vector<double>& g0 = at0[static_cast<size_t>(chk.grad_out)];
+    std::vector<std::vector<double>> cols(D);   // cols[j]: gradient change for a step in j, [B, D]
+    double big = 0.0;
+    for (double v : g0) big = std::max(big, std::abs(v));
+    for (size_t j = 0; j < D; ++j) {
+      std::vector<double> d(D, 0.0);
+      d[j] = base;
+      cols[j] = eval_at(d)[static_cast<size_t>(chk.grad_out)];
+      for (size_t k = 0; k < cols[j].size(); ++k) {
+        big = std::max(big, std::abs(cols[j][k]));
+        cols[j][k] -= g0[k];
+      }
+    }
+    // Along a line the gradient of a quadratic is straight. It is tried both
+    // ways from the answer, since a kink or a second peak may lie on one side
+    // only, at distances close enough that a bump of the answer's own size
+    // cannot sit between two of them.
+    auto check_step = [&](const std::vector<double>& d) {  // d in units of `base`
+      std::vector<double> step(D);
+      double r = 0.0;
+      for (size_t j = 0; j < D; ++j) {
+        step[j] = d[j] * base;
+        r += d[j] * d[j];
+      }
+      r = std::sqrt(r);
+      const auto gd = eval_at(step)[static_cast<size_t>(chk.grad_out)];
+      for (size_t b = 0; b < B; ++b) {
+        double err = 0.0, seen = 0.0;
+        for (size_t i = 0; i < D; ++i) {
+          double want = 0.0;
+          for (size_t j = 0; j < D; ++j) want += cols[j][b * D + i] * d[j];
+          err = std::max(err, std::abs(gd[b * D + i] - g0[b * D + i] - want));
+          seen = std::max(seen, std::abs(want));
+        }
+        if (err > kRel * seen + kNoise * big * std::max(1.0, r) * static_cast<double>(D)) {
+          refuse(chk.label, "is not quadratic");
+        }
+      }
+    };
+    std::vector<std::vector<double>> lines;
+    if (D <= 8) {
+      for (size_t j = 0; j < D; ++j) {
+        lines.emplace_back(D, 0.0);
+        lines.back()[j] = 1.0;
+      }
+    } else {
+      for (size_t j = 0; j < D; ++j) {
+        std::vector<double> back(D, 0.0);
+        back[j] = -1.0;
+        check_step(back);
+      }
+    }
+    std::mt19937_64 rng(0);
+    std::normal_distribution<double> normal(0.0, 1.0);
+    for (int k = 0; D > 1 && k < (D <= 8 ? 8 : 4); ++k) {
+      std::vector<double> d(D);
+      double nn = 0.0;
+      for (double& v : d) {
+        v = normal(rng);
+        nn += v * v;
+      }
+      for (double& v : d) v /= std::sqrt(nn);
+      lines.push_back(std::move(d));
+    }
+    for (const auto& line : lines) {
+      for (double r : {0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 7.0, 10.0, 15.0, 30.0,
+                       100.0, 1000.0}) {
+        for (double way : {r, -r}) {
+          std::vector<double> d = line;
+          for (double& v : d) v *= way;
+          check_step(d);
+        }
+      }
+    }
+    for (size_t b = 0; b < B; ++b) {
+      std::vector<double> H(D * D), w, V;
+      for (size_t i = 0; i < D; ++i) {
+        for (size_t j = 0; j < D; ++j) {
+          H[i * D + j] = 0.5 * (cols[j][b * D + i] + cols[i][b * D + j]);  // per step of `base`
+        }
+      }
+      sym_eigh(D, H, w, V);
+      double wmax = 0.0;
+      for (double e : w) wmax = std::max(wmax, std::abs(e));
+      const double cut = std::max((f32 ? 1e-5 : 1e-10) * wmax, kNoise * big);
+      double left = 0.0, off = 0.0;  // a slope with no curvature; the distance to the optimum
+      for (size_t k = 0; k < D; ++k) {
+        if (w[k] < -cut) refuse(chk.label, "has no optimum");
+        double proj = 0.0;
+        for (size_t i = 0; i < D; ++i) proj += V[k * D + i] * g0[b * D + i];
+        if (w[k] <= cut) left += proj * proj;
+        else off += (proj / w[k]) * (proj / w[k]);
+      }
+      if (std::sqrt(left) > 10.0 * kNoise * big + kRel * wmax) {
+        refuse(chk.label, "has a slope with no curvature");
+      }
+      if (std::sqrt(off) > kRel) refuse(chk.label, "was not solved to its optimum");
+    }
+  }
+}
+
 // ------------------------------------------------------------------ Saddle Solver
 
 TargetResult solve_saddle_target(const CompiledTarget& target, const RunOptions& opts) {
@@ -3348,6 +3891,22 @@ TargetResult solve_saddle_target(const CompiledTarget& target, const RunOptions&
   }
   const auto& g = target.val_grad_graph;
   FlatParamLayout layout(g.params);
+  if (layout.empty_box) {
+    for (const auto& p : g.params) {
+      if (!(p.lower_bound > p.upper_bound)) continue;
+      std::ostringstream why;
+      why << "'" << target.name << "': the bounds on '" << p.name << "' leave it no value ("
+          << p.lower_bound << " to " << p.upper_bound << ")";
+      throw RefuseError(why.str());
+    }
+  }
+  if (target.strategy.stages.size() > 1) {
+    throw RefuseError("'" + target.name + "': a min-max game takes one solver, not a chain");
+  }
+  if (target.strategy.has_seeds && target.strategy.seed_hi > target.strategy.seed_lo) {
+    throw RefuseError("'" + target.name + "': a min-max game takes one seed, not a range: the "
+                      "lowest value over the seeds is not the better answer of a game");
+  }
   GraphRunner runner(g, opts, layout.total_dim <= 128);
   const size_t D = layout.total_dim;
   size_t outer_dim = 0;
@@ -3404,106 +3963,129 @@ TargetResult solve_saddle_target(const CompiledTarget& target, const RunOptions&
   int iters_used = 0;
   const double tol = runner.grad_tol();
 
-  if (method == "adam" || method == "gda" || method == "sgd") {
-    std::vector<double> m(D, 0.0), v(D, 0.0);
-    for (int t = 1; t <= steps; ++t) {
-      ++iters_used;
-      auto mb = sample_mb();
-      ValGrad vg = eval_val_grad(runner, layout, z, mb);
-      auto F = signed_grad(vg.grad);
-      if (!is_stochastic && layout.projected_grad_inf(z, F) <= tol) break;
+  auto play = [&]() {
+    if (method == "adam" || method == "gda" || method == "sgd") {
+      std::vector<double> m(D, 0.0), v(D, 0.0);
+      for (int t = 1; t <= steps; ++t) {
+        ++iters_used;
+        auto mb = sample_mb();
+        ValGrad vg = eval_val_grad(runner, layout, z, mb);
+        auto F = signed_grad(vg.grad);
+        if (!is_stochastic && layout.projected_grad_inf(z, F) <= tol) break;
 
-      if (method == "adam") {
-        double bc1 = 1.0 - std::pow(0.9, static_cast<double>(t));
-        double bc2 = 1.0 - std::pow(0.999, static_cast<double>(t));
-        for (size_t i = 0; i < D; ++i) {
-          m[i] = 0.9 * m[i] + 0.1 * F[i];
-          v[i] = 0.999 * v[i] + 0.001 * F[i] * F[i];
-          z[i] -= lr * (m[i] / bc1) / (std::sqrt(v[i] / bc2) + 1e-8);
+        if (method == "adam") {
+          double bc1 = 1.0 - std::pow(0.9, static_cast<double>(t));
+          double bc2 = 1.0 - std::pow(0.999, static_cast<double>(t));
+          for (size_t i = 0; i < D; ++i) {
+            m[i] = 0.9 * m[i] + 0.1 * F[i];
+            v[i] = 0.999 * v[i] + 0.001 * F[i] * F[i];
+            z[i] -= lr * (m[i] / bc1) / (std::sqrt(v[i] / bc2) + 1e-8);
+          }
+        } else {
+          for (size_t i = 0; i < D; ++i) z[i] -= lr * F[i];
         }
-      } else {
-        for (size_t i = 0; i < D; ++i) z[i] -= lr * F[i];
+        layout.project(z);
       }
-      layout.project(z);
-    }
-  } else {
-    // Korpelevich Extragradient ("eg")
-    for (int t = 1; t <= steps; ++t) {
-      auto mb = sample_mb();
-      ValGrad vg = eval_val_grad(runner, layout, z, mb);
-      auto F = signed_grad(vg.grad);
-      if (!is_stochastic && layout.projected_grad_inf(z, F) <= tol) break;
-      ++iters_used;
+    } else {
+      // Korpelevich Extragradient ("eg")
+      for (int t = 1; t <= steps; ++t) {
+        auto mb = sample_mb();
+        ValGrad vg = eval_val_grad(runner, layout, z, mb);
+        auto F = signed_grad(vg.grad);
+        if (!is_stochastic && layout.projected_grad_inf(z, F) <= tol) break;
+        ++iters_used;
 
-      std::vector<double> z_mid(D);
-      for (size_t i = 0; i < D; ++i) z_mid[i] = z[i] - lr * F[i];
-      layout.project(z_mid);
+        std::vector<double> z_mid(D);
+        for (size_t i = 0; i < D; ++i) z_mid[i] = z[i] - lr * F[i];
+        layout.project(z_mid);
 
-      ValGrad vg_mid = eval_val_grad(runner, layout, z_mid, mb);
-      auto F_mid = signed_grad(vg_mid.grad);
-      for (size_t i = 0; i < D; ++i) z[i] -= lr * F_mid[i];
-      layout.project(z);
+        ValGrad vg_mid = eval_val_grad(runner, layout, z_mid, mb);
+        auto F_mid = signed_grad(vg_mid.grad);
+        for (size_t i = 0; i < D; ++i) z[i] -= lr * F_mid[i];
+        layout.project(z);
+      }
     }
+
+    // Exact Saddle-Newton polish on deterministic unconstrained low-dimensional games (D <= 128)
+    if (!is_stochastic && !layout.any_bounds && D <= 128 &&
+        (target.strategy.stages.empty() || target.strategy.stages[0].method == "auto" ||
+         method == "eg" || method == "newton")) {
+      const double base_h = runner.fd_step_for_hessian();
+      for (int it = 0; it < 12; ++it) {
+        ValGrad vg = eval_full_dataset_val_grad(runner, layout, z);
+        auto F = signed_grad(vg.grad);
+        double f_norm = norm2_vec(F);
+        if (max_abs_vec(F) <= 1e-3 * tol) break;  // a step past the tolerance costs little here
+        ++iters_used;
+
+        // Column-major Jacobian J_F [D x D]
+        std::vector<double> J_cm(D * D, 0.0);
+        std::vector<double> zp = z;
+        for (size_t j = 0; j < D; ++j) {
+          double h = base_h * std::max(1.0, std::abs(z[j]));
+          double orig = zp[j];
+          zp[j] = orig + h;
+          auto Fp = signed_grad(eval_full_dataset_val_grad(runner, layout, zp).grad);
+          zp[j] = orig - h;
+          auto Fm = signed_grad(eval_full_dataset_val_grad(runner, layout, zp).grad);
+          zp[j] = orig;
+          double inv_2h = 1.0 / (2.0 * h);
+          for (size_t i = 0; i < D; ++i) {
+            J_cm[j * D + i] = (Fp[i] - Fm[i]) * inv_2h;
+          }
+        }
+
+        std::vector<double> rhs(D);
+        for (size_t i = 0; i < D; ++i) rhs[i] = -F[i];
+        __LAPACK_int dl = static_cast<__LAPACK_int>(D), nrhs = 1, info = 0;
+        std::vector<__LAPACK_int> ipiv(D, 0);
+        dgesv_(&dl, &nrhs, J_cm.data(), &dl, ipiv.data(), rhs.data(), &dl, &info);
+        if (info != 0) break;
+
+        double step = 1.0;
+        bool accepted = false;
+        std::vector<double> z_cand(D);
+        for (int ls = 0; ls < 16; ++ls) {
+          for (size_t i = 0; i < D; ++i) z_cand[i] = z[i] + step * rhs[i];
+          auto Fc = signed_grad(eval_full_dataset_val_grad(runner, layout, z_cand).grad);
+          double cn = norm2_vec(Fc);
+          if (std::isfinite(cn) && cn < f_norm * (1.0 - 1e-4 * step) + 1e-15) {
+            accepted = true;
+            break;
+          }
+          step *= 0.5;
+        }
+        if (!accepted) break;
+        z = std::move(z_cand);
+      }
+    }
+  };
+
+  ValGrad vg_final;
+  double pg_inf = 0.0;
+  GameCheck verdict;
+  GameChecker checker(runner, layout, outer_dim, target.strategy.measure_rows,
+                      target.maximize);
+  // A maximizing player found beside a higher point plays again from there.
+  for (int round = 0; round < 4; ++round) {
+    play();
+    vg_final = eval_full_dataset_val_grad(runner, layout, z, nullptr, false, false,
+                                          target.strategy.measure_rows);
+    const auto F_final = signed_grad(vg_final.grad);
+    pg_inf = layout.projected_grad_inf(z, F_final);
+    verdict = GameCheck{};
+    if (!std::isfinite(vg_final.raw_obj) || !std::isfinite(pg_inf)) {
+      verdict.status = "not finite";
+      break;
+    }
+    if (!runner.sel_gradient_test(layout.projected_grad_2norm(z, F_final), vg_final.raw_obj)) {
+      verdict.status = "not converged";
+      break;
+    }
+    verdict = checker.check(z, vg_final);
+    if (verdict.ok || verdict.y_better.empty() || round == 3) break;
+    z = verdict.y_better;
   }
-
-  // Exact Saddle-Newton polish on deterministic unconstrained low-dimensional games (D <= 128)
-  if (!is_stochastic && !layout.any_bounds && D <= 128 &&
-      (target.strategy.stages.empty() || target.strategy.stages[0].method == "auto" ||
-       method == "eg" || method == "newton")) {
-    const double base_h = runner.fd_step_for_hessian();
-    for (int it = 0; it < 12; ++it) {
-      ValGrad vg = eval_full_dataset_val_grad(runner, layout, z);
-      auto F = signed_grad(vg.grad);
-      double f_norm = norm2_vec(F);
-      if (max_abs_vec(F) <= tol) break;
-      ++iters_used;
-
-      // Column-major Jacobian J_F [D x D]
-      std::vector<double> J_cm(D * D, 0.0);
-      std::vector<double> zp = z;
-      for (size_t j = 0; j < D; ++j) {
-        double h = base_h * std::max(1.0, std::abs(z[j]));
-        double orig = zp[j];
-        zp[j] = orig + h;
-        auto Fp = signed_grad(eval_full_dataset_val_grad(runner, layout, zp).grad);
-        zp[j] = orig - h;
-        auto Fm = signed_grad(eval_full_dataset_val_grad(runner, layout, zp).grad);
-        zp[j] = orig;
-        double inv_2h = 1.0 / (2.0 * h);
-        for (size_t i = 0; i < D; ++i) {
-          J_cm[j * D + i] = (Fp[i] - Fm[i]) * inv_2h;
-        }
-      }
-
-      std::vector<double> rhs(D);
-      for (size_t i = 0; i < D; ++i) rhs[i] = -F[i];
-      __LAPACK_int dl = static_cast<__LAPACK_int>(D), nrhs = 1, info = 0;
-      std::vector<__LAPACK_int> ipiv(D, 0);
-      dgesv_(&dl, &nrhs, J_cm.data(), &dl, ipiv.data(), rhs.data(), &dl, &info);
-      if (info != 0) break;
-
-      double step = 1.0;
-      bool accepted = false;
-      std::vector<double> z_cand(D);
-      for (int ls = 0; ls < 16; ++ls) {
-        for (size_t i = 0; i < D; ++i) z_cand[i] = z[i] + step * rhs[i];
-        auto Fc = signed_grad(eval_full_dataset_val_grad(runner, layout, z_cand).grad);
-        double cn = norm2_vec(Fc);
-        if (std::isfinite(cn) && cn < f_norm * (1.0 - 1e-4 * step) + 1e-15) {
-          accepted = true;
-          break;
-        }
-        step *= 0.5;
-      }
-      if (!accepted) break;
-      z = std::move(z_cand);
-    }
-  }
-
-  ValGrad vg_final = eval_full_dataset_val_grad(runner, layout, z, nullptr, false, false,
-                                                target.strategy.measure_rows);
-  auto F_final = signed_grad(vg_final.grad);
-  double pg_inf = layout.projected_grad_inf(z, F_final);
 
   TargetResult res;
   res.name = target.name;
@@ -3516,7 +4098,8 @@ TargetResult solve_saddle_target(const CompiledTarget& target, const RunOptions&
   res.iterations = iters_used;
   res.eval_calls = runner.calls;
   res.winning_seed = seed;
-  res.status = (pg_inf <= std::max(1e-6, tol * 20.0)) ? "stationary" : "saddle";
+  res.status = verdict.ok ? "stationary" : verdict.status;
+  res.note = verdict.note;
 
   auto unflat = layout.unflatten(z);
   for (size_t p = 0; p < g.params.size(); ++p) {
@@ -3884,17 +4467,42 @@ bool resolution_certified(GraphRunner& runner, const FlatParamLayout& layout,
 
 namespace {
 TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions& opts);
+
+// A subscript that depends on the unknowns is asked about at the answer, as in
+// sel: on the way there a solver may leave the axis. This runs in float64 on
+// the CPU whatever the backend. A kernel in another precision can round the
+// other way at the edge of a floor and read the entry beside, or be held at the
+// end of the axis; at such an edge the two can disagree in both directions.
+void require_subscripts_in_axis(const CompiledTarget& target, const TargetResult& res) {
+  if (target.subscript_graph.nodes.empty()) return;
+  ExecutionInputs in;
+  for (const auto& p : res.params) in.params.push_back(p.values);
+  if (in.params.size() != target.subscript_graph.params.size()) {
+    throw RefuseError("'" + target.name + "': " + any_subscript(target.subscript_graph) +
+                      " could not be checked against its axis at the answer");
+  }
+  check_subscripts(target.subscript_graph, in);
 }
 
+// ... and an answer that claims something is held to the selections inside it
+TargetResult run_target_checked(const CompiledTarget& target, const RunOptions& opts) {
+  TargetResult res = run_target_unwatched(target, opts);
+  require_subscripts_in_axis(target, res);
+  static const std::set<std::string> claims = {"evaluated", "stationary", "eigen", "root"};
+  if (claims.count(res.status)) require_inner_selections_solved(target, res, opts);
+  return res;
+}
+}  // namespace
+
 TargetResult run_target(const CompiledTarget& target, const RunOptions& opts) {
-  if (!g_progress) return run_target_unwatched(target, opts);
+  if (!g_progress) return run_target_checked(target, opts);
   // a selection inside this one reports under its own name, then this
   // target's name comes back
   const std::string outer = g_progress_target;
   g_progress_target = target.name;
   TargetResult res;
   try {
-    res = run_target_unwatched(target, opts);
+    res = run_target_checked(target, opts);
   } catch (...) {
     g_progress_target = outer;
     throw;

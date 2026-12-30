@@ -391,7 +391,7 @@ Outcome run_case(const Json& c) {
       // sel's verdict is one boolean. Here it is the status word: these are the
       // ones that claim an answer. `not converged`, `infeasible`, `refuted`,
       // `not finite`, and `not a root` claim none.
-      static const std::set<std::string> yes = {"stationary", "eigen", "saddle", "root"};
+      static const std::set<std::string> yes = {"stationary", "eigen", "root"};
       bool conv = yes.count(r.status) > 0;
       if (conv != k.at("value").b) {
         fail(o,

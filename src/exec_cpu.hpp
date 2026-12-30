@@ -17,6 +17,17 @@ struct ExecutionInputs {
 // with `g.outputs`.
 std::vector<std::vector<double>> execute_ir_cpu(const IRGraph& g, const ExecutionInputs& in);
 
+// Evaluates `g`, whose outputs are the subscripts still open (subscripts.hpp),
+// and throws RefuseError where one lies outside its axis.
+void check_subscripts(const IRGraph& g, const ExecutionInputs& in);
+
+// Checks and clears every subscript of `g` whose values do not depend on a
+// Param, a minibatch or, with `data_may_change`, the program's data.
+void settle_known_subscripts(IRGraph& g, bool data_may_change = false);
+
+// An input with the same values on every run: data, not a minibatch or a rule's state.
+bool is_known_input(const InputSpec& in);
+
 // Large element-wise operations are split over threads (on by default). Off,
 // every operation runs on the calling thread; the results are the same bits
 // either way, which tests/test_main.cpp checks.

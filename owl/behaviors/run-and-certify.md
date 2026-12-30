@@ -15,12 +15,12 @@ end-to-end parsing, tensor ssa lowering, symbolic differentiation, hardware exec
    - the graph has a recurrence: the GPU when one step carries at least 65,536 values, else `cpu`.
    - otherwise: the GPU when matrix products total at least 4,000,000 multiply-adds or some tensor holds at least 262,144 values, else `cpu`.
 6. when running on a GPU backend, [shader-codegen](../components/shader-codegen.md) emits and statically validates the `.metal`, `.cu`, or `.wgsl` module, and the runtime compiles and caches the compute pipeline.
-7. [runtimes-and-solvers](../components/runtimes-and-solvers.md) evaluates forward outputs or executes the solver chain, tests stationarity via `sel_gradient_test`, and probes nearby feasible points (`probe_lower_point`) to reject saddles and local maxima.
+7. [runtimes-and-solvers](../components/runtimes-and-solvers.md) evaluates forward outputs or executes the solver chain, tests stationarity via `sel_gradient_test`, and probes nearby feasible points (`probe_lower_point`) to reject saddles and local maxima. a min-max answer is searched for a better reply and a better move instead, and a selection inside the target is checked around its own answer.
 8. solved parameters, Chebyshev functions, and module weights publish into session scope for downstream targets; formatted witnesses print to stdout (or return as JSON) and optional `--out` `.npz` archives write to disk.
 
 ## failure modes
 
-- unsupported builtin (`sort`, `logdet`), discrete decision domain (`Z`, `B`), constrained inner bilevel selection, or unavailable backend/image decoder: throws `RefuseError`, prints `refused: <reason>` to stderr, and exits `2`.
+- unsupported builtin (`sort`, `logdet`), discrete decision domain (`Z`, `B`), constrained inner bilevel selection, inner selection that is not a quadratic with an optimum, or unavailable backend/image decoder: throws `RefuseError`, prints `refused: <reason>` to stderr, and exits `2`.
 - syntax error, missing input file, invalid flag, or `SEL2METAL_REQUIRE_GPU=1` with no accessible GPU: prints `error: <reason>` to stderr and exits `1`.
 - gradient norm meets tolerance at a saddle point or local maximum where `probe_lower_point` finds a strictly lower feasible neighbor: marks witness status `refuted` instead of `stationary`.
 - solver terminates above gradient or constraint tolerances: marks witness status `not converged`, `infeasible`, `not a root`, or `not finite`.
