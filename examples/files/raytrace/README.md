@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{c,\,r,\,a}\ \sum_{\text{pixels}}\big\lVert \mathrm{picture} - \mathrm{shade}(c, r, a)\big\rVert^2
-```
-
 <img src="raytrace.png" width="760" alt="raytrace">
 
 ## The program that ran
@@ -51,6 +47,10 @@ st_b = shade(-0.05, -0.08, 0.40, 0.52, 0.88, sky(0.13, 0.16))
 fit_r = shade(cx, cy, cz, r, cr, sky(0.04, 0.05))
 fit_g = shade(cx, cy, cz, r, cg, sky(0.05, 0.07))
 fit_b = shade(cx, cy, cz, r, cb, sky(0.13, 0.16))
+```
+
+```math
+\min_{c,\,r,\,a}\ \sum_{k\in\{\mathrm{red},\,\mathrm{green},\,\mathrm{blue}\}}\big\lVert k-\mathrm{shade}(c,\,r,\,a_k,\,\mathrm{sky}_k)\big\rVert^2\quad\text{s.t.}\quad0.15\le r\le1.5,\quad0\le a_k\le1
 ```
 
 <details><summary>the program as it ran</summary>

@@ -51,10 +51,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{p}\ (1-p_1)^2+100\,(p_2-p_1^2)^2,\qquad x_{k+1}=x_k-\eta\,(\beta\,m_k+\nabla f(x_k)),\ \ m_{k+1}=\beta\,m_k+\nabla f(x_k)
-```
-
 <img src="optimizers.png" width="760" alt="optimizers">
 
 ## The program that ran
@@ -65,6 +61,12 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 
 ```sel
 rosen[i: 0..80, j: 0..80] = log(1 + lo([-2.0 + 3.5 * j / 80, -0.6 + 2.7 * i / 80]))
+```
+
+The maths is `fit`, whose rule `mom` is the recurrence `xm`. `xg` and `xs` take the plain gradient step and the sign step.
+
+```math
+\min_{p}\ f(p)=(1-p_0)^2+100\,(p_1-p_0^2)^2,\qquad x_{k+1}=x_k-\eta\,(\beta\,m_k+\nabla f(x_k)),\ \ m_{k+1}=\beta\,m_k+\nabla f(x_k)
 ```
 
 <details><summary>the program as it ran</summary>

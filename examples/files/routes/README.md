@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{h}\ \int_0^1\big(w_\ell + V(x, y(x))\big)\sqrt{1 + y'(x)^2}\,dx,\qquad y = (\text{seed}(x) + h(x))\,x(1-x)
-```
-
 <img src="routes.png" width="760" alt="routes">
 
 ## The program that ran
@@ -49,6 +45,10 @@ yn[i: 0..160] = (2.2 + north(i / 160)) * (i / 160) * (1 - i / 160)
 ys[i: 0..160] = (-2.0 + south(i / 160)) * (i / 160) * (1 - i / 160)
 yw[i: 0..160] = (2.6 * sin(3 * pi * i / 160) + weave_nsn(i / 160)) * (i / 160) * (1 - i / 160)
 yws[i: 0..160] = (-2.4 * sin(3 * pi * i / 160) + weave_sns(i / 160)) * (i / 160) * (1 - i / 160)
+```
+
+```math
+\min_{h}\ \int_0^1\big(w_\ell + V(x, y(x))\big)\sqrt{1 + y'(x)^2}\,dx,\qquad y = (\text{seed}(x) + h(x))\,x(1-x),\qquad\text{seed}\in\{2.2,\ -2,\ 2.6\sin3\pi x,\ -2.4\sin3\pi x\}
 ```
 
 <details><summary>the program as it ran</summary>

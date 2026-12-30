@@ -49,10 +49,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{a,b,d,\omega}\ \sum_i \Big(y_i - e^{-d\,t_i}\big(a\cos\omega t_i + b\sin\omega t_i\big)\Big)^2
-```
-
 <img src="chirp.png" width="760" alt="chirp">
 
 ## The program that ran
@@ -63,6 +59,12 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 
 ```sel
 fit2 = mode(a, b, d, w) + mode(p, q, e, z)
+```
+
+The maths is `one`. `two` fits the sum of two such modes.
+
+```math
+\min_{a,b,d,\omega}\ \sum_i \Big(y_i - e^{-d\,t_i}\big(a\cos\omega t_i + b\sin\omega t_i\big)\Big)^2
 ```
 
 <details><summary>the program as it ran</summary>

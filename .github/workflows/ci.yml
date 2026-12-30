@@ -15,11 +15,15 @@ jobs:
       - name: Build & verify (Metal GPU + Accelerate + round-trip + VJP + planted bugs)
         run: |
           make -j4
-          if system_profiler SPDisplaysDataType 2>/dev/null | grep -qi "Metal"; then
-            SEL2METAL_REQUIRE_GPU=1 make test
-          else
-            make test
+          # This runner has a Metal device. If a later one has none, the job
+          # fails here and says so: without it, half the suites check nothing.
+          sh scripts/check_gpu.sh build/sel2metal metal-df64
+          sh scripts/check_gpu.sh build/sel2metal metal-f32
+          # The check itself has to be able to fail: this build has no WebGPU.
+          if sh scripts/check_gpu.sh build/sel2metal webgpu-f32; then
+            echo "ERROR: check_gpu.sh found a GPU for a backend this build does not contain"; exit 1
           fi
+          SEL2METAL_REQUIRE_GPU=1 make test
       # The WebGPU backend, on Dawn (pinned release), on this runner's GPU:
       # every WGSL kernel against the CPU reference.
       - name: WebGPU backend against the CPU reference (Dawn, pinned)
@@ -31,17 +35,14 @@ jobs:
             "https://github.com/google/dawn/releases/download/$DAWN_TAG/$DAWN_NAME.tar.gz"
           tar -xzf "$RUNNER_TEMP/dawn.tar.gz" -C "$RUNNER_TEMP"
           make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" -j4
-          if system_profiler SPDisplaysDataType 2>/dev/null | grep -qi "Metal"; then
-            SEL2METAL_REQUIRE_WEBGPU=1 make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" test
-            ./build-webgpu/sel2metal run examples/ols.sel --backend webgpu-f32 | tee /tmp/wg.out
-            grep -q 'backend: "webgpu-f32 (' /tmp/wg.out
-            # sel's conformance suite on the two float32 backends, numbers
-            # held to 1e-5 of their size
-            make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" conformance BACKEND=webgpu-f32
-            make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" conformance BACKEND=metal-f32
-          else
-            make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" test
-          fi
+          sh scripts/check_gpu.sh build-webgpu/sel2metal webgpu-f32
+          SEL2METAL_REQUIRE_GPU=1 SEL2METAL_REQUIRE_WEBGPU=1 make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" test
+          ./build-webgpu/sel2metal run examples/ols.sel --backend webgpu-f32 | tee /tmp/wg.out
+          grep -q 'backend: "webgpu-f32 (' /tmp/wg.out
+          # sel's conformance suite on the two float32 backends, numbers
+          # held to 1e-5 of their size
+          make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" conformance BACKEND=webgpu-f32
+          make WEBGPU=1 DAWN="$RUNNER_TEMP/$DAWN_NAME" conformance BACKEND=metal-f32
           if ./build/sel2metal run examples/ols.sel --backend webgpu-f32 > /tmp/nowg.out 2>&1; then
             echo "ERROR: a build without WEBGPU=1 ran webgpu-f32"; exit 1
           fi

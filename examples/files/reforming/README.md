@@ -49,15 +49,15 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{n\ge0}\ \sum_i n_i\Big(\frac{\mu_i(T)}{RT}+\ln\frac{P\,n_i}{\sum_j n_j}\Big)\quad\text{s.t.}\quad A\,n=b
-```
-
 <img src="reforming.png" width="760" alt="reforming">
 
 ## The program that ran
 
 sel's `reforming/reforming.sel`, unchanged.
+
+```math
+\min_{n}\ \sum_i n_i\Big(\mu_i+\ln\frac{P\,n_i}{\sum_j n_j}\Big)\quad\text{s.t.}\quad A\,n=b,\ \ n\ge10^{-12}
+```
 
 <details><summary>the program as it ran</summary>
 

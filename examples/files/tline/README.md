@@ -49,10 +49,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{f}\ \int_a^b\pi\,r\,f'(r)^2\,dr\quad\text{s.t.}\quad f(a)=1,\ f(b)=0\qquad\text{(the coax potential; }C\text{ and }L\text{ fall out of the minimum)}
-```
-
 <img src="tline.png" width="760" alt="tline">
 
 ## The program that ran
@@ -67,6 +63,14 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 gz[i: 0..200] = l * i / 200
 gvm[i: 0..200] = sqrt(vr(l * i / 200)^2 + vi(l * i / 200)^2)
 gim[i: 0..200] = sqrt(ir(l * i / 200)^2 + ii(l * i / 200)^2)
+```
+
+```math
+\begin{aligned}
+\mathrm{line}=\arg\min_{v_r,\,v_i,\,i_r,\,i_i}\ &\int_0^{l}\Big(\big(v_r'+R\,i_r-\omega L\,i_i\big)^2+\big(v_i'+R\,i_i+\omega L\,i_r\big)^2 \\
+&\qquad+\big(i_r'+G\,v_r-\omega C\,v_i\big)^2+\big(i_i'+G\,v_i+\omega C\,v_r\big)^2\Big)\,dz \\
+\text{s.t.}\quad&v_r(0)=1,\quad v_i(0)=0,\quad v_r(l)=R_l\,i_r(l)-X_l\,i_i(l),\quad v_i(l)=R_l\,i_i(l)+X_l\,i_r(l)
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

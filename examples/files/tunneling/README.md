@@ -30,15 +30,17 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\Delta E \;=\; \frac{v_0(0)\,v_1'(0)}{2\int_0^{6} v_0\,v_1\,dx}\;\approx\;E_1-E_0,\qquad V(x)=\tfrac18\,(x^2-a^2)^2
-```
-
 <img src="tunneling.png" width="760" alt="tunneling">
 
 ## The program that ran
 
 sel's `tunneling/tunneling.sel`, unchanged.
+
+The maths is `split`. `w0` and `w1` are the two lowest states in V, which it reads.
+
+```math
+\Delta E \;=\; \frac{v_0(0)\,v_1'(0)}{2\int_0^{6} v_0\,v_1\,dx}\;\approx\;E_1-E_0,\qquad V(x)=\tfrac18\,(x^2-a^2)^2
+```
 
 <details><summary>the program as it ran</summary>
 

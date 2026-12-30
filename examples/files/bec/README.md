@@ -32,10 +32,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{\psi=u+iv}\ \int_{[-6,6]^2}\Big(\tfrac12|\nabla\psi|^2+\tfrac12 r^2|\psi|^2+\tfrac{g}{2}|\psi|^4-\Omega\,\mathrm{Re}\,\psi^{*}L_z\psi\Big)\,dA\quad\text{s.t.}\quad\int|\psi|^2=1,\qquad L_z=-i(x\,\partial_y-y\,\partial_x)
-```
-
 <img src="bec.png" width="760" alt="bec">
 
 ## The program that ran
@@ -54,6 +50,10 @@ bdens[i: 0..80, j: 0..80] = u(-5.2 + 10.4 * j / 80, -5.2 + 10.4 * i / 80)^2 + v(
 bph[i: 0..80, j: 0..80] = atan2(v(-5.2 + 10.4 * j / 80, -5.2 + 10.4 * i / 80), u(-5.2 + 10.4 * j / 80, -5.2 + 10.4 * i / 80))
 bjx[i: 0..40, j: 0..40] = u(-5.2 + 10.4 * j / 40, -5.2 + 10.4 * i / 40) * dx(v)(-5.2 + 10.4 * j / 40, -5.2 + 10.4 * i / 40) - v(-5.2 + 10.4 * j / 40, -5.2 + 10.4 * i / 40) * dx(u)(-5.2 + 10.4 * j / 40, -5.2 + 10.4 * i / 40)
 bjy[i: 0..40, j: 0..40] = u(-5.2 + 10.4 * j / 40, -5.2 + 10.4 * i / 40) * dy(v)(-5.2 + 10.4 * j / 40, -5.2 + 10.4 * i / 40) - v(-5.2 + 10.4 * j / 40, -5.2 + 10.4 * i / 40) * dy(u)(-5.2 + 10.4 * j / 40, -5.2 + 10.4 * i / 40)
+```
+
+```math
+\min_{\psi=u+iv}\ \int_{[-6,6]^2}\Big(\tfrac12|\nabla\psi|^2+\tfrac12 r^2|\psi|^2+\tfrac{g}{2}|\psi|^4-\Omega\,\mathrm{Re}\,\psi^{*}L_z\psi\Big)\,dA\quad\text{s.t.}\quad\int|\psi|^2=1,\qquad L_z=-i(x\,\partial_y-y\,\partial_x)
 ```
 
 <details><summary>the program as it ran</summary>

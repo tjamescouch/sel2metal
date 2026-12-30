@@ -30,18 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{y}\ \int_0^1\sqrt{\frac{1+y'^2}{2\,g\,y}}\,dx\qquad\text{(the brachistochrone: fastest descent)}
-```
-
-```math
-\min_{y}\ \int_0^1 y\,\sqrt{1+y'^2}\,dx\quad\text{s.t.}\quad\int_0^1\sqrt{1+y'^2}\,dx=L\qquad\text{(the hanging chain)}
-```
-
-```math
-\min_{y\ge 0}\ \int_0^1 n(y)\,\sqrt{1+y'^2}\,dx,\qquad n(h)=e^{\kappa h}\qquad\text{(Fermat: light through a graded medium)}
-```
-
 <img src="curves.png" width="760" alt="curves">
 
 ## The program that ran
@@ -54,6 +42,10 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 gx[i: 0..200] = i / 200
 gy[i: 0..200] = 0 - y(i / 200)
 glin[i: 0..200] = 0 - (y0 * (1 - i / 200) + depth * (i / 200))
+```
+
+```math
+\mathrm{time}=\arg\min_{v}\ \int_0^1\sqrt{\frac{1+y'(x)^2}{2\,g\,y(x)}}\,dx,\qquad y(x)=y_0\,(1-x)+\mathrm{depth}\;x+x(1-x)\,v(x)
 ```
 
 <details><summary>the program as it ran</summary>

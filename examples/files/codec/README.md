@@ -34,10 +34,6 @@ Photo credit: the portrait is the official U.S. Navy photograph of Commodore Gra
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{\theta,\phi}\ \mathbb E_{x,\,\varepsilon}\Big[\tfrac{1}{2\sigma^2}\big\|g_\theta(z)-x\big\|^2+\sum_i\mathrm{KL}\big(\mathcal N(\mu_i,\sigma_i)\,\big\|\,\mathcal N(0,1)\big)\Big],\qquad z=\mu_\phi(x)+\sigma_\phi(x)\,\varepsilon
-```
-
 <img src="codec.png" width="760" alt="codec">
 
 ## The program that ran
@@ -51,6 +47,10 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 ```sel
 was[r: 0..575, c: 0..511] = X[62 * floor((575 - r) / 32) + 2 * floor(c / 32), 32 * mod(575 - r, 32) + mod(c, 32)] + means[62 * floor((575 - r) / 32) + 2 * floor(c / 32)]
 rec_full[r: 0..575, c: 0..511] = picture[r, c] + means[62 * floor((575 - r) / 32) + 2 * floor(c / 32)]
+```
+
+```math
+\min_{\theta,\phi}\ \mathbb E_{x,\,\varepsilon}\Big[\tfrac{1}{2\sigma^2}\big\|g_\theta(z)-x\big\|^2+\sum_i\mathrm{KL}\big(\mathcal N(\mu_i,\sigma_i)\,\big\|\,\mathcal N(0,1)\big)\Big],\qquad z=\mu_\phi(x)+\sigma_\phi(x)\,\varepsilon
 ```
 
 <details><summary>the program as it ran</summary>

@@ -49,15 +49,15 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\ddot{\mathbf r} = \sum_{m=1}^{3} \frac{\mathbf r_m - \mathbf r}{\left(|\mathbf r_m - \mathbf r|^2 + h^2\right)^{3/2}} - k\,\mathbf r - b\,\dot{\mathbf r}
-```
-
 <img src="magnet.png" width="760" alt="magnet">
 
 ## The program that ran
 
 sel's `magnet/magnet.sel`, unchanged.
+
+```math
+\ddot{\mathbf r} = \sum_{m=1}^{3} \frac{\mathbf r_m - \mathbf r}{\left(|\mathbf r_m - \mathbf r|^2 + h^2\right)^{3/2}} - k\,\mathbf r - b\,\dot{\mathbf r}
+```
 
 <details><summary>the program as it ran</summary>
 

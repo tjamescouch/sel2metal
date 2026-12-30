@@ -30,10 +30,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{v}\ \sum_{\text{cells}}\sum_{e\,\in\,\text{hit edges}}\big(\nabla f(p_e)\cdot(v_c - p_e)\big)^2 + 10^{-3}\lVert v\rVert^2
-```
-
 <img src="dualcontour.png" width="760" alt="dualcontour">
 
 ## The program that ran
@@ -44,6 +40,10 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 
 ```sel
 used[i: 0..n-1, j: 0..n-1, k: 0..n-1] = sum(hit[i, j, k])
+```
+
+```math
+\min_{v}\ \sum_{\text{cells}}\sum_{e\,\in\,\text{hit edges}}\big(\nabla f(p_e)\cdot(v_c - p_e)\big)^2 + 10^{-3}\lVert v\rVert^2
 ```
 
 <details><summary>the program as it ran</summary>

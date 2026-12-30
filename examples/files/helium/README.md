@@ -32,10 +32,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-E=\min_\psi\int\Big(\tfrac12\big[r_1r_2r_{12}(\Psi_1^2+\Psi_2^2+2\Psi_u^2)+r_2(r_1^2-r_2^2+r_{12}^2)\Psi_1\Psi_u+r_1(r_2^2-r_1^2+r_{12}^2)\Psi_2\Psi_u\big]+\big(r_1r_2-Z\,r_{12}(r_1+r_2)\big)\psi^2\Big)\ \ \text{st}\ \int r_1r_2r_{12}\,\psi^2=1
-```
-
 <img src="helium.png" width="760" alt="helium">
 
 ## The program that ran
@@ -59,6 +55,17 @@ pair_g[i: 0..40, j: 0..40] = pair_fn(v, al, 0.02 + 3.98 * j / 40, 0.02 + 3.98 * 
 pair_no[i: 0..40, j: 0..40] = pair_fn(w, al, 0.02 + 3.98 * j / 40, 0.02 + 3.98 * i / 40)
 pair_hm[i: 0..40, j: 0..40] = pair_fn(va, alb, 0.02 + 10.98 * j / 40, 0.02 + 10.98 * i / 40)
 pair_hew[i: 0..40, j: 0..40] = pair_fn(v, al, 0.02 + 10.98 * j / 40, 0.02 + 10.98 * i / 40)
+```
+
+The maths is `atom`, with Z = 2, L = `La` and α = `al`. `noee` drops the repulsion term r₁r₂ψ², and `anion` has Z = 1, L = `Lb` and α = `alb`.
+
+```math
+\begin{aligned}
+\min_v\ \int_{[0,L]^3}\Big(&\tfrac12\big[r_1r_2r_{12}(\Psi_1^2+\Psi_2^2+2\Psi_u^2)+r_2(r_1^2-r_2^2+r_{12}^2)\Psi_1\Psi_u+r_1(r_2^2-r_1^2+r_{12}^2)\Psi_2\Psi_u\big] \\
+&+\big(r_1r_2-Z\,r_{12}(r_1+r_2)\big)\psi^2\Big)\,dx\,dy\,dz\quad\text{s.t.}\quad\int_{[0,L]^3} r_1r_2r_{12}\,\psi^2=1 \\
+\psi=e^{-\alpha(x+y+2z)/2}\,v(x,y,z),\ \ &r_1=\tfrac{y+z}{2},\ \ r_2=\tfrac{x+z}{2},\ \ r_{12}=\tfrac{x+y}{2} \\
+&\Psi_1=\psi_y+\psi_z-\psi_x,\ \ \Psi_2=\psi_x+\psi_z-\psi_y,\ \ \Psi_u=\psi_x+\psi_y-\psi_z
+\end{aligned}
 ```
 
 <details><summary>the program as it ran</summary>

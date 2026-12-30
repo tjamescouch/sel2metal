@@ -2761,6 +2761,41 @@ void test_a_point_at_float64_resolution_is_stationary_as_in_sel() {
   CHECK(stalled.status == "not converged" && !stalled.resolution_certified);
 }
 
+// `sel2metal ir` prints a constant so that it reads back as the same number. It
+// printed six digits, and a program built from its output came out different.
+void test_ir_constants_read_back_exactly() {
+  const std::vector<double> want = {0.1234567890123, 1.0 / 3.0, 1.2345678901234567e-300, 0.1,
+                                    -98765.432109876543, 1e22, 2.0, 5e-324, 1.7976931348623157e308};
+  for (double v : want) {
+    IRGraph g;
+    IRNode n;
+    n.op = OpKind::Const;
+    n.shape = {2};
+    n.const_data = {v, -v};
+    g.add_node(n);
+    const std::string text = format_ir(g);
+    const char* at = text.c_str() + text.rfind('[') + 1;
+    char* end = nullptr;
+    const double first = std::strtod(at, &end);
+    CHECK(first == v);
+    CHECK(std::strtod(end + 1, nullptr) == -v);
+  }
+  IRGraph g;
+  ir_full(g, {}, 0.1);
+  CHECK(format_ir(g).find("Const [0.1]") != std::string::npos);
+  // a table too long to print says so
+  IRNode table;
+  table.op = OpKind::Const;
+  table.shape = {5};
+  table.const_data = {1, 2, 3, 4, 5.5};
+  g.add_node(table);
+  CHECK(format_ir(g).find("[5 values, not shown]") != std::string::npos);
+
+  // and through a program
+  auto p = compile_sel_source("f = @[x: R] (x - 0.7654321098765)^2\n", {}, target_opts("f"));
+  CHECK(format_ir(p.targets.at(0).forward_graph).find("0.7654321098765") != std::string::npos);
+}
+
 // Newton started a hair off a saddle leaves it, as sel's does. Shifting the
 // Hessian until it was positive definite made the step along the direction of
 // negative curvature an eighth of the gradient: from 1e-6 it had reached 8e-4
@@ -4513,6 +4548,7 @@ int main() {
     run_test("A point at float64 resolution is stationary, as in sel",
              test_a_point_at_float64_resolution_is_stationary_as_in_sel);
     run_test("Newton leaves a saddle", test_newton_leaves_a_saddle);
+    run_test("The ir listing's constants read back exactly", test_ir_constants_read_back_exactly);
     run_test("Random streams match sel on every backend",
              test_random_streams_match_sel_on_every_backend);
     run_test("L-BFGS finishes sel's kan in its budget", test_lbfgs_finishes_sels_kan_in_its_budget);

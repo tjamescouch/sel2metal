@@ -49,10 +49,6 @@
 *sel2metal `7b647de`, sel `aa0239e`, benchmark run 2026-12-24T13:42Z. `stationary` means the gradient test passed; it is not a proof of a minimum ([what the fuzzer finds](../benchmark/README.md#what-a-status-means)).*
 <!-- kpi:end -->
 
-```math
-\min_{\theta}\ \int_0^{20}\big(\theta''(t) + c\,\theta'(t) + \sin\theta(t)\big)^2\,dt,\qquad \theta(0)=\theta_0,\ \ \theta'(0)=0
-```
-
 <img src="pendulum.png" width="760" alt="pendulum">
 
 ## The program that ran
@@ -65,6 +61,10 @@ After the solve, these lines are evaluated to sample the answer for the figure. 
 gt[i: 0..300] = 20.0 * i / 300
 gth[i: 0..300] = th(20.0 * i / 300)
 gom[i: 0..300] = th'(20.0 * i / 300)
+```
+
+```math
+\min_{\theta}\ \int_0^{20}\big(\theta''(t) + c\,\theta'(t) + \sin\theta(t)\big)^2\,dt,\qquad \theta(0)=\theta_0,\ \ \theta'(0)=0
 ```
 
 <details><summary>the program as it ran</summary>
