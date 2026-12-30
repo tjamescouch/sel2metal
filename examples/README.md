@@ -780,7 +780,7 @@ Program: **changed from sel's** before it ran. [What ran](files/dicom/README.md#
 | <a href="https://github.com/tjamescouch/sel/blob/main/examples/files/xray/README.md"><img src="https://raw.githubusercontent.com/tjamescouch/sel/main/examples/files/xray/xray.png" width="440" alt="xray, drawn by its sel example"></a> | <a href="files/xray/README.md"><img src="files/xray/xray.png" width="440" alt="xray, drawn by sel2metal"></a> |
 
 ```math
-\min_{p,\,b}\ \frac1{23}\Big[\frac{1}{\sigma^2}\sum_m\big(\hat T_m(S)-T_m\big)^2+\lambda\,\|D_2\,p\|^2\Big]\quad\text{s.t.}\quad\textstyle\sum_k E_k S_k/2000=1,\qquad S_k=\mathrm{kram}_k\,p_k^2+b^2\,\mathrm{lines}_k
+\min_{p,\,b}\ \frac1{23}\Big[\frac{1}{\sigma^2}\sum_m\Big(\frac{\hat T_m(S)-T_m}{T_m}\Big)^2+\lambda\,\|D_2\,p\|^2\Big]\quad\text{s.t.}\quad\textstyle\sum_k E_k S_k/2000=1,\qquad S_k=\mathrm{kram}_k\,p_k^2+b^2\,\mathrm{lines}_k
 ```
 
 Program: sel's, unchanged. [What ran](files/xray/README.md#the-program-that-ran).
