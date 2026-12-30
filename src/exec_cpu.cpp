@@ -46,8 +46,10 @@ struct CheckSubscripts {
 void require_in_axis(const IRNode& n, const std::vector<double>& values) {
   for (const auto& b : n.subscripts) {
     for (double v : values) {
-      if (v >= static_cast<double>(-b.length) && v < static_cast<double>(b.length)) continue;
-      throw RefuseError(out_of_axis(b.where, v, b.axis, b.length));
+      if (!(v >= static_cast<double>(-b.length) && v < static_cast<double>(b.length))) {
+        throw RefuseError(out_of_axis(b.where, v, b.axis, b.length));
+      }
+      if (v != std::floor(v)) throw RefuseError(not_whole(b.where, v));
     }
   }
 }

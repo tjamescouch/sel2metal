@@ -35,6 +35,8 @@
 #else
 #include <unistd.h>
 #endif
+#include <sys/wait.h>
+#include <unistd.h>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -3370,7 +3372,24 @@ void test_a_real_subscript_is_refused_as_in_sel() {
   CHECK(refused("a = v[4 / 2]\n", "a"));
   CHECK(refused("a[k: 0..4] = v[floor(k / 2) + 0.5]\n", "a"));
   CHECK(refused("f = @[x: R] (x - 2.2)^2 + v[x]\n", "f"));
+  // the entries of an array decide too, and one real entry makes the array real
+  CHECK(refused("ix = [0.0, -2.6, 1.0]\na = v[ix]\n", "a"));
+  CHECK(refused("ix = [0, 1.5]\na = v[ix[0]]\n", "a"));
+  CHECK(refused("ix = [0.0, 1.0]\na[i: 0..1] = v[ix[i]]\n", "a"));
+  // data is float64 whatever it holds: there the values decide
+  DataMap data;
+  data["at"] = TensorData{{3}, {0.0, -2.6, 1.0}};
+  auto on_data = [&](const std::string& body) {
+    LowerOptions lo;
+    lo.target_name = "a";
+    return execute_sel_program("v[i: 0..40] = 10 i\n" + body, data, lo, cpu_run_opts()).at(0).value;
+  };
+  CHECK_THROWS(RefuseError, on_data("a = v[at]\n"));
+  CHECK_THROWS(RefuseError, on_data("a[i: 0..1] = v[at[i]]\n"));
+  CHECK_THROWS(RefuseError, on_data("a = v[at[1]]\n"));
+  CHECK(on_data("a = v[floor(at)]\n") == (std::vector<double>{0, 380, 10}));
   // whole subscripts, and ones the program rounded itself, are as before
+  CHECK(run("ix = [0, -2, 1]\na = v[ix]\n", "a").value == (std::vector<double>{0, 390, 10}));
   auto values = [&](const std::string& body) { return run(body, "a").value; };
   CHECK(values("a[k: 0..4] = v[floor(k / 2)]\n") == (std::vector<double>{0, 0, 10, 10, 20}));
   CHECK(values("a[k: 0..4] = v[2 floor(k / 2)]\n") == (std::vector<double>{0, 0, 20, 20, 40}));
@@ -3422,12 +3441,29 @@ void test_a_subscript_outside_its_axis_is_refused() {
     CHECK(says("a = 0 * v[idx[2]]", be) == outside("v[idx[2]]", "5", 0, 3));
     CHECK(says("b[i: 0..1] = v[2 i]\na = b[idx]", be) == outside("b[idx]", "5", 0, 2));
     CHECK(says("a = E[p ~ data(v)] v[floor(p)]", be) == outside("v[floor(p)]", "3", 0, 3));
+    // k - 3 floor(k / 3) is 4 at 1e17 in float64
+    CHECK(says("k = [1e17]\na[i: 0..0] = v[floor(mod(k[i], 3))]", be) ==
+          outside("v[floor(mod(k[i], 3))]", "4", 0, 3));
+    CHECK(run("k = [100000.0]\na[i: 0..0] = v[floor(mod(k[i], 3))]", be).value == (std::vector<double>{2}));
     CHECK(says("a = v[1..3]", be) == "v[1..3]: the slice 1..3 runs past axis 0, which has 3 entries");
     // in a recurrence, from the step's number and from what it carries
     CHECK(says("a[0] = 0.0\na[t: 0..3] = a[t-1] + v[2 t]", be) == outside("v[2 t]", "4", 0, 3));
     CHECK(says("a[0] = 0.0\na[t: 0..3] = a[t-1] + v[t - 5]", be) == outside("v[t - 5]", "-4", 0, 3));
     CHECK(says("a[0] = 0.0\na[t: 0..3] = a[t-1] + v[floor(a[t-1])]", be) ==
           outside("v[floor(a[t - 1])]", "3", 0, 3));
+    // in a recurrence written out for a derivative: read from outside the step, and in a
+    // recurrence inside it, where the first step is in range and the second is not
+    const std::string outer = "h(u, y) = x[2] where\n  x[0] = y\n  x[t: 0..2] = x[t-1]*y + v[u]\n"
+                              "f(y) = h(floor(y), y)\n";
+    CHECK(says(outer + "a = f'(4.0)", be) == outside("v[u]", "4", 0, 3));
+    CHECK_NEAR(run(outer + "a = f'(2.0)", be).value[0], 15.0, 1e-4);
+    auto nested = [](const std::string& stride) {
+      return "t100[k: 0..100] = 1.0 k\ng(p, y) = w[70] where\n  w[0] = y\n"
+             "  w[s: 0..70] = w[s-1]*0.5 + t100[" + stride + "*p + s]\n"
+             "f(y) = x[2] where\n  x[0] = y\n  x[t: 0..2] = x[t-1]*y + g(t, y)\na = f'(2.0)";
+    };
+    CHECK(says(nested("16"), be) == outside("t100[16 * p + s]", "101", 0, 101));
+    CHECK_NEAR(run(nested("15"), be).value[0], 180.0, 1e-3);
     // inside a solve
     CHECK(says("a = @[x: R] (x - 1)^2 + +[i: 0..2] v[2 i]", be) == outside("v[2 i]", "4", 0, 3));
     CHECK(says("a = @[x: R] (x - 1)^2 st x >= +[i: 0..2] v[2 i]", be) ==
@@ -3462,7 +3498,9 @@ void test_a_subscript_outside_its_axis_is_refused() {
   CHECK(left_open("a[i: 0..1] = v[2 i]") == "");
   CHECK(left_open("a = @[x: R] (x - 1)^2 + v[floor(x)]") == "v[floor(x)]");
   CHECK(left_open("a = @[x: R] (x - 1)^2 + v[floor(max(0, min(x, 2)))]") == "");
-  CHECK(left_open("a = @[x: R] (x - 1)^2 + v[mod(floor(x), 3)]") == "");
+  // mod(k, 3) as computed is in 0 .. 2 only for k of a moderate size
+  CHECK(left_open("a = @[x: R] (x - 1)^2 + v[mod(floor(x), 3)]") == "v[mod(floor(x), 3)]");
+  CHECK(left_open("a = @[x: R, x >= 0, x <= 1000] (x - 1)^2 + v[mod(floor(x), 3)]") == "");
 
   // an emitted program is given its data later, so data settles nothing in it
   auto left_open_on_data = [&](const std::string& body, bool emitted) {
@@ -3475,7 +3513,9 @@ void test_a_subscript_outside_its_axis_is_refused() {
   };
   CHECK(left_open_on_data("a[i: 0..1] = v[at[i]]", false) == "");
   CHECK(left_open_on_data("a[i: 0..1] = v[at[i]]", true) == "v[at[i]]");
-  CHECK(left_open_on_data("a[i: 0..1] = v[mod(floor(at[i]), 3)]", true) == "");
+  CHECK(left_open_on_data("a[i: 0..1] = v[mod(floor(at[i]), 3)]", true) == "v[mod(floor(at[i]), 3)]");
+  CHECK(left_open_on_data("a[i: 0..1] = v[max(0, min(at[i], 2))]", true) != "");  // may be 0.5
+  CHECK(left_open_on_data("a[i: 0..1] = v[max(0, min(floor(at[i]), 2))]", true) == "");
   CHECK(left_open_on_data("a[i: 0..1] = v[idx[i]] at[i]", true) == "");
 
   // a minibatch is asked about every row, not only those it starts with (nothing is fitted here)
@@ -3496,6 +3536,99 @@ void test_a_subscript_outside_its_axis_is_refused() {
   };
   CHECK(judged(0.0) == outside("v[floor(p) + floor(x)]", "3", 0, 3));
   CHECK(judged(-1.0) == "");
+}
+
+// A selection inside an expression is solved by steps that evaluate its body at
+// a direction, at 0 and at 1. A subscript in it is judged at its answer, as in
+// sel, and not at those.
+void test_a_subscript_in_an_inner_selection_is_judged_at_its_answer() {
+  std::vector<EvalBackend> all = {EvalBackend::CpuRef};
+  if (metal_gpu_available()) all.push_back(EvalBackend::MetalF32);
+  for (EvalBackend be : all) {
+    RunOptions ro = cpu_run_opts();
+    ro.backend = be;
+    auto run = [&](const std::string& body) {
+      return execute_sel_program("v = [10.0, 20.0, 30.0]\n" + body + "\n", {}, target_opts("h"), ro).at(0);
+    };
+    // the index it is refused for, "" if it is accepted
+    auto index = [&](const std::string& body) -> std::string {
+      try {
+        (void)run(body);
+      } catch (const RefuseError& e) {
+        const std::string s = e.what();
+        const size_t at = s.find(": index ");
+        return at == std::string::npos ? s : s.substr(at + 8, s.find(" is out") - at - 8);
+      }
+      return "";
+    };
+    struct Centre { std::string at, refused; };
+    for (const Centre& c : {Centre{"1.5", ""}, Centre{"2.5", ""}, Centre{"-1.5", ""}, Centre{"5.5", "5"},
+                            Centre{"3.5", "3"}, Centre{"-4.5", "-5"}}) {
+      const std::string a = "(" + c.at + ")";
+      for (const std::string scale : {"", "0.1*"}) {
+        const std::string q = scale + "(z - " + a + ")^2", V = "0*v[floor(z)]";
+        CHECK(index("h = 1 + (min[z: R] " + q + " + " + V + ")") == c.refused);
+        CHECK(index("h = 1 + (max[z: R] " + V + " - " + q + ")") == c.refused);
+        CHECK(index("h = 1 + (@[z: R] " + q + " + " + V + ")") == c.refused);
+        CHECK(index("h = 1 + (^[z: R] " + V + " - " + q + ")") == c.refused);
+      }
+      // through a function, and inside a solve
+      const std::string g = "g(a) = @[z: R] 0.1*(z - a)^2 + 0*v[floor(z)]\n";
+      CHECK(index(g + "h = 1 + g(" + c.at + ")") == c.refused);
+      CHECK(index(g + "h = @[x: R] (x - g(" + c.at + "))^2") == c.refused);
+      const std::string m = "g(a) = min[z: R] (z - a)^2 + 0*v[floor(z)]\n";
+      CHECK(index(m + "h = @[x: R] (x - " + a + ")^2 + g(x)") == c.refused);
+      // one inside another: k(z) is judged at k's answer for g's answer
+      CHECK(index("k(b) = @[y: R] (y - b)^2 + 0*v[floor(y)]\ng(a) = min[z: R] (z - a)^2 + 0*k(z)\n"
+                  "h = 1 + g(" + c.at + ")") == c.refused);
+      // two unknowns
+      CHECK(index("h = 1 + (min[z: [2]] (z[0] - " + a + ")^2 + 2*(z[1] - 0.5)^2 + 0*v[floor(z[0])])") == c.refused);
+      CHECK(index("h = 1 + (@[z: [2]] (z[0] - 0.25)^2 + 2*(z[1] - " + a + ")^2 + 0*v[floor(z[1])])") == c.refused);
+    }
+    // a subscript that the unknown does not move is judged wherever it is first read
+    CHECK(index("u = v[floor(5.5)]\nh = 1 + (min[z: R] (z - 7)^2 + u)") == "5");
+    CHECK(index("b[i: 0..1] = v[4 i]\nh = 1 + (@[z: R] (z - 7)^2 + 0*b[0])") == "4");
+    // and what is in range has its value
+    CHECK_NEAR(run("h = 1 + (@[z: R] 0.1*(z - 1.5)^2 + 0*v[floor(z)])").value[0], 2.5, 1e-4);
+    CHECK_NEAR(run("h = 1 + (min[z: R] (z - 1.5)^2 + v[floor(max(1, min(z, 1)))])").value[0], 21.0, 1e-4);
+    CHECK_NEAR(run("g(a) = @[z: R] (z - a)^2 + 0*v[floor(z)]\nh = @[x: R] (x - g(1.5))^2").params[0].values[0],
+               1.5, 1e-3);
+  }
+}
+
+std::string g_cli;  // the sel2metal built beside this program
+
+// `sel2metal emit` itself: kernels carry no check, so a subscript that follows
+// the unknowns or the data is refused, whatever the data given to it is.
+void test_emit_refuses_a_subscript_it_cannot_check() {
+  const auto dir = std::filesystem::temp_directory_path() /
+                   ("sel2metal_emit_" + std::to_string(static_cast<long>(getpid())));
+  std::filesystem::create_directories(dir);
+  DataMap data;
+  data["at"] = TensorData{{2}, {0.0, 1.0}};
+  write_npz_uncompressed((dir / "d.npz").string(), data);
+  auto cli = [&](const std::string& cmd, const std::string& body, const std::string& more) {
+    std::ofstream(dir / "p.sel") << "v = [1.0, 2.0, 3.0]\n" << body << "\n";
+    const std::string line = "'" + g_cli + "' " + cmd + " '" + (dir / "p.sel").string() + "' a --data '" +
+                             (dir / "d.npz").string() + "' " + more + " > '" + (dir / "out").string() + "' 2>&1";
+    const int rc = std::system(line.c_str());
+    std::ifstream in(dir / "out");
+    return std::make_pair(WIFEXITED(rc) ? WEXITSTATUS(rc) : -1,
+                          std::string(std::istreambuf_iterator<char>(in), {}));
+  };
+  for (const char* target : {"metal", "cuda", "wgsl"}) {
+    const std::string to = std::string("--target ") + target;
+    for (const char* body : {"a[i: 0..1] = v[at[i]]", "a = @[x: R] (x - 1)^2 + v[floor(x)]"}) {
+      const auto [rc, out] = cli("emit", body, to);
+      CHECK(rc == 2);
+      CHECK(out.find("an emitted program has no check of it") != std::string::npos);
+    }
+    for (const char* body : {"a[i: 0..1] = v[max(0, min(floor(at[i]), 2))]", "a[i: 0..1] = v[2 i] + at[i]"}) {
+      CHECK(cli("emit", body, to).first == 0);
+    }
+  }
+  CHECK(cli("run", "a[i: 0..1] = v[at[i]]", "--backend cpu").first == 0);
+  std::filesystem::remove_all(dir);
 }
 
 // v[a i + b j + c] and a recurrence reading v[a t + c], on random ranges: each
@@ -4697,7 +4830,8 @@ void test_native_diloco_solver() {
   CHECK(refused_orphan_workers);
 }
 
-int main() {
+int main(int, char** argv) {
+  g_cli = (std::filesystem::absolute(argv[0]).parent_path() / "sel2metal").string();
 #ifdef FORCE_GPU_COMPUTATION
   // The rest of the suite asks for the CPU reference by name throughout, which
   // this build refuses; it is run by the ordinary build.
@@ -4810,6 +4944,9 @@ int main() {
     run_test("A real subscript is refused, as in sel", test_a_real_subscript_is_refused_as_in_sel);
     run_test("A subscript outside its axis is refused, as in sel",
              test_a_subscript_outside_its_axis_is_refused);
+    run_test("A subscript in an inner selection is judged at its answer",
+             test_a_subscript_in_an_inner_selection_is_judged_at_its_answer);
+    run_test("emit refuses a subscript it cannot check", test_emit_refuses_a_subscript_it_cannot_check);
     run_test("Random subscripts agree with indexing", test_random_subscripts_agree_with_indexing);
     run_test("A complex power is refused", test_a_complex_power_is_refused);
     run_test("Review findings agree with sel", test_review_findings_agree_with_sel);

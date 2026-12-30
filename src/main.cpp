@@ -382,7 +382,7 @@ int main(int argc, char** argv) {
           throw RefuseError("'" + t.name + "': whether " + any_subscript(t.subscript_graph) +
                             " stays inside its axis depends on its unknowns or its data, and an "
                             "emitted program has no check of it; sel2metal run has. A subscript kept in "
-                            "range by mod, or by max and min, needs none");
+                            "range by max and min, v[floor(max(0, min(i, n - 1)))], needs none unless i can be nan");
         }
         graphs.push_back(t.kind == TaskKind::Evaluate ? &t.forward_graph : &t.val_grad_graph);
         names.push_back(t.name);

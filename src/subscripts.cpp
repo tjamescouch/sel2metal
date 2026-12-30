@@ -113,10 +113,19 @@ Range op_range(const IRGraph& g, const IRNode& n, const std::vector<Range>& r) {
       return corners(a.lo / b.lo, a.lo / b.hi, a.hi / b.lo, a.hi / b.hi, false);
     case OpKind::MaxElem: return Interval{std::max(a.lo, b.lo), std::max(a.hi, b.hi), whole};
     case OpKind::MinElem: return Interval{std::min(a.lo, b.lo), std::min(a.hi, b.hi), whole};
-    case OpKind::Mod:
-    case OpKind::RngMod:
+    case OpKind::RngMod:  // in integers
       if (b.lo <= 0.0) return std::nullopt;
-      return Interval{0.0, whole ? b.hi - 1.0 : b.hi, whole};
+      return Interval{0.0, b.hi - 1.0, true};
+    case OpKind::Mod: {
+      // a - b floor(a / b), as computed: in 0 .. b - 1 only where a / b is not
+      // rounded up to the next whole number, which float32 keeps to here. Past
+      // it the result can be b, or far outside.
+      constexpr double kExact = 0x1p21;
+      if (!whole || b.lo <= 0.0 || b.hi > kExact || a.lo < -kExact || a.hi > kExact) {
+        return std::nullopt;
+      }
+      return Interval{0.0, b.hi - 1.0, true};
+    }
     default: return std::nullopt;
   }
 }
@@ -142,7 +151,7 @@ void settle_by_range(IRGraph& g, std::vector<Range> r) {
     if (n.op != OpKind::Input && n.op != OpKind::Param) r[i] = node_range(g, n, r);
     if (r[i]) {
       std::erase_if(n.subscripts, [&](const SubscriptBound& b) {
-        return r[i]->lo >= -static_cast<double>(b.length) &&
+        return r[i]->whole && r[i]->lo >= -static_cast<double>(b.length) &&
                r[i]->hi <= static_cast<double>(b.length - 1);
       });
     }
@@ -210,6 +219,14 @@ std::string out_of_axis(const std::string& where, double index, int axis, int64_
   return os.str();
 }
 
+std::string not_whole(const std::string& where, double index) {
+  std::ostringstream os;
+  os.precision(17);
+  os << where << ": a subscript must be a whole number, and " << index
+     << " is real; write floor(...) to round it down";
+  return os.str();
+}
+
 bool computes_subscript(const IRNode& n) {
   if (!n.subscripts.empty()) return true;
   return n.op == OpKind::Scan && n.scan_sub && n.scan_sub->graph &&
@@ -221,6 +238,22 @@ void clear_subscripts(IRGraph& g) {
     n.subscripts.clear();
     if (n.scan_sub && n.scan_sub->graph) clear_subscripts(*n.scan_sub->graph);
   }
+}
+
+bool clear_subscripts_that_follow(IRGraph& g, ValueId p, size_t from) {
+  bool any = !g.node(p).subscripts.empty();
+  g.node(p).subscripts.clear();
+  std::vector<char> follows(g.nodes.size(), 0);
+  follows[static_cast<size_t>(p)] = 1;
+  for (size_t i = from; i < g.nodes.size(); ++i) {
+    IRNode& n = g.nodes[i];
+    for (ValueId in : n.inputs) follows[i] = follows[i] || follows[static_cast<size_t>(in)];
+    if (!follows[i] || !computes_subscript(n)) continue;
+    any = true;
+    n.subscripts.clear();
+    if (n.op == OpKind::Scan) clear_subscripts(*n.scan_sub->graph);
+  }
+  return any;
 }
 
 std::string any_subscript(const IRGraph& g) {
@@ -252,7 +285,7 @@ void judge_subscripts(IRGraph& g, IRGraph& open, bool data_may_change) {
     } else if (is_known_input(in)) {
       Range& at = r[static_cast<size_t>(in.value_id)];
       at = range_of(in.default_values);
-      if (at && data_may_change) at = Interval{-INFINITY, INFINITY, at->whole};
+      if (at && data_may_change) at = Interval{-INFINITY, INFINITY, false};
     }
   }
   settle_by_range(g, std::move(r));

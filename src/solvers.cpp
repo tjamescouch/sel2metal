@@ -4333,8 +4333,9 @@ TargetResult run_target_unwatched(const CompiledTarget& target, const RunOptions
 
 // A subscript that depends on the unknowns is asked about at the answer, as in
 // sel: on the way there a solver may leave the axis. This runs in float64 on
-// the CPU whatever the backend. A kernel's own index can differ from it only by
-// rounding across the end of the axis, and is then held at the entry meant.
+// the CPU whatever the backend. A kernel in another precision can round the
+// other way at the edge of a floor and read the entry beside, or be held at the
+// end of the axis; at such an edge the two can disagree in both directions.
 void require_subscripts_in_axis(const CompiledTarget& target, const TargetResult& res) {
   if (target.subscript_graph.nodes.empty()) return;
   ExecutionInputs in;

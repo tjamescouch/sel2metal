@@ -2556,7 +2556,12 @@ class Lowerer {
 
     const bool maximize = (sv.binder.kind == "argmax" || sv.binder.kind == "max");
 
-    auto eval_f_at = [&](const BatchedTensor& p_bt, bool& has_scan) -> BatchedTensor {
+    // The steps to the answer evaluate the body at points that are not the
+    // answer: a direction, 0, 1 or -1. What a subscript is there says nothing,
+    // so it is judged only `at_answer`.
+    bool held = false;
+    auto eval_f_at = [&](const BatchedTensor& p_bt, bool& has_scan,
+                         bool at_answer = false) -> BatchedTensor {
       size_t start_n = g->nodes.size();
       auto cenv = sv.env->child();
       cenv->vars[slot->name] = p_bt;
@@ -2564,6 +2569,7 @@ class Lowerer {
       for (size_t idx = start_n; idx < g->nodes.size(); ++idx) {
         if (g->nodes[idx].op == OpKind::Scan) has_scan = true;
       }
+      if (!at_answer && clear_subscripts_that_follow(*g, p_bt.val, start_n)) held = true;
       BatchedTensor fbt = require_tensor(fv, "inner selection objective");
       if (!fbt.item_shape(*g).empty()) {
         throw RefuseError("inner selection objective must be scalar");
@@ -2577,6 +2583,18 @@ class Lowerer {
 
     // Probe at p = 0 to discover enclosing batch axes (e.g. `E[T ~ tasks]` -> `[task_ax]`) and Scan presence!
     bool body_has_scan = false;
+    // For an answer that is a point, nothing else evaluates the body there. The
+    // nodes this adds are read by judge_subscripts only, and pruned after it.
+    auto judge_at_answer = [&](const BatchedTensor& p_star) {
+      if (!held || discovery || probe_depth > 0) return;
+      const auto draws = mc_draws;
+      const auto params = param_seed_counter, seeds = draw_seed_counter;
+      bool dummy_s = false;
+      (void)eval_f_at(p_star, dummy_s, /*at_answer=*/true);
+      mc_draws = draws;
+      param_seed_counter = params;
+      draw_seed_counter = seeds;
+    };
     BatchedTensor z0;
     z0.val = ir_zeros(*g, item_s);
     // the first look at the body: whatever it keeps for later is kept here
@@ -2665,10 +2683,11 @@ class Lowerer {
       p_star.batch_axes = b_axes;
       record_check(p_star, /*with_grad=*/false);
       if (sv.binder.kind == "min" || sv.binder.kind == "max") {
-        BatchedTensor f_opt = eval_f_at(p_star, dummy_s);
+        BatchedTensor f_opt = eval_f_at(p_star, dummy_s, /*at_answer=*/true);
         if (maximize) f_opt.val = ir_unary(*g, OpKind::Neg, f_opt.val);
         return f_opt;
       }
+      judge_at_answer(p_star);
       return p_star;
     }
 
@@ -2739,10 +2758,11 @@ class Lowerer {
     record_check(p_star, /*with_grad=*/true);
     if (sv.binder.kind == "min" || sv.binder.kind == "max") {
       bool dummy_s = false;
-      BatchedTensor f_opt = eval_f_at(p_star, dummy_s);
+      BatchedTensor f_opt = eval_f_at(p_star, dummy_s, /*at_answer=*/true);
       if (maximize) f_opt.val = ir_unary(*g, OpKind::Neg, f_opt.val);
       return f_opt;
     }
+    judge_at_answer(p_star);
     return p_star;
   }
 
@@ -4905,6 +4925,11 @@ class Lowerer {
       return n->text.find_first_not_of("0123456789") == std::string::npos ? Whole::yes : Whole::no;
     }
     if (auto* n = std::get_if<ENeg>(&e->v)) return wholeness(n->expr, env, depth + 1);
+    if (auto* n = std::get_if<EVec>(&e->v)) {               // one real entry makes them all real
+      Whole all = Whole::yes;
+      for (const auto& item : n->items) all = both_whole(all, wholeness(item, env, depth + 1));
+      return all;
+    }
     if (auto* b = std::get_if<EBinOp>(&e->v)) {
       if (b->op == "/") return Whole::no;
       if (b->op == "+" || b->op == "-" || b->op == "*" || b->op == "^") {
@@ -5076,6 +5101,9 @@ class Lowerer {
           if (!discovery && probe_depth == 0) {
             throw RefuseError(out_of_axis(index_text(node), at, static_cast<int>(k), axis_len));
           }
+        }
+        if (inside && at != std::floor(at) && !discovery && probe_depth == 0) {
+          throw RefuseError(not_whole(index_text(node), at));
         }
         if (idx < 0) idx += axis_len;
         ValueId sl = ir_slice(*g, cur.val, ir_ax, idx, idx + 1);

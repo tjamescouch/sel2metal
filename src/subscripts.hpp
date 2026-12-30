@@ -21,10 +21,17 @@ void judge_subscripts(IRGraph& g, IRGraph& open, bool data_may_change = false);
 // "v[2 i]: index 4 is out of bounds for axis 0, which has 3 entries", as sel says it.
 std::string out_of_axis(const std::string& where, double index, int axis, int64_t length);
 
+// ... and for one that is not a whole number
+std::string not_whole(const std::string& where, double index);
+
 // Whether `n` is a subscript still to be judged, or a recurrence with one in its step.
 bool computes_subscript(const IRNode& n);
 
 void clear_subscripts(IRGraph& g);
+
+// Clears the subscripts of `g` that are computed from node `p`, looking at the
+// nodes from `from` on, all added after `p`. True if there were any.
+bool clear_subscripts_that_follow(IRGraph& g, ValueId p, size_t from);
 
 // One of the subscripts of `g`, as the program writes it; empty if there is none.
 std::string any_subscript(const IRGraph& g);
