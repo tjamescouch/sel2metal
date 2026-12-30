@@ -3621,7 +3621,7 @@ void require_inner_selections_solved(const CompiledTarget& target, const TargetR
     if (chk.grad_out < 0) {
       // one unknown and a recurrence in the body: values only
       if (D != 1) refuse(chk.label, "has a recurrence and several unknowns");
-      for (double r : {0.3 * base, base, 10.0 * base}) {
+      for (double r : {0.1 * base, 0.3 * base, base, 3.0 * base, 10.0 * base, 100.0 * base}) {
         std::vector<std::vector<double>> f;
         for (double t : {-2.0, -1.0, 0.0, 1.0, 2.0}) {
           f.push_back(eval_at({t * r})[static_cast<size_t>(chk.value_out)]);
@@ -3657,19 +3657,18 @@ void require_inner_selections_solved(const CompiledTarget& target, const TargetR
         cols[j][k] -= g0[k];
       }
     }
-    std::mt19937_64 rng(0);
-    std::normal_distribution<double> normal(0.0, 1.0);
-    for (double r : {0.1, 1.0, 1.0, 30.0}) {
-      std::vector<double> d(D), step(D);
-      double nn = 0.0;
-      for (double& v : d) {
-        v = normal(rng);
-        nn += v * v;
-      }
+    // Along a line the gradient of a quadratic is straight. It is tried both
+    // ways from the answer, since a kink or a second peak may lie on one side
+    // only, at distances close enough that a bump of the answer's own size
+    // cannot sit between two of them.
+    auto check_step = [&](const std::vector<double>& d) {  // d in units of `base`
+      std::vector<double> step(D);
+      double r = 0.0;
       for (size_t j = 0; j < D; ++j) {
-        d[j] *= r / std::sqrt(nn);
         step[j] = d[j] * base;
+        r += d[j] * d[j];
       }
+      r = std::sqrt(r);
       const auto gd = eval_at(step)[static_cast<size_t>(chk.grad_out)];
       for (size_t b = 0; b < B; ++b) {
         double err = 0.0, seen = 0.0;
@@ -3681,6 +3680,41 @@ void require_inner_selections_solved(const CompiledTarget& target, const TargetR
         }
         if (err > kRel * seen + kNoise * big * std::max(1.0, r) * static_cast<double>(D)) {
           refuse(chk.label, "is not quadratic");
+        }
+      }
+    };
+    std::vector<std::vector<double>> lines;
+    if (D <= 8) {
+      for (size_t j = 0; j < D; ++j) {
+        lines.emplace_back(D, 0.0);
+        lines.back()[j] = 1.0;
+      }
+    } else {
+      for (size_t j = 0; j < D; ++j) {
+        std::vector<double> back(D, 0.0);
+        back[j] = -1.0;
+        check_step(back);
+      }
+    }
+    std::mt19937_64 rng(0);
+    std::normal_distribution<double> normal(0.0, 1.0);
+    for (int k = 0; D > 1 && k < (D <= 8 ? 8 : 4); ++k) {
+      std::vector<double> d(D);
+      double nn = 0.0;
+      for (double& v : d) {
+        v = normal(rng);
+        nn += v * v;
+      }
+      for (double& v : d) v /= std::sqrt(nn);
+      lines.push_back(std::move(d));
+    }
+    for (const auto& line : lines) {
+      for (double r : {0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 7.0, 10.0, 15.0, 30.0,
+                       100.0, 1000.0}) {
+        for (double way : {r, -r}) {
+          std::vector<double> d = line;
+          for (double& v : d) v *= way;
+          check_step(d);
         }
       }
     }

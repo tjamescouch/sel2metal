@@ -3306,6 +3306,20 @@ void test_a_selection_inside_another_is_certified_only_where_solved() {
     CHECK(refused("f = @[x: R] x^2 + (max[y: R] x*y + y^2)\n", "max[y]"));
     CHECK(refused("f = @[x: R] (x - 1)^2 + (min[y: R] (y - 2)^4 + x*y)\n", "min[y]"));
     CHECK(refused("f = @[x: R] (x - 1)^2 + (min[y: R] y)\n", "min[y]"));
+    // quadratic on one side of the answer, or near it, and not further out
+    for (const char* inner : {"0 - y^2 + 6*relu(y - 1.2)", "0 - y^2 + 6*relu(0 - y - 1.2)",
+                              "max(0 - y^2, 3 - (y - 4)^2)", "max(0 - y^2, 3 - (y + 4)^2)",
+                              "0 - y^2 + 20*exp(0 - 2*(y - 3)^2)", "0 - y^2 + 20*exp(0 - 2*(y + 3)^2)",
+                              "0 - y^2 + 3*relu(y - 200)^2", "0 - y^2 + 3*relu(0 - y - 200)^2"}) {
+      CHECK(refused(std::string("f = 1 + (max[y: R] ") + inner + ")\n", "max[y]"));
+      CHECK(refused(std::string("f = @[x: R] (x - 1)^2 + (max[y: R] ") + inner + ")\n", "max[y]"));
+    }
+    CHECK(refused("f = 1 + (min[y: R] 1.27*y^2 - 1.71*relu(y - 1.48)^2)\n", "min[y]"));
+    for (const char* side : {"y[0] - 1.2", "0 - y[0] - 1.2", "y[1] - 1.2", "0 - y[1] - 1.2",
+                             "y[0] + y[1] - 1.2", "0 - y[0] - y[1] - 1.2"}) {
+      CHECK(refused(std::string("f = 1 + (max[y: [2]] 0 - y[0]^2 - y[1]^2 + 6*relu(") + side + "))\n",
+                    "max[y]"));
+    }
     CHECK(refused("f = @[x: R] ((@[y: [2]] y[0]*y[1] + x*y[0]) . [1, 1]) + x^2\n", "argmin[y]"));
 
     auto ok = verdict_of("f = @[x: R] (x - 1)^2 + (min[y: [2]] (y[0] - x)^2 + 3 y[1]^2 + y[1])\n", "f", be);
