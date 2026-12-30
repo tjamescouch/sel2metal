@@ -3216,7 +3216,8 @@ void test_a_min_max_answer_is_certified_only_where_it_is_one() {
     // no bounds: the scan near the answer
     CHECK(best_reply("@[x: R] ^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-5)/0.3)^2)", 2.0, be));
   }
-  for (const char* w : {"1", "3", "10", "100", "300"}) {
+  // 0.45: no point of the scan is above the answer there, but a climb from one is
+  for (const char* w : {"0.45", "1", "3", "10", "100", "300"}) {
     const double at0 = std::exp(-std::pow(500.0 / std::stod(w), 2));
     CHECK(at0 < 0.07);
     CHECK(best_reply(std::string("@[x: R] (^[y: R] x^2 + exp(0-y^2) + 2*exp(0-((y-500)/") + w +
