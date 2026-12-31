@@ -1,0 +1,10 @@
+PASS tiled.cuda_source.find("As[16][65]") != std::string::npos
+PASS plain.cuda_source.find("As[16][65]") == std::string::npos
+PASS cu_tc.cuda_source.find("wmma.mma.sync") != std::string::npos
+PASS !has_scan(cu_on.root_plan)
+PASS has_scan(cu_off.root_plan)
+PASS !has_scan(cu_on.root_plan)
+PASS has_scan(cu_off.root_plan)
+PASS !has_scan(cu_on.root_plan)
+PASS has_scan(cu_off.root_plan)
+NEW TESTS PASS

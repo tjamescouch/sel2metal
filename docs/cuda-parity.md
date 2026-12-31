@@ -173,6 +173,22 @@ missing IR op. CUDA-tc already accelerates the GEMMs inside attention.
   (`src/solvers.cpp:245-251`).
 - Live GPU execution of any of the above is **UNVERIFIED** on this VM.
 
+## Fixes on this branch
+
+| Gap | Change | Evidence on this VM |
+| :--- | :--- | :--- |
+| G1 lane scans | CUDA `Scan` uses the same lane-scan emitter as Metal (`src/cuda_codegen.cpp`) | plan has no `Scan` step; `nvcc`/`NVRTC` compile f32/f64/df64. Live numbers **UNVERIFIED** |
+| G2 first-order offload | CUDA `run_first_order_steps` takes the same trailing arguments as Metal | compiles; live Adam **UNVERIFIED** |
+| G3 emit tc | `emit --target cuda --precision tc` | CLI emit + `nvcc --ptx` of `ols` |
+| G4 CPU validates CUDA | `GraphRunner` CPU path calls `validate_cuda_static` for f64/f32/df64/tc | CPU `run` of `examples/ols.sel` still succeeds |
+| G5 `NO_SIMDGROUP` | `compile_cuda` honours it | tiled `As[16][65]` disappears |
+| G6 help/info | `info` lists `tc`; FORCE_GPU help says GPU | `sel2metal info` |
+| G7 conformance | `--backend cuda-f64\|cuda-df64\|cuda-f32\|cuda-tc` | flag accepted; live suite **UNVERIFIED** (no GPU) |
+| G8 rule-step DF64 | corpus test validates CUDA DF64 rule graphs | static validation |
+| G9 FlashAttention | not ported; unfused attention still emits | remaining |
+
+Colab T4 script: [`scripts/cuda_colab_check.sh`](../scripts/cuda_colab_check.sh).
+
 ## What this audit did not run
 
 - Any kernel on an NVIDIA GPU

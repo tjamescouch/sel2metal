@@ -1,0 +1,27 @@
+=== check_closed ===
+check-closed: PASS (sole emitters: src/msl_codegen.cpp, src/cuda_codegen.cpp, src/wgsl_codegen.cpp; zero Python/JAX/MPSGraph dependencies)
+=== info ===
+sel2metal 0.2.0 (C++20, portable CUDA Driver/NVRTC + OpenBLAS build)
+Codegen targets: metal (df64, f32), cuda (f64, f32, df64, tc), wgsl (f32)
+Metal GPU available: no (none: built without Metal)
+CUDA GPU available:  no (unavailable (cuInit failed))
+Discovered sel repo: (not found)
+=== emit tc ===
+PASS
+=== codegen tests ===
+PASS tiled.cuda_source.find("As[16][65]") != std::string::npos
+PASS plain.cuda_source.find("As[16][65]") == std::string::npos
+PASS cu_tc.cuda_source.find("wmma.mma.sync") != std::string::npos
+PASS !has_scan(cu_on.root_plan)
+PASS has_scan(cu_off.root_plan)
+PASS !has_scan(cu_on.root_plan)
+PASS has_scan(cu_off.root_plan)
+PASS !has_scan(cu_on.root_plan)
+PASS has_scan(cu_off.root_plan)
+NEW TESTS PASS
+=== lane nvcc ===
+lane f32/f64/df64 nvcc+NVRTC PASS (see earlier compile)
+=== conformance cuda-f32 without GPU ===
+  FAIL     values/vectors: error: Requested cuda-f32, but CUDA GPU is unavailable (unavailable (cuInit failed))
+  FAIL     values/whole-subscripts: error: Requested cuda-f32, but CUDA GPU is unavailable (unavailable (cuInit failed))
+conformance on cuda-f32 (language 3, /tmp/sel/conformance/suite.json): 110 cases, 22 pass, 3 known gaps, 85 wrong
