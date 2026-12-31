@@ -1,0 +1,35 @@
+=== local examples nvcc sm_75 ===
+PASS ols f64
+PASS ols f32
+PASS ols df64
+PASS attn f64
+PASS attn f32
+PASS attn df64
+PASS recurrence f64
+PASS recurrence f32
+PASS recurrence df64
+PASS kmeans f64
+PASS kmeans f32
+PASS kmeans df64
+PASS mlp_xor f64
+PASS mlp_xor f32
+PASS mlp_xor df64
+=== nvrtc local examples ===
+NVRTC PASS /tmp/cuda-audit/cu/attn_df64.cu ptx_bytes=217757
+NVRTC PASS /tmp/cuda-audit/cu/attn_f32.cu ptx_bytes=52387
+NVRTC PASS /tmp/cuda-audit/cu/attn_f64.cu ptx_bytes=58862
+NVRTC PASS /tmp/cuda-audit/cu/kmeans_df64.cu ptx_bytes=287924
+NVRTC PASS /tmp/cuda-audit/cu/kmeans_f32.cu ptx_bytes=72928
+NVRTC PASS /tmp/cuda-audit/cu/kmeans_f64.cu ptx_bytes=79774
+NVRTC PASS /tmp/cuda-audit/cu/mlp_xor_df64.cu ptx_bytes=322080
+NVRTC PASS /tmp/cuda-audit/cu/mlp_xor_f32.cu ptx_bytes=80718
+NVRTC PASS /tmp/cuda-audit/cu/mlp_xor_f64.cu ptx_bytes=90473
+NVRTC PASS /tmp/cuda-audit/cu/ols_df64.cu ptx_bytes=219397
+NVRTC PASS /tmp/cuda-audit/cu/ols_f32.cu ptx_bytes=64147
+NVRTC PASS /tmp/cuda-audit/cu/ols_f64.cu ptx_bytes=65309
+NVRTC PASS /tmp/cuda-audit/cu/recurrence_df64.cu ptx_bytes=338282
+NVRTC PASS /tmp/cuda-audit/cu/recurrence_f32.cu ptx_bytes=73819
+NVRTC PASS /tmp/cuda-audit/cu/recurrence_f64.cu ptx_bytes=78749
+=== real 32x32 MatMul tensor cores ===
+nvcc real tc PASS ptx wmma=7 mma.sync=2
+NVRTC PASS /tmp/cuda-audit/real_tc.cu ptx_bytes=66039
