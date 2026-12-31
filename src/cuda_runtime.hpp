@@ -54,7 +54,12 @@ class CudaCompiledGraph {
       size_t total_dim,
       const std::unordered_map<std::string, std::vector<double>>& static_inputs,
       const std::vector<std::string>& dynamic_input_names,
-      const MetalStepInputCallback& step_cb);
+      const MetalStepInputCallback& step_cb,
+      std::vector<double>* host_vec_x = nullptr,
+      std::vector<double>* host_vec_m = nullptr,
+      std::vector<double>* host_vec_v = nullptr,
+      double* out_last_raw_obj = nullptr,
+      double* out_last_loss = nullptr);
 
  private:
   struct Impl;
