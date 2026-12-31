@@ -295,7 +295,8 @@ class GraphRunner {
       validate_wgsl_static(w);
       webgpu_runner = std::make_unique<WebGpuCompiledGraph>(g, w);
     } else {
-      // Statically validate both F32 and DF64 emitted MSL shaders even on CpuRef!
+      // Statically validate emitted MSL and CUDA shaders even on CpuRef, so a
+      // graph the CPU accepted is one `emit --target metal|cuda` can write.
       CodegenOptions f32_opts = cg;
       f32_opts.precision = Precision::F32;
       validate_msl_static(compile_msl(g, f32_opts));
@@ -303,6 +304,19 @@ class GraphRunner {
       CodegenOptions df64_opts = cg;
       df64_opts.precision = Precision::DF64;
       validate_msl_static(compile_msl(g, df64_opts));
+
+      CodegenOptions cu_f64 = cg;
+      cu_f64.precision = Precision::F64;
+      validate_cuda_static(compile_cuda(g, cu_f64));
+      CodegenOptions cu_f32 = cg;
+      cu_f32.precision = Precision::F32;
+      validate_cuda_static(compile_cuda(g, cu_f32));
+      CodegenOptions cu_df64 = cg;
+      cu_df64.precision = Precision::DF64;
+      validate_cuda_static(compile_cuda(g, cu_df64));
+      CodegenOptions cu_tc = cu_f32;
+      cu_tc.use_cuda_tensor_cores = true;
+      validate_cuda_static(compile_cuda(g, cu_tc));
     }
   }
 
@@ -1573,26 +1587,27 @@ int run_first_order_stage(GraphRunner& runner,
       }
     };
 
-    double metal_last_raw_obj = std::numeric_limits<double>::quiet_NaN();
-    double metal_last_loss = std::numeric_limits<double>::quiet_NaN();
+    double gpu_last_raw_obj = std::numeric_limits<double>::quiet_NaN();
+    double gpu_last_loss = std::numeric_limits<double>::quiet_NaN();
     if (runner.metal_runner) {
       runner.metal_runner->run_first_order_steps(
           is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
           layout.param_bounds, x.data(), m.data(), is_adam ? v.data() : nullptr, D, static_in,
-          dyn_names, step_cb, &x, &m, is_adam ? &v : nullptr, &metal_last_raw_obj,
-          &metal_last_loss);
+          dyn_names, step_cb, &x, &m, is_adam ? &v : nullptr, &gpu_last_raw_obj,
+          &gpu_last_loss);
     } else {
       runner.cuda_runner->run_first_order_steps(
           is_adam, steps, beta1, beta2, eps, strat.weight_decay, strat.grad_clip, param_decay_mask,
           layout.param_bounds, x.data(), m.data(), is_adam ? v.data() : nullptr, D, static_in,
-          dyn_names, step_cb);
+          dyn_names, step_cb, &x, &m, is_adam ? &v : nullptr, &gpu_last_raw_obj,
+          &gpu_last_loss);
     }
     runner.calls += steps;
-    if (runner.metal_runner && D >= 16'777'216 && !has_eq && !has_ineq &&
-        std::isfinite(metal_last_raw_obj)) {
-      // Metal buffers were already streamed back and freed to eliminate the 41.5 GB + 27.6 GB overlap!
-      vg.raw_obj = metal_last_raw_obj;
-      vg.loss = std::isfinite(metal_last_loss) ? metal_last_loss : metal_last_raw_obj;
+    if ((runner.metal_runner || runner.cuda_runner) && D >= 16'777'216 && !has_eq && !has_ineq &&
+        std::isfinite(gpu_last_raw_obj)) {
+      // GPU buffers were already streamed back; skip a second full evaluation.
+      vg.raw_obj = gpu_last_raw_obj;
+      vg.loss = std::isfinite(gpu_last_loss) ? gpu_last_loss : gpu_last_raw_obj;
       vg.grad.clear();
       final_eval = false;
     }

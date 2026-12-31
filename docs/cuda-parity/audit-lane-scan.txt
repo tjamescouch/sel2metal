@@ -1,0 +1,4 @@
+metal-f32 has Scan step: 0 steps=4
+cuda-f32 has Scan step: 1 steps=4
+cuda-f64 has Scan step: 1 steps=4
+cuda-df64 has Scan step: 1 steps=4

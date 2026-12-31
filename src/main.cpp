@@ -102,10 +102,10 @@ void print_usage(std::ostream& os) {
      << "Zero Python, zero JAX, zero external runtime dependencies.\n\n"
      << "Usage:\n"
      << (sel2metal::built_to_force_gpu()
-             ? "  (built with FORCE_GPU_COMPUTATION: every graph runs on Metal; --backend cpu is an error)\n"
+             ? "  (built with FORCE_GPU_COMPUTATION: every graph runs on the GPU; --backend cpu is an error)\n"
              : "")
      << "  sel2metal run   <file.sel> [target ...] [--data in.npz] [--data-dir dir] [--via <spec>] [--seed N] [--backend auto|metal-df64|metal-f32|cuda-f64|cuda-df64|cuda-f32|cuda-tc|webgpu-f32|cpu] [--diloco-dir dir --worker i/K] [--out out.npz]\n"
-     << "  sel2metal emit  <file.sel> [target] [-o out.metal|out.cu|out.wgsl] [--target metal|cuda|wgsl] [--plan plan.json] [--precision df64|f64|f32] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
+     << "  sel2metal emit  <file.sel> [target] [-o out.metal|out.cu|out.wgsl] [--target metal|cuda|wgsl] [--plan plan.json] [--precision df64|f64|f32|tc] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal ir    <file.sel> [target] [--via <spec>] [--seed N] [--data in.npz] [--data-dir dir]\n"
      << "  sel2metal parse <file.sel> [--unicode]\n"
      << "  sel2metal info\n";
@@ -158,7 +158,7 @@ int main(int argc, char** argv) {
 #else
     std::cout << "sel2metal 0.2.0 (C++20 / Objective-C++ / Metal.framework + Accelerate.framework)\n";
 #endif
-    std::cout << "Codegen targets: metal (df64, f32), cuda (f64, f32, df64), wgsl (f32)\n";
+    std::cout << "Codegen targets: metal (df64, f32), cuda (f64, f32, df64, tc), wgsl (f32)\n";
     std::cout << "Metal GPU available: " << (metal_gpu_available() ? "yes" : "no") << " ("
               << metal_device_name() << ")\n";
     std::cout << "CUDA GPU available:  " << (cuda_gpu_available() ? "yes" : "no") << " ("
@@ -374,7 +374,15 @@ int main(int argc, char** argv) {
       std::string eff_prec = !prec_str.empty() ? prec_str
                              : emit_target == "cuda" ? "f64"
                              : emit_target == "wgsl" ? "f32" : "df64";
-      cg.precision = parse_precision(eff_prec);
+      if (eff_prec == "tc") {
+        if (emit_target != "cuda") {
+          throw std::runtime_error("--precision tc is written with --target cuda only");
+        }
+        cg.precision = Precision::F32;
+        cg.use_cuda_tensor_cores = true;
+      } else {
+        cg.precision = parse_precision(eff_prec);
+      }
       std::vector<const IRGraph*> graphs;
       std::vector<std::string> names;
       for (const auto& t : prog.targets) {

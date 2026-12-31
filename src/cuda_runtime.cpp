@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -903,7 +904,12 @@ void CudaCompiledGraph::run_first_order_steps(
     size_t total_dim,
     const std::unordered_map<std::string, std::vector<double>>& static_inputs,
     const std::vector<std::string>& dynamic_input_names,
-    const MetalStepInputCallback& step_cb) {
+    const MetalStepInputCallback& step_cb,
+    std::vector<double>* host_vec_x,
+    std::vector<double>* host_vec_m,
+    std::vector<double>* host_vec_v,
+    double* out_last_raw_obj,
+    double* out_last_loss) {
   auto& dev = shared_cuda_state();
   if (!dev.available) {
     throw std::runtime_error("CUDA GPU device unavailable (" + dev.name + ")");
@@ -940,6 +946,13 @@ void CudaCompiledGraph::run_first_order_steps(
     throw std::runtime_error("CudaCompiledGraph::run_first_order_steps: total_dim mismatch");
   }
 
+  const bool offload_host_doubles =
+      (total_dim >= 16'777'216 && host_vec_x != nullptr && host_vec_m != nullptr &&
+       (!is_adam || host_vec_v != nullptr));
+  const double* src_x = offload_host_doubles ? host_vec_x->data() : flat_x;
+  const double* src_m = offload_host_doubles ? host_vec_m->data() : flat_m;
+  const double* src_v = (is_adam && offload_host_doubles) ? host_vec_v->data() : flat_v;
+
   if (impl_->opt_m_bufs.size() != P) {
     impl_->opt_m_bufs.clear();
     impl_->opt_m_bufs.reserve(P);
@@ -957,11 +970,21 @@ void CudaCompiledGraph::run_first_order_steps(
 
   for (size_t p = 0; p < P; ++p) {
     int p_bid = plan.param_bufs[p];
-    write_host_ptr_to_cuda(rt.buffers[static_cast<size_t>(p_bid)], 0, prec, flat_x + offsets[p],
+    write_host_ptr_to_cuda(rt.buffers[static_cast<size_t>(p_bid)], 0, prec, src_x + offsets[p],
                            sizes[p]);
-    write_host_ptr_to_cuda(impl_->opt_m_bufs[p].ptr, 0, prec, flat_m + offsets[p], sizes[p]);
+    write_host_ptr_to_cuda(impl_->opt_m_bufs[p].ptr, 0, prec, src_m + offsets[p], sizes[p]);
     if (is_adam) {
-      write_host_ptr_to_cuda(impl_->opt_v_bufs[p].ptr, 0, prec, flat_v + offsets[p], sizes[p]);
+      write_host_ptr_to_cuda(impl_->opt_v_bufs[p].ptr, 0, prec, src_v + offsets[p], sizes[p]);
+    }
+  }
+  if (offload_host_doubles) {
+    host_vec_x->clear();
+    host_vec_x->shrink_to_fit();
+    host_vec_m->clear();
+    host_vec_m->shrink_to_fit();
+    if (is_adam) {
+      host_vec_v->clear();
+      host_vec_v->shrink_to_fit();
     }
   }
 
@@ -1168,13 +1191,46 @@ void CudaCompiledGraph::run_first_order_steps(
 
   check_cu(cuCtxSynchronize(), "cuCtxSynchronize(first_order)");
 
-  for (size_t p = 0; p < P; ++p) {
-    int p_bid = plan.param_bufs[p];
-    read_cuda_to_host_ptr(rt.buffers[static_cast<size_t>(p_bid)], prec, flat_x + offsets[p],
-                          sizes[p]);
-    read_cuda_to_host_ptr(impl_->opt_m_bufs[p].ptr, prec, flat_m + offsets[p], sizes[p]);
-    if (is_adam) {
-      read_cuda_to_host_ptr(impl_->opt_v_bufs[p].ptr, prec, flat_v + offsets[p], sizes[p]);
+  if (out_last_loss != nullptr && !plan.output_bufs.empty()) {
+    const int loss_bid = plan.output_bufs[0];
+    if (loss_bid >= 0 && static_cast<size_t>(loss_bid) < rt.buffers.size()) {
+      double last_loss = std::numeric_limits<double>::quiet_NaN();
+      read_cuda_to_host_ptr(rt.buffers[static_cast<size_t>(loss_bid)], prec, &last_loss, 1);
+      *out_last_loss = last_loss;
+    }
+  }
+  if (out_last_raw_obj != nullptr && !plan.output_bufs.empty()) {
+    const int raw_bid = (plan.output_bufs.size() >= 2) ? plan.output_bufs[1] : plan.output_bufs[0];
+    if (raw_bid >= 0 && static_cast<size_t>(raw_bid) < rt.buffers.size()) {
+      double last_val = std::numeric_limits<double>::quiet_NaN();
+      read_cuda_to_host_ptr(rt.buffers[static_cast<size_t>(raw_bid)], prec, &last_val, 1);
+      *out_last_raw_obj = last_val;
+    }
+  }
+
+  if (offload_host_doubles) {
+    host_vec_x->assign(total_dim, 0.0);
+    host_vec_m->assign(total_dim, 0.0);
+    if (is_adam) host_vec_v->assign(total_dim, 0.0);
+    for (size_t p = 0; p < P; ++p) {
+      read_cuda_to_host_ptr(rt.buffers[static_cast<size_t>(plan.param_bufs[p])], prec,
+                            host_vec_x->data() + offsets[p], sizes[p]);
+      read_cuda_to_host_ptr(impl_->opt_m_bufs[p].ptr, prec, host_vec_m->data() + offsets[p],
+                            sizes[p]);
+      if (is_adam) {
+        read_cuda_to_host_ptr(impl_->opt_v_bufs[p].ptr, prec, host_vec_v->data() + offsets[p],
+                              sizes[p]);
+      }
+    }
+  } else {
+    for (size_t p = 0; p < P; ++p) {
+      int p_bid = plan.param_bufs[p];
+      read_cuda_to_host_ptr(rt.buffers[static_cast<size_t>(p_bid)], prec, flat_x + offsets[p],
+                            sizes[p]);
+      read_cuda_to_host_ptr(impl_->opt_m_bufs[p].ptr, prec, flat_m + offsets[p], sizes[p]);
+      if (is_adam) {
+        read_cuda_to_host_ptr(impl_->opt_v_bufs[p].ptr, prec, flat_v + offsets[p], sizes[p]);
+      }
     }
   }
 }

@@ -1,0 +1,38 @@
+=== date ===
+Thu Dec 31 10:23:21 PM UTC 2026
+=== uname ===
+Linux cursor 6.12.120+ #1 SMP PREEMPT_DYNAMIC Tue Dec 29 02:34:56 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+=== nvidia-smi ===
+--: line 5: nvidia-smi: command not found
+=== nvcc ===
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2023 NVIDIA Corporation
+Built on Fri_Jan__6_16:45:21_PST_2023
+Cuda compilation tools, release 12.0, V12.0.140
+Build cuda_12.0.r12.0/compiler.32267302_0
+=== portable info ===
+sel2metal 0.2.0 (C++20, portable build: CPU reference only, no Metal/CUDA)
+Codegen targets: metal (df64, f32), cuda (f64, f32, df64), wgsl (f32)
+Metal GPU available: no (none: built without Metal)
+CUDA GPU available:  no (none: built without CUDA)
+Discovered sel repo: (not found)
+=== cuda=1 info ===
+sel2metal 0.2.0 (C++20, portable CUDA Driver/NVRTC + OpenBLAS build)
+Codegen targets: metal (df64, f32), cuda (f64, f32, df64), wgsl (f32)
+Metal GPU available: no (none: built without Metal)
+CUDA GPU available:  no (unavailable (cuInit failed))
+Discovered sel repo: (not found)
+=== emit --precision tc ===
+error: unknown --precision 'tc' (expected df64, f64, or f32)
+exit:1
+=== emit --plan cuda ===
+error: --plan is written with --target wgsl only
+exit:1
+=== run cuda-f64 CUDA=1 no GPU ===
+error: Requested cuda-f64, but CUDA GPU is unavailable (unavailable (cuInit failed))
+exit:1
+=== run cuda stub ===
+refused: this build has no CUDA execution backend (build with CUDA=1 on Linux); use --backend cpu
+exit:2
+=== conformance cuda-f32 ===
+--: line 13: ./build-cuda/conformance: No such file or directory

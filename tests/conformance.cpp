@@ -305,7 +305,10 @@ void fail(Outcome& o, const std::string& detail, bool refused = false, bool solv
 EvalBackend g_backend = EvalBackend::CpuRef;
 constexpr double kF32Rel = 1e-5;
 
-bool on_f32() { return g_backend != EvalBackend::CpuRef; }
+bool on_f32() {
+  return g_backend == EvalBackend::MetalF32 || g_backend == EvalBackend::WebGpuF32 ||
+         g_backend == EvalBackend::CudaF32 || g_backend == EvalBackend::CudaTC;
+}
 
 RunOptions cpu() {
   RunOptions r;
@@ -465,8 +468,17 @@ int main(int argc, char** argv) {
         g_backend = EvalBackend::MetalF32;
       } else if (backend_name == "webgpu-f32") {
         g_backend = EvalBackend::WebGpuF32;
+      } else if (backend_name == "cuda-f32") {
+        g_backend = EvalBackend::CudaF32;
+      } else if (backend_name == "cuda-tc") {
+        g_backend = EvalBackend::CudaTC;
+      } else if (backend_name == "cuda-f64" || backend_name == "cuda") {
+        g_backend = EvalBackend::CudaF64;
+      } else if (backend_name == "cuda-df64") {
+        g_backend = EvalBackend::CudaDF64;
       } else {
-        std::cerr << "conformance: --backend is cpu, metal-f32 or webgpu-f32\n";
+        std::cerr << "conformance: --backend is cpu, metal-f32, webgpu-f32, cuda-f64, "
+                     "cuda-df64, cuda-f32 or cuda-tc\n";
         return 2;
       }
     } else {
