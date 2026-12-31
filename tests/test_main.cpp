@@ -872,6 +872,7 @@ void test_local_and_imported_sel_corpus() {
         validate_msl_static(compile_msl(rg, CodegenOptions{Precision::DF64, 0.0}));
         validate_cuda_static(compile_cuda(rg, CodegenOptions{Precision::F64, 0.0}));
         validate_cuda_static(compile_cuda(rg, CodegenOptions{Precision::F32, 0.0}));
+        validate_cuda_static(compile_cuda(rg, CodegenOptions{Precision::DF64, 0.0}));
       }
     }
     ++runnable_count;
@@ -4544,6 +4545,112 @@ t[i] = tanh(T[i])
   }
 }
 
+void test_cuda_lane_scans() {
+  const char* src = R"(
+mv(A, P)[n, j: 0..2] = select(j = 0, A[n, 0] + 0.1 * sin(A[n, 1]) + P[n], select(j = 1, A[n, 1] * 0.97 + cos(A[n, 2]), max(A[n, 2] - 0.05, 0 - 1)))
+inner(A, P) = B[20]
+  where B[t: 0..20] = mv(B[t-1], P), B[0] = A
+outer(A0, P) = Q[12]
+  where Q[q: 0..12] = inner(Q[q-1], P) / 1.5 + 0.01 * q, Q[0] = A0
+R = outer(A0, P)
+mix(V)[n, j: 0..1] = V[n, j] * 0.5 + (+[m] V[m, j]) / 64
+M = Z[30]
+  where Z[t: 0..30] = mix(Z[t-1]), Z[0] = W
+rev(V)[n, j: 0..1] = V[63 - n, j] * 0.9 + 0.1 * V[n, j]
+S = Y[30]
+  where Y[t: 0..30] = rev(Y[t-1]), Y[0] = W
+)";
+  DataMap dm;
+  std::vector<double> a0(64 * 3), p(64), w(64 * 2);
+  for (size_t i = 0; i < a0.size(); ++i) a0[i] = std::sin(0.37 * static_cast<double>(i) + 0.2);
+  for (size_t i = 0; i < p.size(); ++i) p[i] = 0.3 * std::cos(0.11 * static_cast<double>(i));
+  for (size_t i = 0; i < w.size(); ++i) w[i] = std::sin(0.23 * static_cast<double>(i) + 1.0);
+  dm["A0"] = TensorData{{64, 3}, a0};
+  dm["P"] = TensorData{{64}, p};
+  dm["W"] = TensorData{{64, 2}, w};
+  auto has_scan_step = [](const CudaGraphPlan& plan) {
+    for (const auto& st : plan.steps) if (st.kind == CudaStep::Kind::Scan) return true;
+    return false;
+  };
+  for (const char* tgt : {"R", "M", "S"}) {
+    auto low = lower_program(parse_program(src), dm, target_opts(tgt));
+    const IRGraph& g = low.targets[0].forward_graph;
+    const bool lanes_expected = std::string(tgt) == "R";
+    for (Precision prec : {Precision::F32, Precision::F64, Precision::DF64}) {
+      CodegenOptions on;
+      on.precision = prec;
+      CodegenOptions off = on;
+      off.lane_scans = false;
+      CompiledCUDA cu_on = compile_cuda(g, on);
+      CompiledCUDA cu_off = compile_cuda(g, off);
+      validate_cuda_static(cu_on);
+      validate_cuda_static(cu_off);
+      CHECK(has_scan_step(cu_on.root_plan) == !lanes_expected);
+      CHECK(has_scan_step(cu_off.root_plan));
+    }
+    if (!cuda_gpu_available()) continue;
+    auto ref = execute_ir_cpu(g, {})[0];
+    for (Precision prec : {Precision::F32, Precision::F64, Precision::DF64}) {
+      CodegenOptions on;
+      on.precision = prec;
+      CodegenOptions off = on;
+      off.lane_scans = false;
+      auto got = execute_ir_cuda(g, {}, on)[0];
+      auto old = execute_ir_cuda(g, {}, off)[0];
+      CHECK(got.size() == ref.size() && old.size() == ref.size());
+      const double tol = (prec == Precision::F32) ? 2e-5 : 1e-10;
+      for (size_t i = 0; i < ref.size(); ++i) {
+        CHECK_NEAR(got[i], ref[i], tol * std::max(1.0, std::abs(ref[i])));
+        CHECK_NEAR(old[i], ref[i], tol * std::max(1.0, std::abs(ref[i])));
+      }
+    }
+  }
+}
+
+void test_cuda_emit_tc_and_tiled_gemm_env() {
+  IRGraph g;
+  std::vector<double> a(64 * 64), b(64 * 64);
+  for (int i = 0; i < 64 * 64; ++i) {
+    a[static_cast<size_t>(i)] = 0.01 * static_cast<double>(i % 19);
+    b[static_cast<size_t>(i)] = 0.02 * static_cast<double>(i % 23);
+  }
+  const ValueId A = g.add_const({64, 64}, a);
+  const ValueId B = g.add_const({64, 64}, b);
+  g.outputs = {ir_matmul(g, A, B)};
+
+  CodegenOptions f32;
+  f32.precision = Precision::F32;
+  const CompiledCUDA tiled = compile_cuda(g, f32);
+  validate_cuda_static(tiled);
+  CHECK(tiled.cuda_source.find("As[16][65]") != std::string::npos);
+
+  setenv("SEL2METAL_NO_SIMDGROUP", "1", 1);
+  const CompiledCUDA plain = compile_cuda(g, f32);
+  unsetenv("SEL2METAL_NO_SIMDGROUP");
+  validate_cuda_static(plain);
+  CHECK(plain.cuda_source.find("As[16][65]") == std::string::npos);
+
+  CodegenOptions tc = f32;
+  tc.use_cuda_tensor_cores = true;
+  IRGraph g32;
+  std::vector<double> a32(32 * 32, 0.1), b32(32 * 32, 0.2);
+  g32.outputs = {ir_matmul(g32, g32.add_const({32, 32}, a32), g32.add_const({32, 32}, b32))};
+  const CompiledCUDA cu_tc = compile_cuda(g32, tc);
+  validate_cuda_static(cu_tc);
+  CHECK(cu_tc.cuda_source.find("s_wmma_mma_16x16x16") != std::string::npos);
+  CHECK(cu_tc.cuda_source.find("wmma.mma.sync") != std::string::npos);
+
+  // The CUDA first-order entry point takes the same trailing offload arguments as Metal.
+  using CudaFirstOrder = void (CudaCompiledGraph::*)(
+      bool, int, double, double, double, double, double, const std::vector<char>&,
+      const std::vector<MetalParamBounds>&, double*, double*, double*, size_t,
+      const std::unordered_map<std::string, std::vector<double>>&, const std::vector<std::string>&,
+      const MetalStepInputCallback&, std::vector<double>*, std::vector<double>*,
+      std::vector<double>*, double*, double*);
+  CudaFirstOrder cuda_fo = &CudaCompiledGraph::run_first_order_steps;
+  CHECK(cuda_fo != nullptr);
+}
+
 void test_cuda_live_gpu_arena_solvers_and_corpus() {
   if (!cuda_gpu_available()) return;
 
@@ -5215,6 +5322,10 @@ int main(int, char** argv) {
              test_metal_lane_scans);
     run_test("Metal live-range buffer arena & simdgroup_matrix<float, 8, 8> jagged GEMM parity",
              test_metal_buffer_arena_and_simdgroup_matmul);
+    run_test("CUDA lane scans: one kernel per independent-lane Scan, same plan as Metal",
+             test_cuda_lane_scans);
+    run_test("CUDA emit: tensor-core MatMul, and SEL2METAL_NO_SIMDGROUP turns tiled GEMM off",
+             test_cuda_emit_tc_and_tiled_gemm_env);
     run_test("CUDA live NVRTC + GPU execution: buffer arena, AdamW/clip, solvers & full .sel corpus",
              test_cuda_live_gpu_arena_solvers_and_corpus);
     run_test("A bound beside its unknown holds, and h.w is refused",
