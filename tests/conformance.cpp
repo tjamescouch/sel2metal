@@ -52,20 +52,32 @@ struct Json {
   double num = 0.0;
   std::string str;
   std::vector<Json> arr;
-  std::vector<std::pair<std::string, Json>> obj;
+  // Completed after Json. A std::pair<std::string, Json> (or this Field)
+  // is incomplete while Json is being defined, and clang++ with libstdc++
+  // instantiates the vector destructor then. g++ accepts the pair form.
+  struct Field;
+  std::vector<Field> obj;
 
-  const Json* find(const std::string& key) const {
-    for (const auto& kv : obj) {
-      if (kv.first == key) return &kv.second;
-    }
-    return nullptr;
-  }
-  const Json& at(const std::string& key) const {
-    const Json* j = find(key);
-    if (!j) throw std::runtime_error("suite.json: no \"" + key + "\"");
-    return *j;
-  }
+  const Json* find(const std::string& key) const;
+  const Json& at(const std::string& key) const;
 };
+
+struct Json::Field {
+  std::string first;
+  Json second;
+};
+
+inline const Json* Json::find(const std::string& key) const {
+  for (const auto& kv : obj) {
+    if (kv.first == key) return &kv.second;
+  }
+  return nullptr;
+}
+inline const Json& Json::at(const std::string& key) const {
+  const Json* j = find(key);
+  if (!j) throw std::runtime_error("suite.json: no \"" + key + "\"");
+  return *j;
+}
 
 class JsonReader {
  public:
