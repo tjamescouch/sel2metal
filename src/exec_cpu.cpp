@@ -515,7 +515,9 @@ void eval_single_node(const IRGraph& g, const IRNode& n,
       const auto& a = *ptrs[static_cast<size_t>(n.inputs[0])];
       const auto& b = *ptrs[static_cast<size_t>(n.inputs[1])];
       out.resize(nelem);
-      for (size_t i = 0; i < nelem; ++i) out[i] = a[i] - b[i] * std::floor(a[i] / b[i]);
+      // FMA keeps the remainder that a separate multiply would round away:
+      // at 1e17, 1e17 - 3*floor(1e17/3) is 4, and a plain product rounds to 0.
+      for (size_t i = 0; i < nelem; ++i) out[i] = std::fma(-b[i], std::floor(a[i] / b[i]), a[i]);
       break;
     }
     case OpKind::Atan2: {

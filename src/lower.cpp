@@ -34,6 +34,7 @@ constexpr double kPi = 3.14159265358979323846;
 // ------------------------------------------------------------------ Gauss-Legendre quadrature
 
 void gauss_legendre(int n, std::vector<double>& nodes, std::vector<double>& weights) {
+  if (n < 1) throw RefuseError("Gauss-Legendre quadrature needs at least 1 point");
   nodes.assign(static_cast<size_t>(n), 0.0);
   weights.assign(static_cast<size_t>(n), 0.0);
   int m = (n + 1) / 2;
@@ -1033,11 +1034,15 @@ class Lowerer {
   int64_t eval_int_const(const ExprPtr& e, const LEnvPtr& env) {
     LVal v = coerce_value(eval(e, env));
     if (auto* bt = std::get_if<BatchedTensor>(&v.v)) {
-      if (bt->scalar_const.has_value()) {
-        return static_cast<int64_t>(std::llround(*bt->scalar_const));
-      }
+      auto as_int = [&](double v) -> int64_t {
+        if (!std::isfinite(v) || std::abs(v - std::round(v)) > 1e-12) {
+          throw RefuseError("expected compile-time integer constant in '" + to_ascii(e) + "'");
+        }
+        return static_cast<int64_t>(std::llround(v));
+      };
+      if (bt->scalar_const.has_value()) return as_int(*bt->scalar_const);
       auto vals = extract_host_tensor(*bt, to_ascii(e));
-      if (vals.size() == 1) return static_cast<int64_t>(std::llround(vals[0]));
+      if (vals.size() == 1) return as_int(vals[0]);
     }
     throw RefuseError("expected compile-time integer constant in '" + to_ascii(e) + "'");
   }
@@ -4279,7 +4284,7 @@ class Lowerer {
                                  axes);
       if (aa.scalar_const && bb.scalar_const && aa.batch_axes.empty()) {
         double va = *aa.scalar_const, vb = *bb.scalar_const;
-        return make_scalar(name == "mod" ? (va - vb * std::floor(va / vb)) : std::atan2(va, vb));
+        return make_scalar(name == "mod" ? std::fma(-vb, std::floor(va / vb), va) : std::atan2(va, vb));
       }
       BatchedTensor out;
       out.val = ir_binary(*g, name == "mod" ? OpKind::Mod : OpKind::Atan2, aa.val, bb.val);
@@ -5918,6 +5923,9 @@ class Lowerer {
       auto* bi = std::get_if<BindIn>(&b->v);
       if (!bi) throw RefuseError("int[...] requires range bindings like int[x: a..b]");
       RangeVal rv = eval_range_expr(bi->domain, env, "int[" + bi->name + "]");
+      if (!std::isfinite(rv.lo_f) || !std::isfinite(rv.hi_f)) {
+        throw RefuseError("int[" + bi->name + "]: integration bounds must be finite");
+      }
       doms.push_back({bi->name, rv.lo_f, rv.hi_f});
     }
 
@@ -6236,8 +6244,14 @@ class Lowerer {
         throw RefuseError("unsupported decay schedule '" + to_ascii(opt.value) + "'");
       } else if (opt.key == "quad") {
         spec.quad_points = static_cast<int>(eval_int_const(opt.value, env));
+        if (spec.quad_points < 1) {
+          throw RefuseError("strategy option 'quad' must be >= 1");
+        }
       } else if (opt.key == "samples") {
         spec.samples = static_cast<int>(eval_int_const(opt.value, env));
+        if (spec.samples < 1) {
+          throw RefuseError("strategy option 'samples' must be >= 1");
+        }
       } else if (opt.key == "iterations") {
         spec.iterations = static_cast<int>(eval_int_const(opt.value, env));
       } else if (opt.key == "steps") {
@@ -6256,7 +6270,11 @@ class Lowerer {
           throw RefuseError("discretization '" + bfn->id + "' is not supported; use cheb(n)");
         }
         std::vector<int64_t> ns;
-        for (const auto& a : call->args) ns.push_back(eval_int_const(a, env));
+        for (const auto& a : call->args) {
+          int64_t n = eval_int_const(a, env);
+          if (n < 1) throw RefuseError("cheb(...) degree must be >= 1");
+          ns.push_back(n);
+        }
         if (ns.empty()) throw RefuseError("cheb(...) requires >= 1 degree argument");
         extras.disc[var] = {bfn->id, std::move(ns)};
       } else if (opt.key == "start") {
@@ -6370,7 +6388,14 @@ class Lowerer {
         }
       });
 
-      if (found.has_value()) return *found;
+      if (found.has_value()) {
+        for (const auto& ab : *found) {
+          if (!std::isfinite(ab.first) || !std::isfinite(ab.second) || !(ab.first < ab.second)) {
+            throw RefuseError("Chebyshev domain inferred from an integral is empty or not finite");
+          }
+        }
+        return *found;
+      }
     }
 
     return std::vector<std::pair<double, double>>(d, {-1.0, 1.0});
@@ -6876,7 +6901,7 @@ class Lowerer {
                       const auto& rng = std::get<EBinOp>(td->range->v);
                       double lo = eval_float_const(rng.left, sv.env);
                       double hi = eval_float_const(rng.right, sv.env);
-                      if (!(lo < hi)) {
+                      if (!std::isfinite(lo) || !std::isfinite(hi) || !(lo < hi)) {
                         throw RefuseError("'" + bn.name + "': the domain " + to_ascii(td->range) +
                                           " is empty");
                       }

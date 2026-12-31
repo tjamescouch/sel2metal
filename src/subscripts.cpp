@@ -214,7 +214,10 @@ IRGraph subscript_part(const IRGraph& g) {
 std::string out_of_axis(const std::string& where, double index, int axis, int64_t length) {
   std::ostringstream os;
   os.precision(17);
-  os << where << ": index " << index << " is out of bounds for axis " << axis << ", which has "
+  os << where << ": index ";
+  if (std::isnan(index)) os << "nan";
+  else os << index;
+  os << " is out of bounds for axis " << axis << ", which has "
      << length << (length == 1 ? " entry" : " entries");
   return os.str();
 }

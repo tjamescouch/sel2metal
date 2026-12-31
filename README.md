@@ -56,7 +56,7 @@ Linux portable (`make PORTABLE=1 portable-check`), CUDA (`make CUDA=1 cuda-test`
 
 ## Verification, Specification & Docs
 
-- **Conformance & Adversarial Parity**: Held on every CI push to `sel`'s `108`-case conformance suite (`105` pass, `3` refused-by-name gaps, `0` wrong) and `34`-case adversarial suite (`33` pass, `1` gap, `0` wrong), plus a `200`-program differential witness fuzzer across macOS, Linux, and WASM and planted-fault falsification (`PLANT=1`).
+- **Conformance & Adversarial Parity**: Held on every CI push to `sel`'s `110`-case conformance suite (`107` pass, `3` refused-by-name gaps, `0` wrong) and `34`-case adversarial suite (`33` pass, `1` gap, `0` wrong), plus a `200`-program differential witness fuzzer across macOS, Linux, and WASM and planted-fault falsification (`PLANT=1`).
 - **[`owl/product.md`](owl/product.md)** — declarative OWL system specification (components, behaviors, constraints).
 - **[`docs/REFERENCE.md`](docs/REFERENCE.md)** — complete compiler internals, `df64` + SSA IR architecture, Linux/CUDA/WASM/WebGPU/REPL reference, and file map.
 - **[`examples/README.md`](examples/README.md)** & **[`examples/files/benchmark/README.md`](examples/files/benchmark/README.md)** — 73 side-by-side gallery comparisons and 33-case timing tables.
