@@ -26,7 +26,7 @@ std::string backend_name(EvalBackend b);
 
 // True in a build made with -DFORCE_GPU_COMPUTATION (`make FORCE_GPU=1`). In
 // such a build every evaluation of a program's graph (objective, gradient,
-// constraints, forward values) runs on Metal, whatever its size: `auto` never
+// constraints, forward values) runs on the GPU (Metal or CUDA), whatever its size: `auto` never
 // picks the CPU, asking for the CPU backend is an error, and so is a machine
 // with no GPU. It exists so that a benchmark measures the GPU and nothing
 // else. What stays on the host in any build: the solver's own loop and its
