@@ -4,9 +4,11 @@
 #include <cstdlib>
 #include <functional>
 #include <iomanip>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace sel2metal {
@@ -939,6 +941,537 @@ CudaStep make_1d_step(const std::string& kname, const std::vector<int>& bufs, in
   st.tg_x = std::min<uint32_t>(256, n);
   st.groups_x = (n + st.tg_x - 1) / st.tg_x;
   return st;
+}
+
+// ------------------------------------------------------------------ Lane scans
+//
+// A Scan whose carry splits into L independent lanes (games, candidates) is run
+// as ONE kernel of L threads: each thread loads its lane's slice of the carry and
+// loops over every step itself, nested scans included. The per-step path below
+// dispatches one kernel per node per step; a trajectory of 440 steps with a
+// 3,000-node body was ~150,000 dispatches.
+//
+// The values are the same: every operation calls the same s_* helper as the
+// per-node kernels, on the same operands, in the same order. What changes is
+// only where intermediate values live (thread registers, not buffers).
+//
+// A node of the body is
+//   LANED   computed from the carry; held per thread as m scalars, where node
+//           element e = lane * m + j (row-major, lanes leading), j static;
+//   GLOBAL  not computed from the carry (constants, per-step inputs, captured
+//           tensors, index operations and arithmetic on them); evaluated on
+//           demand at a runtime flat index;
+//   HIST    the history of a nested scan (only its first or last row is read).
+// The kernel is emitted only if every LANED node reads only its own lane
+// (checked op by op, with exact index maps); otherwise the caller falls back.
+class LaneScanEmitter {
+ public:
+  enum Kind { UNSET = 0, GLOBAL = 1, LANED = 2, HIST = 3, SCANOUT = 4 };
+  struct Info {
+    Kind kind = UNSET;
+    int64_t m = 0;                     // LANED: values per lane
+    std::vector<std::string> v;        // LANED: scalar per j
+    // HIST / SCANOUT: a nested scan's [S'+1, D'] (HIST) or [S', D'] (SCANOUT)
+    int64_t steps = 0;
+    std::vector<std::string> first, last;  // per lane-local j of one row
+    int64_t row_m = 0;
+  };
+  struct Level {
+    const IRGraph* g = nullptr;
+    const ScanSubgraph* sub = nullptr;
+    Level* parent = nullptr;
+    std::string step;                                        // loop variable
+    std::unordered_map<ValueId, Info> info;
+    // per-step inputs and captures: how to read them at a flat index
+    std::vector<std::function<std::string(const std::string&)>> seq_read;
+    std::vector<std::function<std::string(const std::string&)>> cap_read;   // GLOBAL caps
+    std::vector<const Info*> cap_laned;                                     // LANED caps (or null)
+  };
+
+  int64_t L = 0;
+  std::ostringstream code;
+  int next = 0;
+  int depth = 0;
+  std::vector<double> consts;
+  std::map<std::pair<const IRGraph*, ValueId>, int64_t> const_off;
+  std::string fail;
+
+  std::string tmp(const char* p) { return std::string(p) + std::to_string(next++); }
+  std::string ind() const { return std::string(static_cast<size_t>(2 + 2 * depth), ' '); }
+
+  static int64_t numel(const Shape& s) { return shape_numel(s); }
+
+  // smallest k with prod(shape[0..k)) == L, or -1
+  int lane_axes(const Shape& s) const {
+    int64_t p = 1;
+    for (size_t k = 0; k <= s.size(); ++k) {
+      if (p == L) return static_cast<int>(k);
+      if (k < s.size()) p *= s[k];
+    }
+    return -1;
+  }
+
+  ValueId renamed(const IRGraph& g, ValueId id) const {
+    while (g.node(id).op == OpKind::Reshape || g.node(id).op == OpKind::StopGrad) id = g.node(id).inputs[0];
+    return id;
+  }
+
+  // ---- GLOBAL: the value of node `id` at runtime flat index `at` (statements go to `code`)
+  std::string gval(Level& lv, ValueId id, const std::string& at) {
+    if (!fail.empty()) return "s_zero()";
+    const IRGraph& g = *lv.g;
+    const IRNode& n = g.node(id);
+    auto it = lv.info.find(id);
+    if (it != lv.info.end() && it->second.kind != GLOBAL) {
+      fail = "a carry value is read at a runtime index (node %" + std::to_string(id) + ")";
+      return "s_zero()";
+    }
+    if (n.op == OpKind::Reshape || n.op == OpKind::StopGrad) return gval(lv, n.inputs[0], at);
+    if (n.op == OpKind::Const) {
+      auto key = std::make_pair(&g, id);
+      auto c = const_off.find(key);
+      if (c == const_off.end()) {
+        c = const_off.emplace(key, static_cast<int64_t>(consts.size())).first;
+        consts.insert(consts.end(), n.const_data.begin(), n.const_data.end());
+        if (n.const_data.empty()) consts.push_back(0.0);
+      }
+      return "cst[" + std::to_string(c->second) + "u + (" + at + ")]";
+    }
+    if (n.op == OpKind::Input) {
+      for (size_t m = 0; m < lv.sub->seq_in.size(); ++m) {
+        if (lv.sub->seq_in[m] == id) return lv.seq_read[m](at);
+      }
+      for (size_t c = 0; c < lv.sub->cap_in.size(); ++c) {
+        if (lv.sub->cap_in[c] == id) {
+          if (lv.cap_laned[c]) { fail = "a lane capture is read at a runtime index"; return "s_zero()"; }
+          return lv.cap_read[c](at);
+        }
+      }
+      fail = "unknown input in a scan body";
+      return "s_zero()";
+    }
+    if (n.op == OpKind::Broadcast || n.op == OpKind::Permute || n.op == OpKind::Slice) {
+      const Shape& sx = g.node(n.inputs[0]).shape;
+      if (n.op != OpKind::Permute && sx.size() != n.shape.size()) { fail = "rank change in Broadcast/Slice"; return "s_zero()"; }
+      const auto in_st = compute_strides(sx);
+      const auto out_st = compute_strides(n.shape);
+      const std::string i = tmp("i");
+      code << ind() << "uint32_t " << i << " = 0u; { uint32_t rem = " << at << ";";
+      for (size_t d = 0; d < n.shape.size(); ++d) {
+        code << " { uint32_t c = rem / " << out_st[d] << "u; rem %= " << out_st[d] << "u;";
+        if (n.op == OpKind::Permute) {
+          code << " " << i << " += c * " << in_st[static_cast<size_t>(n.perm[d])] << "u;";
+        } else if (n.op == OpKind::Slice) {
+          if (static_cast<int>(d) == n.axis) code << " " << i << " += (c + " << n.slice_start << "u) * " << in_st[d] << "u;";
+          else code << " " << i << " += c * " << in_st[d] << "u;";
+        } else if (sx[d] > 1) {
+          code << " " << i << " += c * " << in_st[d] << "u;";
+        }
+        code << " }";
+      }
+      code << " }\n";
+      return gval(lv, n.inputs[0], i);
+    }
+    if (n.op == OpKind::Concat) {
+      const auto out_st = compute_strides(n.shape);
+      const int a = n.axis;
+      const std::string r = tmp("r");
+      const std::string c = tmp("c");
+      int64_t inner = out_st[static_cast<size_t>(a)];
+      int64_t outer_stride = inner * n.shape[static_cast<size_t>(a)];
+      code << ind() << "Scalar " << r << ";\n"
+           << ind() << "uint32_t " << c << " = ((" << at << ") / " << inner << "u) % " << n.shape[static_cast<size_t>(a)] << "u;\n";
+      int64_t base = 0;
+      for (size_t q = 0; q < n.inputs.size(); ++q) {
+        const Shape& si = g.node(n.inputs[q]).shape;
+        int64_t len = si[static_cast<size_t>(a)];
+        code << ind() << (q ? "else " : "") << "if (" << c << " < " << (base + len) << "u) {\n";
+        ++depth;
+        const std::string ii = tmp("i");
+        code << ind() << "uint32_t " << ii << " = ((" << at << ") / " << outer_stride << "u) * " << (inner * len)
+             << "u + (" << c << " - " << base << "u) * " << inner << "u + (" << at << ") % " << inner << "u;\n";
+        const std::string v = gval(lv, n.inputs[q], ii);
+        code << ind() << r << " = " << v << ";\n";
+        --depth;
+        code << ind() << "}\n";
+        base += len;
+      }
+      return r;
+    }
+    if (n.op == OpKind::Where) {
+      const std::string c = gval(lv, n.inputs[0], at);
+      const std::string t = gval(lv, n.inputs[1], at);
+      const std::string f = gval(lv, n.inputs[2], at);
+      const std::string v = tmp("g");
+      code << ind() << "Scalar " << v << " = s_nz(" << c << ") ? " << t << " : " << f << ";\n";
+      return v;
+    }
+    if (is_unary_elementwise(n.op)) {
+      const std::string x = gval(lv, n.inputs[0], at);
+      const std::string v = tmp("g");
+      code << ind() << "Scalar " << v << "; { Scalar x = " << x << "; " << v << " = " << unary_expr(n.op) << "; }\n";
+      return v;
+    }
+    if (is_binary_elementwise(n.op)) {
+      if (g.node(n.inputs[0]).shape != n.shape || g.node(n.inputs[1]).shape != n.shape) {
+        fail = "implicit broadcast in a binary op";
+        return "s_zero()";
+      }
+      const std::string a = gval(lv, n.inputs[0], at);
+      const std::string b = gval(lv, n.inputs[1], at);
+      const std::string v = tmp("g");
+      code << ind() << "Scalar " << v << "; { Scalar a = " << a << "; Scalar b = " << b << "; " << v << " = "
+           << binary_expr(n.op) << "; }\n";
+      return v;
+    }
+    fail = std::string("unsupported op in a lane scan: ") + op_kind_name(n.op);
+    return "s_zero()";
+  }
+
+  // ---- the value of node `id` (shape `s`, LANED or GLOBAL) at lane-local index j
+  std::string lval(Level& lv, ValueId id, int64_t j) {
+    auto it = lv.info.find(id);
+    if (it != lv.info.end() && it->second.kind == LANED) return it->second.v[static_cast<size_t>(j)];
+    if (it != lv.info.end() && it->second.kind != GLOBAL) { fail = "a scan history used as a value"; return "s_zero()"; }
+    const int64_t m = numel(lv.g->node(id).shape) / L;
+    return gval(lv, id, "ln * " + std::to_string(m) + "u + " + std::to_string(j) + "u");
+  }
+
+  bool laned(Level& lv, ValueId id) {
+    auto it = lv.info.find(id);
+    return it != lv.info.end() && it->second.kind == LANED;
+  }
+
+  // Lane-local index map of a Broadcast / Slice / Permute (output j -> input j), or empty on failure.
+  std::vector<int64_t> local_map(const IRNode& n, const Shape& sx) {
+    const int ko = lane_axes(n.shape);
+    const int ki = lane_axes(sx);
+    if (ko < 0 || ki < 0 || ko != ki || sx.size() != n.shape.size()) return {};
+    for (int d = 0; d < ko; ++d) if (sx[static_cast<size_t>(d)] != n.shape[static_cast<size_t>(d)]) return {};
+    if (n.op == OpKind::Permute) {
+      for (int d = 0; d < ko; ++d) if (n.perm[static_cast<size_t>(d)] != d) return {};
+    }
+    if (n.op == OpKind::Slice && n.axis < ko) return {};
+    const auto in_st = compute_strides(sx);
+    const auto out_st = compute_strides(n.shape);
+    const int64_t m = numel(n.shape) / L;
+    std::vector<int64_t> map(static_cast<size_t>(m));
+    for (int64_t j = 0; j < m; ++j) {
+      int64_t rem = j, src = 0;
+      for (size_t d = static_cast<size_t>(ko); d < n.shape.size(); ++d) {
+        int64_t c = rem / out_st[d];
+        rem %= out_st[d];
+        if (n.op == OpKind::Permute) src += c * in_st[static_cast<size_t>(n.perm[d])];
+        else if (n.op == OpKind::Slice) src += (static_cast<int>(d) == n.axis ? c + n.slice_start : c) * in_st[d];
+        else if (sx[d] > 1) src += c * in_st[d];
+      }
+      map[static_cast<size_t>(j)] = src;   // in-lane offset: the lane part of the strides is the same
+    }
+    return map;
+  }
+
+  Info laned_info(int64_t m) {
+    Info I;
+    I.kind = LANED;
+    I.m = m;
+    I.v.resize(static_cast<size_t>(m));
+    return I;
+  }
+
+  // Emit one body (one level) and return the names of step_out per lane-local j.
+  std::vector<std::string> emit_body(Level& lv, const std::vector<std::string>& carry, int64_t mc) {
+    const IRGraph& g = *lv.g;
+    // the carry
+    {
+      Info I = laned_info(mc);
+      I.v = carry;
+      lv.info[lv.sub->carry_in] = I;
+    }
+    for (size_t c = 0; c < lv.sub->cap_in.size(); ++c) {
+      if (lv.cap_laned[c]) lv.info[lv.sub->cap_in[c]] = *lv.cap_laned[c];
+    }
+    for (const IRNode& n : g.nodes) {
+      if (!fail.empty()) return {};
+      if (lv.info.count(n.id)) continue;
+      bool any_laned = false, any_hist = false;
+      for (ValueId in : n.inputs) {
+        auto it = lv.info.find(in);
+        if (it == lv.info.end()) continue;
+        any_laned |= it->second.kind == LANED;
+        any_hist |= it->second.kind == HIST || it->second.kind == SCANOUT;
+      }
+      if (n.op == OpKind::Scan) {
+        emit_nested_scan(lv, n);
+        continue;
+      }
+      if (any_hist) {
+        if (!emit_hist_op(lv, n)) return {};
+        continue;
+      }
+      if (!any_laned) {
+        Info I;
+        I.kind = GLOBAL;
+        lv.info[n.id] = I;
+        continue;
+      }
+      const int64_t m = numel(n.shape) % L == 0 ? numel(n.shape) / L : -1;
+      if (m <= 0 || m > 256) { fail = "a carry value does not split into lanes (node %" + std::to_string(n.id) + ")"; return {}; }
+      Info I = laned_info(m);
+      if (n.op == OpKind::Reshape || n.op == OpKind::StopGrad) {
+        I = lv.info[n.inputs[0]];
+        lv.info[n.id] = I;
+        continue;
+      }
+      if (n.op == OpKind::Broadcast || n.op == OpKind::Slice || n.op == OpKind::Permute) {
+        const auto map = local_map(n, g.node(n.inputs[0]).shape);
+        if (map.empty()) { fail = std::string(op_kind_name(n.op)) + " across lanes (node %" + std::to_string(n.id) + ")"; return {}; }
+        const Info& src = lv.info[n.inputs[0]];
+        for (int64_t j = 0; j < m; ++j) I.v[static_cast<size_t>(j)] = src.v[static_cast<size_t>(map[static_cast<size_t>(j)])];
+        lv.info[n.id] = I;
+        continue;
+      }
+      if (n.op == OpKind::Concat) {
+        const int k = lane_axes(n.shape);
+        if (k < 0 || n.axis < k) { fail = "Concat across lanes"; return {}; }
+        const auto out_st = compute_strides(n.shape);
+        const int a = n.axis;
+        for (int64_t j = 0; j < m; ++j) {
+          // local multi-index of j; find the input along axis a
+          int64_t rem = j;
+          std::vector<int64_t> cidx(n.shape.size(), 0);
+          for (size_t d = static_cast<size_t>(k); d < n.shape.size(); ++d) { cidx[d] = rem / out_st[d]; rem %= out_st[d]; }
+          int64_t pos = cidx[static_cast<size_t>(a)];
+          for (ValueId in : n.inputs) {
+            const Shape& si = g.node(in).shape;
+            if (pos < si[static_cast<size_t>(a)]) {
+              cidx[static_cast<size_t>(a)] = pos;
+              const auto st = compute_strides(si);
+              int64_t jj = 0;
+              for (size_t d = static_cast<size_t>(k); d < si.size(); ++d) jj += cidx[d] * st[d];
+              I.v[static_cast<size_t>(j)] = lval(lv, in, jj);
+              break;
+            }
+            pos -= si[static_cast<size_t>(a)];
+          }
+        }
+        lv.info[n.id] = I;
+        continue;
+      }
+      // elementwise / Where on equal shapes
+      bool ew = n.op == OpKind::Where || is_unary_elementwise(n.op) || is_binary_elementwise(n.op);
+      if (!ew) { fail = std::string("unsupported op on carry values: ") + op_kind_name(n.op); return {}; }
+      for (ValueId in : n.inputs) {
+        if (g.node(in).shape != n.shape) { fail = "implicit broadcast in an elementwise op"; return {}; }
+      }
+      for (int64_t j = 0; j < m; ++j) {
+        const std::string v = tmp("v");
+        if (n.op == OpKind::Where) {
+          const std::string c = lval(lv, n.inputs[0], j);
+          const std::string t = lval(lv, n.inputs[1], j);
+          const std::string f = lval(lv, n.inputs[2], j);
+          code << ind() << "Scalar " << v << " = s_nz(" << c << ") ? " << t << " : " << f << ";\n";
+        } else if (is_unary_elementwise(n.op)) {
+          const std::string x = lval(lv, n.inputs[0], j);
+          code << ind() << "Scalar " << v << "; { Scalar x = " << x << "; " << v << " = " << unary_expr(n.op) << "; }\n";
+        } else {
+          const std::string a = lval(lv, n.inputs[0], j);
+          const std::string b = lval(lv, n.inputs[1], j);
+          code << ind() << "Scalar " << v << "; { Scalar a = " << a << "; Scalar b = " << b << "; " << v << " = "
+               << binary_expr(n.op) << "; }\n";
+        }
+        I.v[static_cast<size_t>(j)] = v;
+      }
+      lv.info[n.id] = I;
+    }
+    if (!fail.empty()) return {};
+    const ValueId out = lv.sub->step_out;
+    std::vector<std::string> res(static_cast<size_t>(mc));
+    if (numel(g.node(out).shape) != mc * L) { fail = "step output size"; return {}; }
+    for (int64_t j = 0; j < mc; ++j) res[static_cast<size_t>(j)] = lval(lv, out, j);
+    return res;
+  }
+
+  // Concat(init, scan) / Reshape / Slice on a nested scan's history.
+  bool emit_hist_op(Level& lv, const IRNode& n) {
+    const IRGraph& g = *lv.g;
+    if (n.op == OpKind::Concat && n.axis == 0 && n.inputs.size() == 2 &&
+        lv.info.count(n.inputs[1]) && lv.info[n.inputs[1]].kind == SCANOUT) {
+      Info I = lv.info[n.inputs[1]];
+      const Shape& si = g.node(n.inputs[0]).shape;      // the init window [1, D']
+      if (si.empty() || si[0] != 1 || numel(si) != I.row_m * L) { fail = "scan history concat"; return false; }
+      I.kind = HIST;
+      I.steps += 1;
+      I.first.resize(static_cast<size_t>(I.row_m));
+      for (int64_t j = 0; j < I.row_m; ++j) I.first[static_cast<size_t>(j)] = lval(lv, n.inputs[0], j);
+      lv.info[n.id] = I;
+      return true;
+    }
+    if (n.op == OpKind::Reshape || n.op == OpKind::StopGrad) {
+      Info I = lv.info[n.inputs[0]];
+      if (n.shape.empty() || n.shape[0] != I.steps) { fail = "scan history reshape"; return false; }
+      lv.info[n.id] = I;
+      return true;
+    }
+    if (n.op == OpKind::Slice && n.axis == 0 && n.slice_end == n.slice_start + 1) {
+      const Info& H = lv.info[n.inputs[0]];
+      Info I = laned_info(H.row_m);
+      if (n.slice_start == H.steps - 1) I.v = H.last;
+      else if (n.slice_start == 0 && H.kind == HIST) I.v = H.first;
+      else { fail = "a middle row of a scan history"; return false; }
+      lv.info[n.id] = I;
+      return true;
+    }
+    fail = std::string("unsupported use of a scan history: ") + op_kind_name(n.op);
+    return false;
+  }
+
+  void emit_nested_scan(Level& lv, const IRNode& n) {
+    const auto& sub = *n.scan_sub;
+    if (n.scan_lag != 1) { fail = "nested scan with lag > 1"; return; }
+    const int64_t D = n.scan_carry_dim;
+    if (D % L != 0) { fail = "nested scan carry does not split into lanes"; return; }
+    const int64_t mc = D / L;
+    if (mc > 256) { fail = "nested scan carry too wide per lane"; return; }
+    Level in;
+    in.g = sub.graph.get();
+    in.sub = &sub;
+    in.parent = &lv;
+    in.step = tmp("s");
+    const int M = n.scan_num_seqs, C = n.scan_num_caps;
+    for (int m = 0; m < M; ++m) {
+      const ValueId outer = n.inputs[static_cast<size_t>(1 + m)];
+      if (laned(lv, outer)) { fail = "a per-step input computed from the carry"; return; }
+      const int64_t esz = numel(sub.graph->node(sub.seq_in[static_cast<size_t>(m)]).shape);
+      const std::string step = in.step;
+      in.seq_read.push_back([this, &lv, outer, esz, step](const std::string& at) {
+        return gval(lv, outer, step + " * " + std::to_string(esz) + "u + (" + at + ")");
+      });
+    }
+    std::vector<Info> cap_infos(static_cast<size_t>(C));
+    for (int c = 0; c < C; ++c) {
+      const ValueId outer = n.inputs[static_cast<size_t>(1 + M + c)];
+      if (laned(lv, outer)) {
+        cap_infos[static_cast<size_t>(c)] = lv.info[outer];
+        in.cap_laned.push_back(&cap_infos[static_cast<size_t>(c)]);
+        in.cap_read.push_back(nullptr);
+      } else {
+        in.cap_laned.push_back(nullptr);
+        in.cap_read.push_back([this, &lv, outer](const std::string& at) { return gval(lv, outer, at); });
+      }
+    }
+    // final values, declared outside the loop
+    std::vector<std::string> fin(static_cast<size_t>(mc)), car(static_cast<size_t>(mc));
+    for (int64_t j = 0; j < mc; ++j) {
+      fin[static_cast<size_t>(j)] = tmp("f");
+      car[static_cast<size_t>(j)] = tmp("c");
+    }
+    for (int64_t j = 0; j < mc; ++j) code << ind() << "Scalar " << fin[static_cast<size_t>(j)] << ";\n";
+    code << ind() << "{  // nested scan %" << n.id << ", " << n.scan_steps << " steps\n";
+    ++depth;
+    for (int64_t j = 0; j < mc; ++j) {
+      const std::string init = lval(lv, n.inputs[0], j);
+      code << ind() << "Scalar " << car[static_cast<size_t>(j)] << " = " << init << ";\n";
+    }
+    code << ind() << "for (uint32_t " << in.step << " = 0u; " << in.step << " < " << n.scan_steps << "u; ++" << in.step << ") {\n";
+    ++depth;
+    auto outs = emit_body(in, car, mc);
+    if (!fail.empty()) return;
+    std::vector<std::string> nx(static_cast<size_t>(mc));
+    for (int64_t j = 0; j < mc; ++j) {
+      nx[static_cast<size_t>(j)] = tmp("n");
+      code << ind() << "Scalar " << nx[static_cast<size_t>(j)] << " = " << outs[static_cast<size_t>(j)] << ";\n";
+    }
+    for (int64_t j = 0; j < mc; ++j) code << ind() << car[static_cast<size_t>(j)] << " = " << nx[static_cast<size_t>(j)] << ";\n";
+    --depth;
+    code << ind() << "}\n";
+    for (int64_t j = 0; j < mc; ++j) code << ind() << fin[static_cast<size_t>(j)] << " = " << car[static_cast<size_t>(j)] << ";\n";
+    --depth;
+    code << ind() << "}\n";
+    Info I;
+    I.kind = SCANOUT;
+    I.steps = n.scan_steps;
+    I.row_m = mc;
+    I.last = fin;
+    lv.info[n.id] = I;
+  }
+};
+
+// Try to emit Scan node `n` of graph `g` as one lane kernel. On success, writes
+// the kernel to `os`, returns the packed constants and fills `arg_nodes` with the
+// outer nodes whose buffers are the kernel's arguments (after init, ys, cst).
+bool emit_lane_scan(const IRGraph& g, const IRNode& n, const std::string& kname, std::ostringstream& os,
+                    std::vector<double>& consts_out, std::vector<ValueId>& arg_nodes, int64_t& lanes_out,
+                    std::string& why) {
+  (void)g;  // the scan's own graph is all that is read
+  const auto& sub = *n.scan_sub;
+  if (n.scan_lag != 1) { why = "lag > 1"; return false; }
+  const int64_t D = n.scan_carry_dim;
+  const int M = n.scan_num_seqs, C = n.scan_num_caps;
+  if (3 + M + C > 31) { why = "too many buffers"; return false; }
+  // lane counts to try: prefix products of the first reshape of the carry, largest first
+  std::vector<int64_t> cands;
+  for (const IRNode& b : sub.graph->nodes) {
+    if (b.op == OpKind::Reshape && !b.inputs.empty() && b.inputs[0] == sub.carry_in) {
+      int64_t p = 1;
+      for (size_t k = 0; k + 1 < b.shape.size(); ++k) {
+        p *= b.shape[k];
+        if (p >= 2 && D % p == 0) cands.push_back(p);
+      }
+    }
+  }
+  std::sort(cands.begin(), cands.end(), std::greater<int64_t>());
+  cands.erase(std::unique(cands.begin(), cands.end()), cands.end());
+  for (int64_t L : cands) {
+    const int64_t mc = D / L;
+    if (mc > 256) continue;
+    LaneScanEmitter E;
+    E.L = L;
+    LaneScanEmitter::Level top;
+    top.g = sub.graph.get();
+    top.sub = &sub;
+    top.step = "s0";
+    for (int m = 0; m < M; ++m) {
+      const int64_t esz = shape_numel(sub.graph->node(sub.seq_in[static_cast<size_t>(m)]).shape);
+      const std::string buf = "sq" + std::to_string(m);
+      top.seq_read.push_back([buf, esz](const std::string& at) {
+        return buf + "[s0 * " + std::to_string(esz) + "u + (" + at + ")]";
+      });
+    }
+    for (int c = 0; c < C; ++c) {
+      const std::string buf = "cp" + std::to_string(c);
+      top.cap_laned.push_back(nullptr);
+      top.cap_read.push_back([buf](const std::string& at) { return buf + "[" + at + "]"; });
+    }
+    std::vector<std::string> car(static_cast<size_t>(mc));
+    for (int64_t j = 0; j < mc; ++j) car[static_cast<size_t>(j)] = "c0_" + std::to_string(j);
+    E.depth = 1;
+    auto outs = E.emit_body(top, car, mc);
+    if (!E.fail.empty()) { why = E.fail; continue; }
+    os << "extern \"C\" __global__ void " << kname << "(const Scalar* __restrict__ init, "
+       << "Scalar* __restrict__ ys, const Scalar* __restrict__ cst";
+    for (int m = 0; m < M; ++m) os << ", const Scalar* __restrict__ sq" << m;
+    for (int c = 0; c < C; ++c) os << ", const Scalar* __restrict__ cp" << c;
+    os << ") {\n"
+       << "  uint32_t ln = blockIdx.x * blockDim.x + threadIdx.x;\n"
+       << "  if (ln >= " << L << "u) return;\n";
+    for (int64_t j = 0; j < mc; ++j) os << "  Scalar c0_" << j << " = init[ln * " << mc << "u + " << j << "u];\n";
+    os << "  for (uint32_t s0 = 0u; s0 < " << n.scan_steps << "u; ++s0) {\n" << E.code.str();
+    for (int64_t j = 0; j < mc; ++j) os << "    Scalar n0_" << j << " = " << outs[static_cast<size_t>(j)] << ";\n";
+    for (int64_t j = 0; j < mc; ++j) {
+      os << "    ys[s0 * " << D << "u + ln * " << mc << "u + " << j << "u] = n0_" << j << ";\n"
+         << "    c0_" << j << " = n0_" << j << ";\n";
+    }
+    os << "  }\n}\n\n";
+    consts_out = E.consts;
+    if (consts_out.empty()) consts_out.push_back(0.0);
+    arg_nodes.clear();
+    for (int m = 0; m < M; ++m) arg_nodes.push_back(n.inputs[static_cast<size_t>(1 + m)]);
+    for (int c = 0; c < C; ++c) arg_nodes.push_back(n.inputs[static_cast<size_t>(1 + M + c)]);
+    lanes_out = L;
+    return true;
+  }
+  if (why.empty()) why = "no lane split of the carry";
+  return false;
 }
 
 class CudaGraphEmitter {
@@ -2510,6 +3043,25 @@ class CudaGraphEmitter {
         }
 
         case OpKind::Scan: {
+          if (opts.lane_scans) {
+            std::ostringstream ks;
+            std::vector<double> lc;
+            std::vector<ValueId> argn;
+            int64_t lanes = 0;
+            std::string why;
+            if (emit_lane_scan(g, n, kname, ks, lc, argn, lanes, why)) {
+              os << ks.str();
+              if (opts.planted_const_bias != 0.0) {
+                for (double& v : lc) v += opts.planted_const_bias;
+              }
+              const int64_t ncst = static_cast<int64_t>(lc.size());
+              int cbuf = alloc_buf(ncst, "lane_scan_const_%" + std::to_string(n.id), true, std::move(lc));
+              std::vector<int> args = {plan.node_to_buf.at(n.inputs[0]), out_buf, cbuf};
+              for (ValueId a : argn) args.push_back(plan.node_to_buf.at(a));
+              plan.steps.push_back(make_1d_step(kname, args, lanes));
+              break;
+            }
+          }
           const auto& sub = *n.scan_sub;
           CudaStep st;
           st.kind = CudaStep::Kind::Scan;
@@ -2643,8 +3195,14 @@ void validate_cuda_plan_recursive(const CudaGraphPlan& plan, const std::string& 
 
 CompiledCUDA compile_cuda(const IRGraph& g, const CodegenOptions& raw_opts) {
   CodegenOptions opts = raw_opts;
+  if (const char* e = std::getenv("SEL2METAL_NO_SIMDGROUP")) {
+    if (std::string(e) == "1") opts.use_simdgroup_matmul = false;
+  }
   if (const char* e = std::getenv("SEL2METAL_NO_REUSE")) {
     if (std::string(e) == "1") opts.reuse_buffers = false;
+  }
+  if (const char* e = std::getenv("SEL2METAL_NO_LANE_SCANS")) {
+    if (std::string(e) == "1") opts.lane_scans = false;
   }
   CompiledCUDA out;
   out.precision = opts.precision;
