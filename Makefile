@@ -270,10 +270,11 @@ $(BUILD)/conformance.o: tests/conformance.cpp | $(BUILD)
 $(CONF_BIN): $(CORE_OBJS) $(BUILD)/conformance.o
 	$(LINK) $^ $(LDFLAGS) -o $@
 
-# make conformance BACKEND=webgpu-f32 (or metal-f32) runs the cases on that
-# backend: a number is held to 1e-5 of its size where the suite asks for more
-# than float32 carries, a verdict is held as written, and what differs is in
-# tests/conformance_gaps_<backend>.txt.
+# make conformance BACKEND=webgpu-f32 (or metal-f32, cuda-f32, cuda-tc) runs the
+# cases on that backend: a number is held to 1e-5 of its size where the suite
+# asks for more than float32 carries. BACKEND=cuda-f64 or cuda-df64 holds the
+# suite's own float64 tolerances. A verdict is held as written, and what differs
+# is in tests/conformance_gaps_<backend>.txt.
 conformance: $(CONF_BIN)
 	$(RUN)$(CONF_BIN) $(if $(BACKEND),--backend $(BACKEND)) $(ONLY)
 
