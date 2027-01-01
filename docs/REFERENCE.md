@@ -72,7 +72,7 @@ quadratic and solves it by conjugate gradients. A case that fails and is not on
 its list fails the build, and so does a listed case that starts passing.
 
 **On the float32 backends.** `make conformance BACKEND=metal-f32` and
-`make WEBGPU=1 DAWN=<dir> conformance BACKEND=webgpu-f32` run the same 108
+`make WEBGPU=1 DAWN=<dir> conformance BACKEND=webgpu-f32` run the same 110
 cases on that backend. A number is held to 1e-5 of its size where the suite
 asks for more than float32 carries (most ask for 1e-9 or tighter); a verdict
 is held as written. Every number agrees on both. What differs is the verdict
@@ -166,7 +166,9 @@ SEL_REPO=/path/to/sel SEL2METAL_REQUIRE_GPU=1 make CUDA=1 -j4 cuda-test
   the BLAS differ. Over the fuzzer's 200 programs the objectives agree to
   1.5e-9; where a problem has a flat set of minima (the bilinear families),
   the two builds can stop at different points of it.
-- `make test`, the gallery and the benchmark need Metal and are Mac only.
+- `make test` runs the native unit suites and sel's conformance suites on the
+  CPU reference. `make data`, the gallery and the benchmark need macOS
+  CoreGraphics and stay Mac only; on Linux `make data` is a no-op.
 
 CI builds this on Ubuntu and runs sel's conformance suite and the witness
 fuzzer on it. On a Mac, `make PORTABLE=1 portable-check` checks the same
@@ -185,7 +187,7 @@ SEL_REPO=<sel> make WASM=1 portable-check           # conformance, adversarial, 
 ```
 
 - **Held to the same suites as the Linux build**: sel's conformance suite
-  (108 cases, 105 pass, 3 known gaps, 0 wrong) and its adversarial suite (34
+  (110 cases, 107 pass, 3 known gaps, 0 wrong) and its adversarial suite (34
   cases, 33 pass, 1 known gap, 0 wrong), the counts the native build gives.
 - **No LAPACK.** There is no Fortran compiler for WebAssembly. OpenBLAS built
   without Fortran was tried first and its module does not load: converted
@@ -517,7 +519,7 @@ make gallery
 | :--- | :--- | :--- |
 | **Front-end** | `src/ast.hpp`, `src/lexer.*`, `src/parser.*`, `src/printer.*`, `src/prelude.hpp` | UTF-8 lexer, glue-sensitive Pratt parser, AST equality, ASCII/Unicode printers (100% AST round-trip across all 5 local + 90 live-imported `sel` files). |
 | **Archive & Data I/O** | `src/npz.*`, `src/data_loader.*`, `tools/gen_example_data.mm` | Zero-Python `.npy`/`.npz` & `.safetensors` reader/writer (`libz`), `$SEL_REPO` auto-discovery, native `text`/`corpus`/`windows`/`csv` loaders, `ImageIO` + `CoreGraphics` `images` loader & synthetic fixture generator. |
-| **Tensor SSA & Lowering** | `src/ir.hpp`, `src/ir_ops.hpp`, `src/lower.*` | Multi-pass `?param` shape discovery, Chebyshev `disc` bases (1D/2D/3D + exact spectral derivatives), `vmap` batch-axis lifting, multi-axis `MatMul`/`BatchedMatMul` contraction fusion, Gauss-Legendre quadrature, transitive outer-thunk capture across `Scan` recurrences, and unrolled inner bilevel solves. |
+| **Tensor SSA & Lowering** | `src/ir.hpp`, `src/ir_ops.hpp`, `src/lower.*` | Multi-pass `?param` shape discovery, Chebyshev `disc` bases (1D/2D/3D + exact spectral derivatives), `vmap` batch-axis lifting, multi-axis `MatMul`/`BatchedMatMul` contraction fusion, Gauss-Legendre quadrature (`quad N`, default 64 points on a 1-D integral, 32 on 2-D, 20 on 3-D and above; sel's multi-D default is 32), transitive outer-thunk capture across `Scan` recurrences, and unrolled inner bilevel solves. There is no re-quadrature check: a solve whose integrand is unresolved on the Gauss nodes can still report a finite objective. |
 | **Analytical AD (VJP + JVP)** | `src/autodiff.*` | Tensor-level reverse-mode VJP across all 51 IR ops, 1D-separability-preserving forward-mode `build_jvp` for scalar derivatives, `ScanBwd` BPTT across arbitrary lag $K$, unified Augmented-Lagrangian & equality-Jacobian VJP graphs, dead-node pruning, and alias-safe constant folding. |
 | **MSL Codegen** | `src/msl_codegen.*` | Sole closed `.metal` emitter (`f32` and `df64`), 16x16 shared-memory tiled GEMM & Batched GEMM, 256-thread parallel reductions, race-free `ScatterAdd`, and on-GPU `Scan`/`ScanBwd` utility kernels. |
 | **CUDA Codegen** | `src/cuda_codegen.*` | Sole closed `.cu` emitter (`f64`, `f32`, `df64`, and block-scaled Tensor Core `wmma` `cuda-tc`), covering all 51 IR ops, elementwise fusion, zero-bank-conflict `64x64`/`32x32` register-tiled & inline-PTX Tensor Core GEMM / Batched GEMM, 2D coalesced column reductions, warp-compacted `ScatterAdd`, warp-shuffled `Softmax`/reductions, fused multi-tensor `AdamW`/`clip`, and `Scan`/`ScanBwd` utility kernels. |

@@ -54,7 +54,7 @@ void emit_preamble(std::ostringstream& os) {
         "fn s_finite(a : f32) -> bool { return abs(a) <= 3.4028234e38; }\n"
         "fn s_max(a : f32, b : f32) -> f32 { return select(b, a, a >= b); }\n"
         "fn s_min(a : f32, b : f32) -> f32 { return select(b, a, a <= b); }\n"
-        "fn s_mod(a : f32, b : f32) -> f32 { return a - b * floor(a / b); }\n"
+        "fn s_mod(a : f32, b : f32) -> f32 { return fma(-b, floor(a / b), a); }\n"
         "fn rng_next(a : f32, b : f32) -> u32 {\n"
         "  var s = u32(a) + bitcast<u32>(i32(b));\n"
         "  s ^= s << 13u; s ^= s >> 17u; s ^= s << 5u;\n"

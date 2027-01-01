@@ -670,6 +670,30 @@ void test_explicit_named_refusals() {
                compile_sel_source("y[0] = 1.0\ny[t: 0..4] = y[t - 1] + y[t - 2]"));
   // Self-referential cycle without base case
   CHECK_THROWS(RefuseError, compile_sel_source("a = a + 1"));
+  // Chebyshev degree, quadrature order, and sample count must be positive
+  CHECK_THROWS(RefuseError, compile_sel_source(
+                                "g = @[u: 0..1 -> R] int[x: 0..1] u(x)^2\ng via newton disc u: cheb(0)"));
+  CHECK_THROWS(RefuseError, compile_sel_source(
+                                "g = @[u: 0..1 -> R] int[x: 0..1] u(x)^2\ng via newton disc u: cheb(-2)"));
+  CHECK_THROWS(RefuseError, compile_sel_source(
+                                "g = @[u: 0..1 -> R] int[x: 0..1] u(x)^2\ng via newton disc u: cheb(4) quad 0"));
+  CHECK_THROWS(RefuseError, compile_sel_source(
+                                "g = @[u: 0..1 -> R] int[x: 0..1] u(x)^2\ng via newton disc u: cheb(4) quad -3"));
+  CHECK_THROWS(RefuseError, compile_sel_source("s = @[w: R] E[z ~ N(0,1)] z^2\ns via newton samples 0"));
+  CHECK_THROWS(RefuseError, compile_sel_source(
+                                "g = @[u: 0..1 -> R] int[x: 0..1] u(x)^2\ng via newton disc u: cheb(4.5)"));
+  // A reversed integral cannot name a Chebyshev domain, and infinite bounds are refused
+  CHECK_THROWS(RefuseError, compile_sel_source(
+                                "g = @[u: R -> R] int[x: 1..0] (u(x) - x)^2\ng via newton disc u: cheb(4)"));
+  CHECK_THROWS(RefuseError, compile_sel_source("a = int[x: 0..inf] exp(-x)"));
+  CHECK_THROWS(RefuseError, compile_sel_source(
+                                "g = @[u: 0..inf -> R] int[x: 0..1] u(x)^2\ng via newton disc u: cheb(4)"));
+  // 1e17 mod 3 is 4 when the remainder is formed with a fused multiply-add
+  {
+    auto p = compile_sel_source("a = mod(1e17, 3)");
+    auto r = run_target(p.targets[0], cpu_run_opts());
+    CHECK_NEAR(r.value[0], 4.0, 0.0);
+  }
 }
 
 void test_planted_bug_falsifiability_t4() {

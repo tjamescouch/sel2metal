@@ -94,7 +94,7 @@ void emit_preamble(std::ostringstream& os, Precision prec) {
           "}\n";
     os << "inline Scalar s_abs(Scalar a) { return fabs(a); }\n";
     os << "inline Scalar s_floor(Scalar a) { return floor(a); }\n";
-    os << "inline Scalar s_mod(Scalar a, Scalar b) { return a - b * floor(a / b); }\n";
+    os << "inline Scalar s_mod(Scalar a, Scalar b) { return fma(-b, floor(a / b), a); }\n";
     os << "inline uint rng_next(Scalar a, Scalar b) {\n"
           "  uint s = uint(a) + uint(int(b));\n"
           "  s ^= s << 13; s ^= s >> 17; s ^= s << 5;\n"

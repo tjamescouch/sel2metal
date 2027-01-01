@@ -221,7 +221,11 @@ $(BUILD)/gen_example_data.mm.o: tools/gen_example_data.mm | $(BUILD)
 	$(OBJCXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
 
 $(GEN_BIN): $(BUILD)/npz.o $(BUILD)/data_loader.mm.o $(BUILD)/gen_example_data.mm.o
+ifeq ($(UNAME),Darwin)
 	$(OBJCXX) $(OBJCXXFLAGS) $^ -framework Foundation -framework ImageIO -framework CoreGraphics -framework CoreText -lz -o $@
+else
+	$(OBJCXX) $(OBJCXXFLAGS) $^ -lz -o $@
+endif
 
 $(BUILD)/make_gallery.mm.o: tools/make_gallery.mm | $(BUILD)
 	$(OBJCXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
@@ -241,8 +245,16 @@ $(FUZZ_BIN): $(CORE_OBJS) $(BUILD)/certfuzz_main.o
 fuzz: $(FUZZ_BIN)
 	$(RUN)$(FUZZ_BIN) $(or $(FIRST),0) $(or $(N),40)
 
+# tools/gen_example_data.mm draws PNG fixtures with CoreGraphics. A Linux
+# portable build has no ImageIO, so `make data` is a no-op there and the
+# suites that need those fixtures skip them.
+ifeq ($(UNAME),Darwin)
 data: $(GEN_BIN)
 	./$(GEN_BIN)
+else
+data:
+	@echo "make data: skipped (example fixtures need macOS CoreGraphics)"
+endif
 
 $(BUILD)/test_main.o: tests/test_main.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
